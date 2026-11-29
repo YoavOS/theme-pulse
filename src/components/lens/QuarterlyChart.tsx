@@ -180,10 +180,11 @@ export function QuarterlyChart({ periods, field, label }: {
         const dotY = row.lossRate ?? row.rate;
         const top = (isNumber(dotY) ? ry(dotY) : y(Math.max(row.value ?? 0, row.priorValue ?? 0, 0))) / h * 100;
         const left = x(hover) / 540 * 100;
+        const below = top < 50; // open below high points so the box isn't cut off at the top of the chart
         const g = row.crossover ? crossoverLabel(row.crossover) : row.lossRate !== null ? lossDetail(row.lossRate) : pct(row.rate);
         const gColor = row.crossover ? crossoverColor(row.crossover) : row.lossRate !== null ? lossColor : row.rate === null ? undefined : row.rate < 0 ? CHART.negative : CHART.growth;
         return <div role="tooltip" className="pointer-events-none absolute z-10 w-max min-w-[150px] rounded-md border border-border bg-popover px-2.5 py-1.5 text-[11.5px] leading-snug text-popover-foreground shadow-lg"
-          style={{ left: `${Math.min(Math.max(left, 18), 82)}%`, top: `${top}%`, transform: 'translate(-50%, calc(-100% - 10px))' }} dir={he ? 'rtl' : 'ltr'}>
+          style={{ left: `${Math.min(Math.max(left, 18), 82)}%`, top: `${top}%`, transform: below ? 'translate(-50%, 10px)' : 'translate(-50%, calc(-100% - 10px))' }} dir={he ? 'rtl' : 'ltr'}>
           <div className="font-semibold"><bdi>{row.end}</bdi></div>
           <div className="mt-0.5 flex justify-between gap-3"><span className="text-muted-foreground">{t('This quarter', 'הרבעון הזה')}</span><bdi className="font-mono" style={{ color: row.value !== null && row.value < 0 ? CHART.negative : CHART.positive }}>{formatAmount(row.value)}</bdi></div>
           <div className="flex justify-between gap-3"><span className="text-muted-foreground">{baseLabel}</span><bdi className="font-mono">{formatAmount(row.priorValue)}</bdi></div>

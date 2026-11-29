@@ -93,7 +93,7 @@ export function IncomeFlowTrend({ periods, period, step, label, onSelect }: {
       {step !== "revenue" && <span><bdi className="font-mono font-semibold text-foreground">{asPercent(selected.share)}</bdi>{" "}<Term id="per100">{t("of revenue", "מההכנסות")}</Term>
         {" · "}<Term id="yoy">{t("YoY", "שינוי שנתי")}</Term> <bdi>{signed(shareChange, " pp")}</bdi></span>}
     </div>}
-    {points.length ? <div className="mt-3 overflow-x-auto">
+    {points.length ? <div className="mt-3 overflow-x-auto sm:overflow-visible">
       <div className="relative mx-auto min-w-[480px] max-w-4xl" dir="ltr" onPointerLeave={() => setHover(null)}>
       <svg className="block w-full" viewBox="0 0 570 134" direction="ltr" role="group"
         aria-label={label + " · " + (byShare ? t("Share of revenue", "חלק מההכנסות") : t("Dollars", "דולרים"))}>
@@ -127,8 +127,11 @@ export function IncomeFlowTrend({ periods, period, step, label, onSelect }: {
         const ya = quarters.find(q => comparablePeriods(pt.end, q.end, 4));
         const yaPt = ya ? toPoint(ya) : null;
         const yoy = yaPt ? (byShare ? difference(pt.share, yaPt.share) : percentageChange(pt.amount, yaPt.amount)) : null;
+        // The chart scrolls sideways on small screens, which also clips anything above it: open the box
+        // below the point when the point sits in the upper half, so it is never cut off.
+        const topPct = (v === null ? 60 : y(v)) / 134 * 100, below = topPct < 55;
         return <div role="tooltip" className="pointer-events-none absolute z-10 w-max min-w-[140px] rounded-md border border-border bg-popover px-2.5 py-1.5 text-[11.5px] leading-snug text-popover-foreground shadow-lg"
-          style={{ left: `${Math.min(Math.max(x(hover) / 570 * 100, 14), 86)}%`, top: `${(v === null ? 60 : y(v)) / 134 * 100}%`, transform: "translate(-50%, calc(-100% - 10px))" }} dir={he ? "rtl" : "ltr"}>
+          style={{ left: `${Math.min(Math.max(x(hover) / 570 * 100, 14), 86)}%`, top: `${topPct}%`, transform: below ? "translate(-50%, 10px)" : "translate(-50%, calc(-100% - 10px))" }} dir={he ? "rtl" : "ltr"}>
           <div className="font-semibold"><bdi>{pt.end}</bdi></div>
           <div className="mt-0.5 flex justify-between gap-3"><span className="text-muted-foreground">{t("Amount", "סכום")}</span><bdi className="font-mono">{asMoney(pt.amount)}</bdi></div>
           <div className="flex justify-between gap-3"><span className="text-muted-foreground">{t("Share of revenue", "חלק מההכנסות")}</span><bdi className="font-mono">{isNumber(pt.share) ? pt.share.toFixed(1) + "%" : "—"}</bdi></div>
