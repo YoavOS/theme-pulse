@@ -4,14 +4,16 @@ import { comparablePeriods, isNumber, latestQuarterSummary, percentageChange } f
 export type ExtraPair = "investment" | "perShare" | "debt" | "netProfit" | "bankCredit" | "bankEfficiency";
 type Translate = (english: string, hebrew: string) => string;
 
-const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 2 });
 const count = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 });
-const cash = (n: number | null | undefined) => isNumber(n) ? usd.format(n) : "—";
 const pct = (n: number | null) => n === null ? "—" : (n > 0 ? "+" : "") + n.toFixed(1) + "%";
-const perShare = (n: number | null | undefined) => isNumber(n) ? (n < 0 ? "−" : "") + "$" + Math.abs(n).toFixed(2) : "—";
 const diff = (a: number | null | undefined, b: number | null | undefined) => isNumber(a) && isNumber(b) ? a - b : null;
 
 export function extraComparison(pair: ExtraPair, p: LensPayload, t: Translate) {
+  const currency = p.reportingCurrency ?? "USD";
+  const amount = new Intl.NumberFormat("en-US",{style:"currency",currency,notation:"compact",maximumFractionDigits:2});
+  const eps = new Intl.NumberFormat("en-US",{style:"currency",currency,minimumFractionDigits:2,maximumFractionDigits:2});
+  const cash = (n:number|null|undefined) => isNumber(n) ? amount.format(n) : "—";
+  const perShare = (n:number|null|undefined) => isNumber(n) ? eps.format(n) : "—";
   const facts = p.connection;
   const { rows, latest: q } = latestQuarterSummary(p.statements ?? []);
   const yearAgo = q && rows.find(row => comparablePeriods(q.end, row.end, 4));

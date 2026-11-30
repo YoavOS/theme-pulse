@@ -1,3 +1,4 @@
+import { earningsSession, reactionSessions } from "../../../supabase/functions/_shared/earningsTiming";
 /**
  * Portfolio engine — pure functions (no React, no network), tested in engine.test.ts.
  * Positions are typed in by hand; prices come from the PC's daily bars plus a live quote;
@@ -13,7 +14,7 @@ export interface PositionRow {
 }
 export interface Bars { d: string[]; o: number[]; h: number[]; l: number[]; c: number[]; v: number[] }
 export interface Quote { price: number | null; prevClose: number | null; dayHigh: number | null; dayLow: number | null; volume: number | null; time: number | null; name?: string | null }
-export interface EarnRow { date: string; hour: string | null; quarter: number | null; year: number | null; epsActual: number | null; epsEstimate: number | null; revenueActual: number | null; revenueEstimate: number | null }
+export interface EarnRow { date: string; hour: string | null; quarter: number | null; year: number | null; epsActual: number | null; epsEstimate: number | null; revenueActual: number | null; revenueEstimate: number | null; verified?: { reportDate?: string | null } }
 export interface NewsItem { headline: string; summary: string | null; source: string | null; url: string; time: number | null }
 export interface Context {
   symbol: string; company: string | null; sector: string | null; industry: string | null; market_cap: number | null; adr_percent: number | null;
@@ -23,22 +24,8 @@ export interface Context {
 
 // ── New York calendar ─────────────────────────────────────────────────────────
 
-/** NYSE full-day closures (2026–2027). Beyond that only weekends are known. */
-export const NYSE_HOLIDAYS = new Set([
-  "2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25", "2026-06-19", "2026-07-03", "2026-09-07", "2026-11-26", "2026-12-25",
-  "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31", "2027-06-18", "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24",
-]);
-const addDays = (iso: string, n: number) => { const t = new Date(`${iso}T12:00:00Z`); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); };
-export const isTradingDay = (iso: string) => { const w = new Date(`${iso}T12:00:00Z`).getUTCDay(); return w !== 0 && w !== 6 && !NYSE_HOLIDAYS.has(iso); };
-export function prevTradingDay(iso: string) { let d = addDays(iso, -1); while (!isTradingDay(d)) d = addDays(d, -1); return d; }
-export function nextTradingDay(iso: string) { let d = addDays(iso, 1); while (!isTradingDay(d)) d = addDays(d, 1); return d; }
-
-/** New York date and minutes after midnight. */
-export function nyNow(now = new Date()) {
-  const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(now).map((x) => [x.type, x.value]));
-  return { date: `${p.year}-${p.month}-${p.day}`, mins: +p.hour * 60 + +p.minute };
-}
-export function marketOpen(now = new Date()) { const n = nyNow(now); return isTradingDay(n.date) && n.mins >= 570 && n.mins < 960; }
+import { isTradingDay, nextTradingDay, prevTradingDay, nyNow } from "../../../supabase/functions/_shared/usMarketDates";
+export { NYSE_HOLIDAYS, isTradingDay, nextTradingDay, prevTradingDay, nyNow, marketOpen } from "../../../supabase/functions/_shared/usMarketDates";
 
 /** Trading sessions from now up to and including `last` (today counts until the 16:00 close). */
 export function sessionsUntil(last: string, now = new Date()) {
@@ -50,6 +37,16 @@ export function sessionsUntil(last: string, now = new Date()) {
 }
 
 // ── Earnings ──────────────────────────────────────────────────────────────────
+
+export function priceSource(quote: Quote | null, bars: Bars | null) {
+  if (quote?.price != null) {
+    return quote.time && Number.isFinite(quote.time)
+      ? "Quote " + new Date(quote.time * 1000).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" })
+      : "Quote time unavailable";
+  }
+  const last = bars?.d[bars.d.length - 1];
+  return last ? "Daily close " + last : "Price unavailable";
+}
 
 export type Bell = "before" | "after" | "during" | "unknown";
 export const bellOf = (hour: string | null): Bell => hour === "bmo" ? "before" : hour === "amc" ? "after" : hour === "dmh" ? "during" : "unknown";
@@ -64,9 +61,13 @@ export interface EarningsPlan {
   epsEstimate: number | null; revenueEstimate: number | null;
 }
 
+export function hasReportedEarnings(row: EarnRow) {
+  return row.epsActual != null || row.revenueActual != null || row.verified?.reportDate === row.date;
+}
+
 export function nextEarnings(rows: EarnRow[] | null | undefined, now = new Date()): EarningsPlan | null {
   const today = nyNow(now).date;
-  const r = (rows ?? []).filter((x) => x.date >= today && x.epsActual == null).sort((a, b) => a.date.localeCompare(b.date))[0];
+  const r = (rows ?? []).filter((x) => x.date >= today && !hasReportedEarnings(x)).sort((a, b) => a.date.localeCompare(b.date))[0];
   if (!r) return null;
   const bell = bellOf(r.hour);
   const lastSession = bell === "after" ? (isTradingDay(r.date) ? r.date : prevTradingDay(r.date)) : prevTradingDay(r.date);
@@ -85,14 +86,13 @@ export interface PastReport extends EarnRow {
 export function pastReports(rows: EarnRow[] | null | undefined, bars: Bars | null, now = new Date(), n = 4): PastReport[] {
   const today = nyNow(now).date;
   const surprise = (a: number | null, e: number | null) => a == null || e == null || e === 0 ? null : ((a - e) / Math.abs(e)) * 100;
-  return (rows ?? []).filter((x) => x.date <= today && x.epsActual != null).sort((a, b) => b.date.localeCompare(a.date)).slice(0, n).map((r) => {
+  return (rows ?? []).filter((x) => x.date <= today && hasReportedEarnings(x)).sort((a, b) => b.date.localeCompare(a.date)).slice(0, n).map((r) => {
     let gapPct: number | null = null, dayPct: number | null = null, reactionDate: string | null = null;
     if (bars && bars.d.length) {
-      const bell = bellOf(r.hour);
-      const react = bell === "after" ? nextTradingDay(r.date) : (isTradingDay(r.date) ? r.date : nextTradingDay(r.date));
-      const i = bars.d.indexOf(react);
-      if (i > 0) {
-        reactionDate = react;
+      const sessions = reactionSessions(r.date, earningsSession(r.hour));
+      const i = sessions && sessions.reaction <= today ? bars.d.indexOf(sessions.reaction) : -1;
+      if (i > 0 && sessions && bars.d[i - 1] === sessions.prior) {
+        reactionDate = sessions.reaction;
         const prev = bars.c[i - 1];
         gapPct = prev > 0 ? (bars.o[i] / prev - 1) * 100 : null;
         dayPct = prev > 0 ? (bars.c[i] / prev - 1) * 100 : null;

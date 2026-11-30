@@ -1,3 +1,5 @@
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
+import { cachedTradyticsCalendar, hasTradytics } from "../_shared/tradytics.ts";
 // market-pulse — the fast-moving inputs of the Stages "Momentum gauge".
 //
 // Everything here changes during the day, so it is fetched live (cached 5 minutes per warm
@@ -114,19 +116,28 @@ const shiftDay = (iso: string, n: number) => new Date(Date.parse(iso + "T12:00:0
 const MEGA = ["NVDA", "MSFT", "AAPL", "AMZN", "GOOGL", "META", "AVGO", "TSLA", "NFLX", "COST", "AMD", "PLTR", "ORCL", "MU"];
 
 async function megaEarnings(today: string): Promise<{ symbol: string; date: string; hour: string | null }[]> {
-  if (!FINNHUB_KEY) return [];
-  try {
-    const from = shiftDay(today, -3), to = today;
-    const r = await fetch(`https://finnhub.io/api/v1/calendar/earnings?from=${from}&to=${to}&token=${FINNHUB_KEY}`);
+  const from = shiftDay(today,-3);
+  const primary = async () => {
+    if (!FINNHUB_KEY) return [];
+    const r = await fetch(`https://finnhub.io/api/v1/calendar/earnings?from=${from}&to=${today}&token=${FINNHUB_KEY}`,{signal:AbortSignal.timeout(3500)});
     if (!r.ok) { await r.body?.cancel(); return []; }
-    const j = await r.json();
-    // deno-lint-ignore no-explicit-any
-    return ((j?.earningsCalendar ?? []) as any[])
-      .filter((e) => MEGA.includes(String(e.symbol).toUpperCase()))
-      .map((e) => ({ symbol: String(e.symbol).toUpperCase(), date: String(e.date), hour: e.hour ? String(e.hour) : null }))
-      // Reports that move today's open: the previous weekday after the close, or today before the open.
-      .filter((e) => (e.date === today && e.hour !== "amc") || (e.hour === "amc" && e.date === prevWeekday(today)));
-  } catch { return []; }
+    return (await r.json())?.earningsCalendar ?? [];
+  };
+  const supplement = async () => {
+    if (!hasTradytics()) return [];
+    const db = createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    return cachedTradyticsCalendar(db,from,today);
+  };
+  const [existing,extra] = await Promise.all([primary().catch(()=>[]),supplement().catch(()=>[])]);
+  const rows = new Map<string,{symbol:string;date:string;hour:string|null}>();
+  for (const row of [...existing,...extra]) {
+    const symbol = String(row.symbol).toUpperCase();
+    if (!MEGA.includes(symbol)) continue;
+    const date = String(row.date), hour = typeof row.hour === "string" ? row.hour.toLowerCase() : null;
+    const id = symbol+":"+date;
+    if (!rows.get(id)?.hour) rows.set(id,{symbol,date,hour});
+  }
+  return [...rows.values()].filter(e=>(e.date===today && e.hour!=="amc") || (e.hour==="amc" && e.date===prevWeekday(today)));
 }
 
 Deno.serve(async (req) => {

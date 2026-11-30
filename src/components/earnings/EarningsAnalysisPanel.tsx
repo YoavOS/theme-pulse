@@ -1,159 +1,163 @@
-import { useEffect, useState } from "react";
-import { X, Sparkles, Loader2, Copy, TrendingUp, Telescope, Target } from "lucide-react";
+
+import { useEffect, useRef, useState } from "react";
+import { Copy, Loader2, Sparkles } from "lucide-react";
 import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { useQuery } from "@tanstack/react-query";
+import { earningsEvidenceOptions, fetchEarningsAnalysis, type EarningsAnalysis, type EarningsAnalysisContext } from "@/lib/earningsAnalysis";
 
-export interface EarningsAnalysisContext {
-  symbol: string;
-  company?: string | null;
-  sector?: string | null;
-  gapPct?: number | null;
-  epsSurprisePct?: number | null;
-  revenueSurprisePct?: number | null;
-  reportDate?: string | null;
-  reportTime?: string | null;
+const headings = { performance: "Company-reported quarter drivers", outlook: "Management outlook", product: "Business announcement", results: "Reported results vs. estimates", news: "Contemporaneous reporting" };
+const showDate = (date?: string) => date ? new Date(date.length === 10 ? date + "T12:00:00Z" : date).toLocaleString("en-US", {
+  timeZone: "America/New_York", month: "short", day: "numeric", ...(date.length > 10 ? { hour: "numeric", minute: "2-digit", timeZoneName: "short" } as const : {}),
+}) : "";
+const pct = (x?: number | null) => x == null ? "—" : (x > 0 ? "+" : "") + x.toFixed(1) + "%";
+
+const amount = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 3 });
+const showAmount = (value: number | null) => value == null ? "—" : amount.format(value);
+const showEps = (value: number | null) => value == null ? "—" : value.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 3 });
+
+export default function EarningsAnalysisPanel({ ctx, onClose, autoExplain = false }: { ctx: EarningsAnalysisContext | null; onClose: () => void; autoExplain?: boolean }) {
+  return <Dialog open={!!ctx} onOpenChange={open => { if (!open) onClose(); }}>
+    {ctx && <AnalysisContent key={ctx.symbol + ":" + ctx.reportDate} ctx={ctx} autoExplain={autoExplain} />}
+  </Dialog>;
 }
 
-interface AnalysisData {
-  shortTerm: string;
-  longTerm: string;
-  takeaway: string;
-}
+function AnalysisContent({ ctx, autoExplain }: { ctx: EarningsAnalysisContext; autoExplain:boolean }) {
+  const sources = useQuery(earningsEvidenceOptions(ctx));
+  const [aiData, setAiData] = useState<EarningsAnalysis | null>(null);
+  const [askingAi, setAskingAi] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const request = useRef<AbortController | null>(null);
+  const autoStarted = useRef(false);
+  const data = aiData ?? sources.data;
+  const reported = data?.reported ?? ctx.verified;
+  const dateConflict = !ctx.expectedQuarter && reported?.reportDate != null && reported.reportDate !== ctx.reportDate;
+  const error = aiError ?? (sources.isError ? "The source request could not be completed. Try again." : null);
 
-interface Props {
-  ctx: EarningsAnalysisContext | null;
-  onClose: () => void;
-}
-
-export default function EarningsAnalysisPanel({ ctx, onClose }: Props) {
-  const [data, setData] = useState<AnalysisData | null>(null);
-  const [loading, setLoading] = useState(false);
-
+  async function explain() {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setAskingAi(true);
+    setAiError(null);
+    try {
+      const response = await fetchEarningsAnalysis(ctx, true, controller.signal);
+      if (controller.signal.aborted) return;
+      setAiData(response);
+      if (response.mode !== "ai" && (ctx.moveKind !== "surprise" || response.evidence.some(item => item.type === "performance"))) setAiError("AI was unavailable. The source evidence is shown below.");
+    } catch {
+      if (!controller.signal.aborted) setAiError("AI could not complete the request. The source evidence is shown below.");
+    } finally {
+      if (!controller.signal.aborted) setAskingAi(false);
+    }
+  }
   useEffect(() => {
-    if (!ctx) { setData(null); return; }
-    let cancelled = false;
-    setLoading(true);
-    setData(null);
-    void (async () => {
-      try {
-        const { data: resp, error } = await supabase.functions.invoke("earnings-deep-analysis", { body: ctx });
-        if (cancelled) return;
-        if (error) throw error;
-        if ((resp as { error?: string })?.error) throw new Error((resp as { error: string }).error);
-        setData(resp as AnalysisData);
-      } catch (e) {
-        toast.error("AI analysis failed", { description: e instanceof Error ? e.message : String(e) });
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [ctx]);
+    if (!autoExplain || autoStarted.current || !sources.data?.evidence.some(item => item.type === "performance")) return;
+    autoStarted.current = true;
+    void explain();
+  }, [autoExplain, sources.data]);
+  useEffect(() => () => request.current?.abort(), []);
 
-  if (!ctx) return null;
-
-  const exportTV = () => {
-    void navigator.clipboard.writeText(ctx.symbol);
-    toast.success(`${ctx.symbol} copied for TradingView`);
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 flex">
-      <div className="flex-1 bg-black/60 backdrop-blur-sm" onClick={onClose} />
-      <aside className="flex h-full w-full max-w-xl flex-col border-l border-border bg-background shadow-2xl">
-        <header className="flex items-center justify-between gap-3 border-b border-border bg-card px-5 py-4">
-          <div className="min-w-0">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-primary">AI Earnings Analysis</div>
-            <div className="mt-0.5 flex items-baseline gap-2">
-              <span className="font-mono text-2xl font-bold text-foreground">{ctx.symbol}</span>
-              <span className="truncate text-xs text-muted-foreground">{ctx.company ?? ""}</span>
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button onClick={exportTV} title="Copy ticker for TradingView"
-              className="inline-flex items-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-[11px] font-semibold text-primary hover:bg-primary/15">
-              <Copy size={11} /> TV
-            </button>
-            <button onClick={onClose} className="rounded-md border border-border p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground">
-              <X size={14} />
-            </button>
-          </div>
-        </header>
-
-        {/* Quick stats */}
-        <div className="grid grid-cols-3 gap-2 border-b border-border bg-muted/10 px-5 py-3 text-center text-[11px]">
-          <div>
-            <div className="text-[10px] uppercase text-muted-foreground">Gap</div>
-            <div className={`font-mono font-bold ${(ctx.gapPct ?? 0) >= 0 ? "text-[hsl(222,82%,71%)]" : "text-[hsl(330,72%,61%)]"}`}>
-              {ctx.gapPct !== null && ctx.gapPct !== undefined ? `${ctx.gapPct >= 0 ? "+" : ""}${ctx.gapPct.toFixed(1)}%` : "—"}
-            </div>
-          </div>
-          <div>
-            <div className="text-[10px] uppercase text-muted-foreground">EPS Surprise</div>
-            <div className={`font-mono font-bold ${(ctx.epsSurprisePct ?? 0) >= 0 ? "text-[hsl(222,82%,71%)]" : "text-[hsl(330,72%,61%)]"}`}>
-              {ctx.epsSurprisePct !== null && ctx.epsSurprisePct !== undefined ? `${ctx.epsSurprisePct >= 0 ? "+" : ""}${ctx.epsSurprisePct.toFixed(1)}%` : "—"}
-            </div>
-          </div>
-          <div>
-            <div className="text-[10px] uppercase text-muted-foreground">Rev Surprise</div>
-            <div className={`font-mono font-bold ${(ctx.revenueSurprisePct ?? 0) >= 0 ? "text-[hsl(222,82%,71%)]" : "text-[hsl(330,72%,61%)]"}`}>
-              {ctx.revenueSurprisePct !== null && ctx.revenueSurprisePct !== undefined ? `${ctx.revenueSurprisePct >= 0 ? "+" : ""}${ctx.revenueSurprisePct.toFixed(1)}%` : "—"}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex-1 overflow-y-auto px-5 py-5">
-          {loading && (
-            <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
-              <Loader2 size={16} className="animate-spin" /> Generating AI analysis…
-            </div>
-          )}
-          {data && (
-            <div className="space-y-5">
-              <Section
-                icon={<TrendingUp size={14} className="text-[hsl(40,90%,60%)]" />}
-                accent="hsl(40,90%,60%)"
-                title="Short-Term Catalyst"
-                subtitle="Immediate reaction"
-                body={data.shortTerm}
-              />
-              <Section
-                icon={<Telescope size={14} className="text-[hsl(200,80%,60%)]" />}
-                accent="hsl(200,80%,60%)"
-                title="Long-Term Drivers"
-                subtitle="Strategic view"
-                body={data.longTerm}
-              />
-              <Section
-                icon={<Target size={14} className="text-[hsl(222,82%,71%)]" />}
-                accent="hsl(222,82%,71%)"
-                title="Trader Takeaway"
-                subtitle="Actionable summary"
-                body={data.takeaway}
-              />
-              <div className="flex items-start gap-2 rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-[10px] text-muted-foreground">
-                <Sparkles size={11} className="mt-0.5 text-primary" />
-                Generated by AI based on the available earnings data. Always cross-check before trading.
-              </div>
-            </div>
-          )}
-        </div>
-      </aside>
-    </div>
-  );
-}
-
-function Section({ icon, accent, title, subtitle, body }: {
-  icon: React.ReactNode; accent: string; title: string; subtitle: string; body: string;
-}) {
-  return (
-    <section className="rounded-lg border border-border bg-card p-4" style={{ boxShadow: `inset 3px 0 0 ${accent}` }}>
-      <div className="mb-2 flex items-center gap-2">
-        {icon}
-        <h3 className="text-sm font-bold tracking-wide text-foreground">{title}</h3>
-        <span className="text-[10px] uppercase tracking-wider text-muted-foreground">{subtitle}</span>
+  return <DialogContent className="max-h-[90vh] w-[95vw] max-w-2xl overflow-y-auto p-5">
+    <DialogHeader className="pr-7 text-start">
+      <DialogTitle><span className="font-mono text-primary">{ctx.symbol}</span> · {ctx.moveKind === "surprise" ? (ctx.surpriseMetric === "eps" ? "EPS vs. consensus" : "Revenue vs. consensus") : "Earnings reaction"}</DialogTitle>
+      <DialogDescription>{ctx.company && ctx.company + " · "}{ctx.expectedQuarter ? "Fiscal quarter ended " + ctx.expectedQuarter + (reported?.reportDate ? " · released " + reported.reportDate : "") : ctx.reportDate}{data?.reaction && " · reaction session " + data.reaction}</DialogDescription>
+    </DialogHeader>
+    {ctx.moveKind === "surprise" ? <dl className="grid grid-cols-3 gap-3 rounded-lg border border-border bg-muted/20 p-3 text-xs">
+      <div><dt className="text-muted-foreground">Estimate</dt><dd className="mt-1 font-mono text-sm">{ctx.surpriseMetric === "eps" ? showEps(ctx.calendarFigures?.epsEstimate) : showAmount(ctx.calendarFigures?.revenueEstimate)}</dd></div>
+      <div><dt className="text-muted-foreground">Reported</dt><dd className="mt-1 font-mono text-sm">{ctx.surpriseMetric === "eps" ? showEps(ctx.calendarFigures?.epsActual) : showAmount(ctx.calendarFigures?.revenueActual)}</dd></div>
+      <div><dt className="text-muted-foreground">Surprise</dt><dd className="mt-1 font-mono text-sm">{pct(ctx.surpriseMetric === "eps" ? ctx.epsSurprisePct : ctx.revenueSurprisePct)}</dd></div>
+    </dl> : <dl className="grid grid-cols-3 gap-3 rounded-lg border border-border bg-muted/20 p-3 text-xs">
+      <div><dt className="text-muted-foreground">{ctx.moveKind === "opening" ? "Opening gap" : "Quote move"}</dt><dd className="mt-1 font-mono text-sm">{pct(ctx.gapPct)}</dd></div>
+      <div><dt className="text-muted-foreground">EPS surprise</dt><dd className="mt-1 font-mono text-sm">{pct(dateConflict ? null : ctx.epsSurprisePct)}</dd></div>
+      <div><dt className="text-muted-foreground">Revenue surprise</dt><dd className="mt-1 font-mono text-sm">{pct(dateConflict ? null : ctx.revenueSurprisePct)}</dd></div>
+    </dl>}
+    {reported && <section className="rounded-lg border border-primary/20 bg-primary/5 p-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-sm font-semibold">Verified quarterly results</h3>
+        <a className="text-xs text-primary hover:underline" href={reported.url} target="_blank" rel="noreferrer">SEC-filed earnings release</a>
       </div>
-      <p className="text-[13px] leading-relaxed text-foreground/90">{body}</p>
-    </section>
-  );
+      <p className="mt-1 text-xs text-muted-foreground">Quarter ended {reported.end}{reported.reportDate && " · released " + reported.reportDate}</p>
+      {dateConflict && <p className="mt-2 text-xs text-amber-400">The calendar lists {ctx.reportDate}. The company release is dated {reported.reportDate}, so calendar surprises are hidden for this entry.</p>}
+      <dl className="mt-2 grid grid-cols-2 gap-2">
+        {(reported.revenue != null || reported.revenueComparison) && <div>
+          <dt className="text-xs text-muted-foreground">{reported.revenueComparison?.basis === "adjusted" ? "Adjusted revenue" : "Reported revenue"}</dt>
+          <dd className="font-mono text-sm">{reported.revenueComparison
+            ? new Intl.NumberFormat("en-US", {notation:"compact",maximumFractionDigits:2}).format(reported.revenueComparison.current) + " " + reported.revenueComparison.currency
+            : showAmount(reported.revenue)}</dd>
+          {reported.revenueComparison?.source && <div className="text-xs text-muted-foreground">Comparison · {reported.revenueComparison.source}</div>}
+        </div>}
+        {reported.epsPairs?.map(pair => <div key={pair.basis + pair.unit}>
+          <dt className="text-xs text-muted-foreground">{pair.basis} EPS · year ago → latest</dt>
+          <dd className="font-mono text-sm"><bdi>{pair.prior.toFixed(2)} → {pair.current.toFixed(2)} {pair.currency}/{pair.unit}</bdi></dd>
+          {pair.source && <div className="text-xs text-muted-foreground">{pair.source}</div>}
+        </div>)}
+        {!reported.epsPairs?.length && reported.dilutedEPS != null && <div>
+          <dt className="text-xs text-muted-foreground">Reported diluted EPS</dt>
+          <dd className="font-mono text-sm">{showEps(reported.dilutedEPS)}</dd>
+        </div>}
+      </dl>
+    </section>}
+    {ctx.calendarFigures && Object.values(ctx.calendarFigures).some(value => value != null) && <details className="rounded-md border border-border px-3 py-2 text-xs text-muted-foreground">
+      <summary className="cursor-pointer font-medium text-foreground">Calendar provider figures</summary>
+      <dl className="mt-2 grid grid-cols-[1fr_auto_auto] gap-x-3 gap-y-1">
+        <div /><div>Actual</div><div>Estimate</div>
+        <dt>EPS</dt><dd>{showEps(ctx.calendarFigures.epsActual)}</dd><dd>{showEps(ctx.calendarFigures.epsEstimate)}</dd>
+        <dt>Revenue</dt><dd>{showAmount(ctx.calendarFigures.revenueActual)}</dd><dd>{showAmount(ctx.calendarFigures.revenueEstimate)}</dd>
+      </dl>
+      <p className="mt-2">These figures can use an adjusted basis. SEC figures are shown separately.</p>
+    </details>}
+    {(!!data?.issuerLinks?.length || data?.webcast) && <section className="rounded-md border border-border px-3 py-2">
+      <h3 className="text-xs font-semibold">Company materials</h3>
+      <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+        {data.issuerLinks?.map(link => <a key={link.url} href={link.url} target="_blank" rel="noreferrer" className="text-primary hover:underline">{link.label}</a>)}
+        {data.webcast && <a href={data.webcast.url} target="_blank" rel="noreferrer" className="text-primary hover:underline">
+          Earnings call via Benzinga{data.webcast.time && " · " + data.webcast.time.slice(0, 5) + " ET"}
+        </a>}
+      </div>
+    </section>}
+    <div className="flex flex-wrap gap-2">
+      <button type="button" disabled={askingAi || (ctx.moveKind === "surprise" ? !data?.evidence.some(item => item.type === "performance") : !data?.evidence.length)} onClick={() => void explain()}
+        className="inline-flex items-center gap-2 rounded-md border border-primary/40 bg-primary/10 px-3 py-1.5 text-sm font-medium text-primary disabled:opacity-50">
+        {askingAi ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />} Explain with AI
+      </button>
+      <button type="button" onClick={async () => {
+        try { await navigator.clipboard.writeText(ctx.symbol); toast.success(ctx.symbol + " copied for TradingView"); }
+        catch { toast.error("Could not copy the ticker."); }
+      }} className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm"><Copy size={14} /> Copy ticker</button>
+      {sources.isError && !data && <button className="rounded-md border border-border px-3 py-1.5 text-sm" onClick={() => void sources.refetch()}>Retry sources</button>}
+    </div>
+    {sources.isFetching && !data && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 size={14} className="animate-spin" /> Checking filings and dated coverage…</p>}
+    {error && <p role="status" className="text-sm text-muted-foreground">{error}</p>}
+    {data && <section className="space-y-3 rounded-lg border border-primary/25 bg-primary/5 p-4">
+      <div>
+        <h3 className="text-sm font-semibold">{data.mode === "ai" ? "Possible drivers · AI assessment" : "Possible drivers · Source review"}</h3>
+        <p className="mt-1 text-xs text-muted-foreground">{ctx.moveKind === "surprise" ? "The report can identify business factors. It may leave their contribution to the difference from consensus unclear." : "These sources can suggest what contributed to the move. The exact cause remains uncertain."}</p>
+      </div>
+      {data.upcoming && <p className="text-sm">This report is upcoming. Evidence can be reviewed once the company reports.</p>}
+      {!data.upcoming && !data.drivers.length && <p className="text-sm">The available evidence does not support a specific driver.</p>}
+      {data.drivers.map(driver => {
+        const source = data.evidence.find(item => item.id === driver.id);
+        if (!source) return null;
+        return <article key={driver.id} className="rounded-md border border-border bg-card/60 p-3">
+          <h4 className="text-sm font-semibold">{headings[source.type]}</h4>
+          <p className="mt-1 text-sm">{driver.explanation}</p>
+          <p className="mt-2 border-l-2 border-primary/30 pl-2 text-xs leading-relaxed text-muted-foreground">{source.text}</p>
+          <p className="mt-2 text-xs">{source.url ? <a className="text-primary underline" href={source.url} target="_blank" rel="noreferrer">{source.label}</a> : source.label}{source.published && " · " + showDate(source.published)}</p>
+        </article>;
+      })}
+      {data.filing && <p className="text-xs text-muted-foreground">
+        <a href={data.filing.url} target="_blank" rel="noreferrer" className="text-primary underline">{data.filing.label}</a>
+        {" · "}{showDate(data.filing.published)}{!data.filing.knownBefore && " · Timing not verified before the reaction window"}
+      </p>}
+      {data.evidence.some(item => !data.drivers.some(d => d.id === item.id)) && <details className="text-xs">
+        <summary className="cursor-pointer font-medium">Other evidence</summary>
+        <ul className="mt-2 space-y-2 text-muted-foreground">{data.evidence.filter(item => !data.drivers.some(d => d.id === item.id)).map(item => <li key={item.id}>
+          {item.url ? <a href={item.url} target="_blank" rel="noreferrer" className="text-primary underline">{item.label}</a> : item.label}
+          {item.published && " · " + showDate(item.published)}<p>{item.text}</p>
+        </li>)}</ul>
+      </details>}
+    </section>}
+  </DialogContent>;
 }
+

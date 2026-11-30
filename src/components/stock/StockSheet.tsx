@@ -1,4 +1,4 @@
-import { Component, useCallback, useEffect, useState, type ReactNode } from "react";
+import { Component, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { BarChart3, Briefcase, ExternalLink, GraduationCap, Loader2, Trophy } from "lucide-react";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -7,22 +7,13 @@ import { openChart } from "@/lib/chart";
 import { CHART } from "@/components/lens/QuarterlyChart";
 import { AutoTerms } from "@/components/lens/Term";
 import { StockChart, type Range } from "@/components/chart/StockChart";
-import { loadBars } from "@/components/chart/ChartHost";
-import { bellText, nextEarnings, pastReports, technicals, type Bars, type Context, type EarnRow, type NewsItem, type Quote } from "@/lib/portfolio/engine";
+import { getStockBars } from "@/lib/stockBars";
+import type { StockSheetRequest } from "@/lib/chart";
+import { priceSource } from "@/lib/portfolio/engine";
+import { hasReportedEarnings, bellText, nextEarnings, pastReports, technicals, type Bars, type Context, type EarnRow, type NewsItem, type Quote } from "@/lib/portfolio/engine";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const db = supabase as any;
-
-/** Extra facts the calling screen already knows (e.g. RS Alpha's row), shown as a strip in the panel. */
-export interface StockFact { label: string; value: string; tone?: number | null; title?: string }
-export interface StockSheetRequest { symbol: string; source?: string; facts?: StockFact[] }
-
-/** Open the full stock side panel from anywhere (rendered once by <StockSheetHost/> in App). */
-export function openStockSheet(req: StockSheetRequest | string) {
-  const r = typeof req === "string" ? { symbol: req } : req;
-  const symbol = String(r.symbol ?? "").toUpperCase().trim();
-  if (symbol) window.dispatchEvent(new CustomEvent<StockSheetRequest>("tp:open-stock", { detail: { ...r, symbol } }));
-}
 
 const pctS = (v: number | null | undefined, d = 1) => v == null ? "—" : `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(d)}%`;
 const px = (v: number | null | undefined) => v == null ? "—" : v >= 1000 ? v.toFixed(0) : v.toFixed(2);
@@ -34,9 +25,6 @@ const ago = (unix: number | null) => {
   const m = Math.max(0, Math.round((Date.now() / 1000 - unix) / 60));
   return m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`;
 };
-const toBars = (r: { d: string[]; o: unknown[]; h: unknown[]; l: unknown[]; c: unknown[]; v: unknown[] } | undefined): Bars | null =>
-  r ? { d: r.d, o: r.o.map(Number), h: r.h.map(Number), l: r.l.map(Number), c: r.c.map(Number), v: r.v.map(Number) } : null;
-
 /** Keeps a problem inside the panel: shows a message there instead of blanking the whole app. */
 class PanelBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   state = { error: null as Error | null };
@@ -52,10 +40,8 @@ function Stat({ k, v, c, sub }: { k: string; v: ReactNode; c?: string; sub?: Rea
   return <div><p className="text-[11px] text-muted-foreground"><AutoTerms text={k} /></p><p className="font-mono text-base" style={{ color: c }}>{v}</p>{sub && <p className="text-[10.5px] text-muted-foreground">{sub}</p>}</div>;
 }
 
-/** The stock side panel — the same layout as a Portfolio position, for any ticker. Mounted once in App. */
-export function StockSheetHost() {
-  const [req, setReq] = useState<StockSheetRequest | null>(null);
-  const [opened, setOpened] = useState(0);
+export function StockSheetHost({ req, onClose }: { req: StockSheetRequest; onClose: () => void }) {
+  const { symbol } = req;
   const [ctx, setCtx] = useState<Context | null>(null);
   const [bars, setBars] = useState<Bars | null>(null);
   const [spy, setSpy] = useState<Bars | null>(null);
@@ -66,35 +52,30 @@ export function StockSheetHost() {
   const [range, setRange] = useState<Range>(() => { try { return (localStorage.getItem("chart-range") as Range) || "6M"; } catch { return "6M"; } });
   useEffect(() => { try { localStorage.setItem("chart-range", range); } catch { /* ignore */ } }, [range]);
 
-  const load = useCallback(async (s: string) => {
-    setCtx(null); setBars(null); setSpy(null); setQuote(null); setEarn([]); setNews(null); setState("loading");
-    const [c, quick] = await Promise.all([db.rpc("portfolio_context", { syms: [s] }), db.rpc("portfolio_bars", { syms: [s, "SPY"], n: 800 })]);
-    setCtx(((c.data ?? [])[0] as Context) ?? null);
-    const rows = (quick.data ?? []) as { symbol: string }[];
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const find = (x: string) => toBars(rows.find((r) => String(r.symbol).toUpperCase() === x) as any);
-    setSpy(find("SPY"));
-    let b = find(s);
-    if (!b || b.c.length < 30) { setState("downloading"); b = await loadBars(s); }
-    setBars(b); setState(b ? "ready" : "none");
-    supabase.functions.invoke("portfolio-live", { body: { symbols: [s] } }).then(({ data }) => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const d = data as any;
-      // earnings and news arrive wrapped: { rows: [...] } and { items: [...] }
-      const n = d?.news?.[s];
-      setQuote(d?.quotes?.[s] ?? null);
-      setEarn(Array.isArray(d?.earnings?.[s]?.rows) ? d.earnings[s].rows : []);
-      setNews(Array.isArray(n) ? n : Array.isArray(n?.items) ? n.items : []);
-    }).catch(() => setNews([]));
-  }, []);
-
   useEffect(() => {
-    const on = (e: Event) => { const r = (e as CustomEvent<StockSheetRequest>).detail; setReq(r); setOpened((n) => n + 1); void load(r.symbol); };
-    window.addEventListener("tp:open-stock", on);
-    return () => window.removeEventListener("tp:open-stock", on);
-  }, [load]);
+    const request = new AbortController();
+    const { signal } = request;
+    void db.rpc("portfolio_context", { syms: [symbol] }).abortSignal(signal).then(({ data }) => {
+      if (!signal.aborted) setCtx(data?.[0] ?? null);
+    }).catch(() => undefined);
+    void getStockBars("SPY").then(result => { if (!signal.aborted) setSpy(result); });
+    void getStockBars(symbol).then(async cached => {
+      if (signal.aborted) return;
+      if (cached?.c.length) { setBars(cached); setState("ready"); }
+      else setState("downloading");
+      const result = await getStockBars(symbol, true);
+      if (!signal.aborted) { setBars(result); setState(result ? "ready" : "none"); }
+    });
+    void supabase.functions.invoke("portfolio-live", { body: { symbols: [symbol] }, signal }).then(({ data }) => {
+      if (signal.aborted) return;
+      const n = data?.news?.[symbol];
+      setQuote(data?.quotes?.[symbol] ?? null);
+      setEarn(Array.isArray(data?.earnings?.[symbol]?.rows) ? data.earnings[symbol].rows : []);
+      setNews(Array.isArray(n) ? n : Array.isArray(n?.items) ? n.items : []);
+    }).catch(() => { if (!signal.aborted) setNews([]); });
+    return () => request.abort();
+  }, [symbol]);
 
-  const symbol = req?.symbol ?? null;
   const last = bars?.c[bars.c.length - 1] ?? null, prev = bars && bars.c.length > 1 ? bars.c[bars.c.length - 2] : null;
   const price = quote?.price ?? last, base = quote?.price != null ? quote.prevClose : prev;
   const chg = price != null && base ? (price / base - 1) * 100 : null;
@@ -102,15 +83,15 @@ export function StockSheetHost() {
   const plan = nextEarnings(earn);
   const reports = pastReports(earn, bars);
   const today = new Date().toISOString().slice(0, 10);
-  const markers = earn.filter((e) => e.date <= today && e.epsActual != null).map((e) => ({ date: e.date, kind: "earnings" as const, title: `Earnings ${e.date}` }));
-  const levels = quote?.price != null && bars && bars.d[bars.d.length - 1] < today ? [{ price: quote.price, label: `now ${quote.price.toFixed(2)}`, color: "hsl(var(--foreground))", dash: "2 3" }] : [];
+  const markers = earn.filter((e) => e.date <= today && hasReportedEarnings(e)).map((e) => ({ date: e.date, kind: "earnings" as const, title: `Earnings ${e.date}` }));
+  const levels = quote?.price != null && bars && bars.d[bars.d.length - 1] < today ? [{ price: quote.price, label: "quote " + quote.price.toFixed(2), color: "hsl(var(--foreground))", dash: "2 3" }] : [];
   const link = "inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:text-primary";
 
   return (
-    <Sheet open={!!symbol} onOpenChange={(o) => !o && setReq(null)}>
+    <Sheet open={!!symbol} onOpenChange={(o) => !o && onClose()}>
       <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-[860px] data-[state=open]:animate-none data-[state=closed]:animate-none">
         {symbol && (
-          <PanelBoundary key={opened}>
+          <PanelBoundary>
           <div className="space-y-5">
             <SheetHeader className="space-y-1 text-start">
               <p className="text-xs font-semibold uppercase tracking-widest text-primary">{[req?.source, ctx?.industry ?? ctx?.sector, ctx?.themes?.slice(0, 2).join(", ")].filter(Boolean).join(" · ") || "Stock"}</p>
@@ -119,16 +100,16 @@ export function StockSheetHost() {
                 <span className="text-base font-normal text-muted-foreground">{ctx?.company ?? quote?.name ?? ""}</span>
               </SheetTitle>
               <SheetDescription>
-                {price != null ? <>Last <span className="font-mono text-foreground">{px(price)}</span> <span style={{ color: tone(chg) }}>({pctS(chg, 2)} today)</span></> : "Loading price…"}
-                {ctx?.market_cap != null && <> · market cap {cap(ctx.market_cap)}</>}
+                {price != null ? <>Last <span className="font-mono text-foreground">{px(price)}</span> <span style={{ color: tone(chg) }}>({pctS(chg, 2)})</span> · {priceSource(quote, bars)}</> : state === "none" ? "Price unavailable" : "Loading price…"}
+                {ctx?.market_cap != null && ctx.market_cap > 0 && <> · market cap {cap(ctx.market_cap * 1e6)}</>}
                 {ctx?.sector && ctx?.industry && <> · {ctx.sector}</>}
               </SheetDescription>
               <div className="flex flex-wrap gap-2 pt-2 text-xs">
                 <a href={`https://www.tradingview.com/chart/?symbol=${encodeURIComponent(symbol)}`} target="_blank" rel="noreferrer" className={link}><ExternalLink size={12} />TradingView</a>
-                <Link to={`/lens?symbol=${symbol}`} onClick={() => setReq(null)} className={link}><GraduationCap size={12} />Fundamentals</Link>
-                <Link to={`/minervini?symbol=${symbol}`} onClick={() => setReq(null)} className={link}><Trophy size={12} />Minervini</Link>
-                <button onClick={() => { setReq(null); window.setTimeout(() => openChart(symbol), 0); }} className={link}><BarChart3 size={12} />Full chart</button>
-                <Link to={`/portfolio?add=${symbol}`} onClick={() => setReq(null)} className={`${link} ms-auto border-primary/40 bg-primary/10 text-primary hover:bg-primary/20`}><Briefcase size={12} />Add to portfolio</Link>
+                <Link to={`/lens?symbol=${symbol}`} onClick={() => onClose()} className={link}><GraduationCap size={12} />Fundamentals</Link>
+                <Link to={`/minervini?symbol=${symbol}`} onClick={() => onClose()} className={link}><Trophy size={12} />Minervini</Link>
+                <button onClick={() => { onClose(); window.setTimeout(() => openChart(symbol), 0); }} className={link}><BarChart3 size={12} />Full chart</button>
+                <Link to={`/portfolio?add=${symbol}`} onClick={() => onClose()} className={`${link} ms-auto border-primary/40 bg-primary/10 text-primary hover:bg-primary/20`}><Briefcase size={12} />Add to portfolio</Link>
               </div>
             </SheetHeader>
 
@@ -150,7 +131,7 @@ export function StockSheetHost() {
             </div>
 
             {state === "ready" && bars
-              ? <PanelBoundary key={`${symbol}-${opened}`}><StockChart bars={bars} height={380} markers={markers} levels={levels} range={range} onRange={setRange}
+              ? <PanelBoundary key={symbol}><StockChart bars={bars} height={380} markers={markers} levels={levels} range={range} onRange={setRange}
                   note={plan ? `Next report ${dayLabel(plan.date)}, ${bellText(plan.bell)}.` : bars.c.length < 200 ? `Only ${bars.c.length} days of history — the 200 SMA needs 200.` : null} /></PanelBoundary>
               : state === "none" ? <p className="py-16 text-center text-sm text-muted-foreground">No daily prices found for {symbol}.</p>
               : <p className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground"><Loader2 size={15} className="animate-spin" />{state === "downloading" ? "Downloading 5 years of daily prices (first time only)…" : "Loading…"}</p>}

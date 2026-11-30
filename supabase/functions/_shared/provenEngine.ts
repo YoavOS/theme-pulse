@@ -14,10 +14,10 @@
 //                the product's economics, margins scaling, capital efficiency, returns on new capital
 // Thresholds marked (judgement) are app choices from the research report, to be recalibrated.
 // ─────────────────────────────────────────────────────────────
-import { byPeriod, dur, factsFor, type Facts, type SecFact } from "./secFundamentals.ts";
-import { LENS_FLOW, LENS_INSTANT, debtAt, type QuarterRow, type Stage } from "./lensMetrics.ts";
+import { byPeriod, dur, factsFor, isAnnualReport, reportingFacts, type Facts, type SecFact } from "./secFundamentals.ts";
+import { LENS_FLOW, LENS_INSTANT, debtAt, fmtUsd, type QuarterRow, type Stage } from "./lensMetrics.ts";
 
-export const PROVEN_VERSION = 12;
+export const PROVEN_VERSION = 14;
 
 const EXTRA_FLOW = {
   goodwillImpairment: ["GoodwillImpairmentLoss"],
@@ -31,24 +31,25 @@ export interface YearRow {
   flow: Partial<Record<FlowKey, number | null>>;
   inst: Partial<Record<InstKey, number | null>>;
   shares: number | null;
+  fieldSources?: QuarterRow["fieldSources"];
 }
 
 const fin = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const isFY = (f: SecFact) => { const d = dur(f); return d >= 350 && d <= 380; };
 
 /** Fiscal-year panel from 10-K facts, newest first (up to maxYears). */
-export function parseAnnualPanel(json: { facts?: Record<string, Facts> }, maxYears = 13): YearRow[] {
-  const gaap = json?.facts?.["us-gaap"];
+export function parseAnnualPanel(json: { facts?: Record<string, Facts> }, maxYears = 13, currency = "USD"): YearRow[] {
+  const gaap = reportingFacts(json, currency);
   if (!gaap) return [];
   const lists = (names: readonly string[], unit: string[]) => factsFor(gaap, names, unit).map(byPeriod);
-  const flowL = Object.fromEntries(Object.entries({ ...LENS_FLOW, ...EXTRA_FLOW }).map(([k, n]) => [k, lists(n, ["USD"])])) as Record<FlowKey, SecFact[][]>;
-  const instL = Object.fromEntries(Object.entries(LENS_INSTANT).map(([k, n]) => [k, lists(n, ["USD"])])) as Record<InstKey, SecFact[][]>;
+  const flowL = Object.fromEntries(Object.entries({ ...LENS_FLOW, ...EXTRA_FLOW }).map(([k, n]) => [k, lists(n, [currency])])) as Record<FlowKey, SecFact[][]>;
+  const instL = Object.fromEntries(Object.entries(LENS_INSTANT).map(([k, n]) => [k, lists(n, [currency])])) as Record<InstKey, SecFact[][]>;
   const shareL = lists(["WeightedAverageNumberOfDilutedSharesOutstanding", "WeightedAverageNumberOfShareOutstandingBasicAndDiluted", "WeightedAverageNumberOfSharesOutstandingBasic"], ["shares"]);
 
   // fiscal year-ends: full-year revenue / operating income / net income facts from a 10-K
   const ends = new Map<string, string | null>();
   for (const k of ["revenue", "operatingIncome", "netIncome"] as const) {
-    for (const l of flowL[k]) for (const f of l) if (isFY(f) && /^10-K/.test(f.form ?? "") && !ends.has(f.end)) ends.set(f.end, f.filed ?? null);
+    for (const l of flowL[k]) for (const f of l) if (isFY(f) && isAnnualReport(f.form) && !ends.has(f.end)) ends.set(f.end, f.filed ?? null);
   }
   // 52/53-week calendars can create near-duplicate ends; keep ends ≥300 days apart (newest wins)
   const sorted = [...ends.keys()].sort().reverse().filter((e, i, a) => i === 0 || Date.parse(a[i - 1]) - Date.parse(e) > 300 * 86400_000);
@@ -112,6 +113,7 @@ export interface YearMetrics {
 }
 
 export interface EngineCtx {
+  currency?: string;
   hurdle: number;               // industry cost of capital (%), before the floor
   costOfEquity: number | null;  // for financials
   financial: boolean;
@@ -410,7 +412,7 @@ export function evaluate(ms: YearMetrics[], ctx: EngineCtx, now = new Date()): V
     cyclical
       ? { id: "shortfall", miss: "below its cost of capital across the cycle", label: "Across the whole cycle, returns beat the cost of capital", pass: fin(pooledAll) ? pooledAll >= 0 : null, value: pp(pooledAll, 1) }
       : { id: "shortfall", miss: "a 3-year stretch below its cost of capital", label: "Never three weak years in a row", pass: fin(minPooled) ? minPooled >= 0 : null, value: `worst 3-yr ${pp(minPooled, 1)}` },
-    { id: "value", miss: "destroyed value in total", label: "Created value in total over the period", pass: fin(cumEp) ? cumEp > 0 : null, value: fin(cumEp) ? `${cumEp >= 0 ? "+" : "−"}$${(Math.abs(cumEp) / 1e9).toFixed(cumEp > 1e10 || cumEp < -1e10 ? 0 : 1)}B` : "n/a" },
+    { id: "value", miss: "destroyed value in total", label: "Created value in total over the period", pass: fin(cumEp) ? cumEp > 0 : null, value: fin(cumEp) ? `${cumEp > 0 ? "+" : ""}${fmtUsd(cumEp, ctx.currency)}` : "n/a" },
   ];
   const testsPass = checks.every((c) => c.pass === true);
   // Damodaran: what "good" looks like depends on the stage — act your age (informational, not part of the pass)

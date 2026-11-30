@@ -1,32 +1,18 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { BarChart3, Briefcase, ExternalLink, GraduationCap, Loader2, Trophy } from "lucide-react";
+import { Briefcase, ExternalLink, GraduationCap, Loader2, Trophy } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { supabase } from "@/integrations/supabase/client";
-import { nextEarnings, type Bars, type Context, type EarnRow, type Quote } from "@/lib/portfolio/engine";
-import { openChart } from "@/lib/chart";
+import { hasReportedEarnings, nextEarnings, type Bars, type Context, type EarnRow, type Quote } from "@/lib/portfolio/engine";
+import { getStockBars } from "@/lib/stockBars";
+import { priceSource } from "@/lib/portfolio/engine";
 import { CHART } from "@/components/lens/QuarterlyChart";
 import { StockChart, type Range } from "./StockChart";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const db = supabase as any;
 
-/** Bars for one symbol from the PC's daily prices; downloads them first when the PC doesn't have them. */
-export async function loadBars(symbol: string, n = 800): Promise<Bars | null> {
-  const get = async () => {
-    const { data } = await db.rpc("portfolio_bars", { syms: [symbol], n });
-    const r = (data ?? [])[0];
-    return r ? { d: r.d, o: r.o.map(Number), h: r.h.map(Number), l: r.l.map(Number), c: r.c.map(Number), v: r.v.map(Number) } as Bars : null;
-  };
-  const first = await get();
-  if (first && first.c.length >= 30) return first;
-  await supabase.functions.invoke("daily-bars", { body: { symbols: [symbol] } }).catch(() => null);
-  return (await get()) ?? first;
-}
-
-/** The chart pop-up. Mounted once in App; any screen opens it with openChart(symbol). */
-export function ChartHost() {
-  const [symbol, setSymbol] = useState<string | null>(null);
+export function ChartHost({ symbol, onClose }: { symbol: string; onClose: () => void }) {
   const [bars, setBars] = useState<Bars | null>(null);
   const [ctx, setCtx] = useState<Context | null>(null);
   const [quote, setQuote] = useState<Quote | null>(null);
@@ -35,40 +21,37 @@ export function ChartHost() {
   const [range, setRange] = useState<Range>(() => { try { return (localStorage.getItem("chart-range") as Range) || "6M"; } catch { return "6M"; } });
   useEffect(() => { try { localStorage.setItem("chart-range", range); } catch { /* ignore */ } }, [range]);
 
-  const load = useCallback(async (s: string) => {
-    setBars(null); setCtx(null); setQuote(null); setEarn([]); setState("loading");
-    const [c, quick] = await Promise.all([
-      db.rpc("portfolio_context", { syms: [s] }),
-      db.rpc("portfolio_bars", { syms: [s], n: 800 }),
-    ]);
-    setCtx(((c.data ?? [])[0] as Context) ?? null);
-    const r = (quick.data ?? [])[0];
-    let b: Bars | null = r ? { d: r.d, o: r.o.map(Number), h: r.h.map(Number), l: r.l.map(Number), c: r.c.map(Number), v: r.v.map(Number) } : null;
-    if (!b || b.c.length < 30) { setState("downloading"); b = await loadBars(s); }
-    setBars(b); setState(b ? "ready" : "none");
-    supabase.functions.invoke("portfolio-live", { body: { symbols: [s], parts: ["quotes", "earnings"] } }).then(({ data }) => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const d = data as any;
-      setQuote(d?.quotes?.[s] ?? null); setEarn(d?.earnings?.[s]?.rows ?? []);
-    }).catch(() => null);
-  }, []);
-
   useEffect(() => {
-    const on = (e: Event) => { const s = (e as CustomEvent<string>).detail; setSymbol(s); void load(s); };
-    window.addEventListener("tp:open-chart", on);
-    return () => window.removeEventListener("tp:open-chart", on);
-  }, [load]);
+    const request = new AbortController();
+    const { signal } = request;
+    void db.rpc("portfolio_context", { syms: [symbol] }).abortSignal(signal).then(({ data }) => {
+      if (!signal.aborted) setCtx(data?.[0] ?? null);
+    }).catch(() => undefined);
+    void getStockBars(symbol).then(async cached => {
+      if (signal.aborted) return;
+      if (cached?.c.length) { setBars(cached); setState("ready"); }
+      else setState("downloading");
+      const result = await getStockBars(symbol, true);
+      if (!signal.aborted) { setBars(result); setState(result ? "ready" : "none"); }
+    });
+    void supabase.functions.invoke("portfolio-live", { body: { symbols: [symbol], parts: ["quotes", "earnings"] }, signal }).then(({ data }) => {
+      if (signal.aborted) return;
+      setQuote(data?.quotes?.[symbol] ?? null);
+      setEarn(data?.earnings?.[symbol]?.rows ?? []);
+    }).catch(() => undefined);
+    return () => request.abort();
+  }, [symbol]);
 
   const last = bars?.c[bars.c.length - 1] ?? null, prev = bars && bars.c.length > 1 ? bars.c[bars.c.length - 2] : null;
   const price = quote?.price ?? last, base = quote?.price != null ? quote.prevClose : prev;
   const chg = price != null && base ? (price / base - 1) * 100 : null;
   const plan = nextEarnings(earn);
   const today = new Date().toISOString().slice(0, 10);
-  const markers = earn.filter((e) => e.date <= today && e.epsActual != null).map((e) => ({ date: e.date, kind: "earnings" as const, title: `Earnings ${e.date}` }));
-  const levels = quote?.price != null && bars && bars.d[bars.d.length - 1] < today ? [{ price: quote.price, label: `now ${quote.price.toFixed(2)}`, color: "hsl(var(--foreground))", dash: "2 3" }] : [];
+  const markers = earn.filter((e) => e.date <= today && hasReportedEarnings(e)).map((e) => ({ date: e.date, kind: "earnings" as const, title: `Earnings ${e.date}` }));
+  const levels = quote?.price != null && bars && bars.d[bars.d.length - 1] < today ? [{ price: quote.price, label: "quote " + quote.price.toFixed(2), color: "hsl(var(--foreground))", dash: "2 3" }] : [];
 
   return (
-    <Dialog open={!!symbol} onOpenChange={(o) => !o && setSymbol(null)}>
+    <Dialog open={!!symbol} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-h-[94vh] w-[96vw] max-w-[1180px] overflow-y-auto p-5">
         {symbol && (
           <>
@@ -83,12 +66,13 @@ export function ChartHost() {
                 <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
                   {ctx?.rs_rating != null && <span className="rounded-md bg-muted px-2 py-0.5">RS <b className="font-mono">{ctx.rs_rating}</b></span>}
                   {ctx?.stage != null && <span className="rounded-md bg-muted px-2 py-0.5">Stage <b className="font-mono">{ctx.substage ?? ctx.stage}</b>{ctx.weeks_in_stage != null ? ` · ${ctx.weeks_in_stage}w` : ""}</span>}
+                  {price != null && <span>{priceSource(quote, bars)}</span>}
                   {plan && <span className={`rounded-md px-2 py-0.5 ${plan.sessionsLeft <= 5 ? "bg-amber-400/15 text-amber-200" : "bg-muted"}`}>Earnings {plan.date} {plan.bell === "before" ? "before the open" : plan.bell === "after" ? "after the close" : ""} · {plan.sessionsLeft} session{plan.sessionsLeft === 1 ? "" : "s"} left</span>}
                   <span className="ms-auto flex gap-2">
                     <a href={`https://www.tradingview.com/chart/?symbol=${encodeURIComponent(symbol)}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:text-primary"><ExternalLink size={12} />TradingView</a>
-                    <Link to={`/lens?symbol=${symbol}`} onClick={() => setSymbol(null)} className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:text-primary"><GraduationCap size={12} />Fundamentals</Link>
-                    <Link to={`/minervini?symbol=${symbol}`} onClick={() => setSymbol(null)} className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:text-primary"><Trophy size={12} />Minervini</Link>
-                    <Link to={`/portfolio?add=${symbol}`} onClick={() => setSymbol(null)} className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:text-primary"><Briefcase size={12} />Add to portfolio</Link>
+                    <Link to={`/lens?symbol=${symbol}`} onClick={() => onClose()} className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:text-primary"><GraduationCap size={12} />Fundamentals</Link>
+                    <Link to={`/minervini?symbol=${symbol}`} onClick={() => onClose()} className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:text-primary"><Trophy size={12} />Minervini</Link>
+                    <Link to={`/portfolio?add=${symbol}`} onClick={() => onClose()} className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:text-primary"><Briefcase size={12} />Add to portfolio</Link>
                   </span>
                 </div>
               </DialogDescription>
@@ -106,13 +90,3 @@ export function ChartHost() {
   );
 }
 
-/** Small chart icon for lists whose ticker has no link. */
-export function ChartButton({ symbol, className = "" }: { symbol: string; className?: string }) {
-  return (
-    <button type="button" title={`Chart ${symbol}`} aria-label={`Chart ${symbol}`}
-      onClick={(e) => { e.stopPropagation(); e.preventDefault(); openChart(symbol); }}
-      className={`inline-flex items-center justify-center rounded p-0.5 text-muted-foreground opacity-70 transition hover:bg-muted hover:text-primary hover:opacity-100 ${className}`}>
-      <BarChart3 size={12} />
-    </button>
-  );
-}

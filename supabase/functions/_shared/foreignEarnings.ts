@@ -24,7 +24,7 @@ export function foreignReleaseCandidates(cik: number, recent: Record<string, str
 
 function plain(html: string): string {
   return html.replace(/<[^>]+>/g, " ").replace(/&(?:nbsp|#160|#8194);/gi, " ")
-    .replace(/&(?:minus|mdash|ndash|#8212|#8211);/gi, "-").replace(/\s+/g, " ").trim();
+    .replace(/&(?:euro|#8364|#x20ac);/gi, "€").replace(/&#(?:47|x2f);/gi, "/").replace(/&(?:minus|mdash|ndash|#8212|#8211);/gi, "-").replace(/\s+/g, " ").trim();
 }
 
 function readRows(html: string) {
@@ -39,7 +39,7 @@ function readRows(html: string) {
 }
 
 function parseCell(text: string) {
-  const value = text.replace(/[$,\s]/g, "").replace(/^\(([\d.]+)\)$/, "-$1");
+  const value = text.replace(/[$€,\s]/g, "").replace(/^\(([\d.]+)\)$/, "-$1");
   return /^-?\d+(?:\.\d+)?$/.test(value) && Number.isFinite(Number(value)) ? Number(value) : null;
 }
 
@@ -90,22 +90,25 @@ function balanceSnapshots(html: string, tables: Table[]) {
   return snapshots;
 }
 
-// Read only a clearly identified USD income statement. Column spans link the
+// Read only an income statement with a verified currency. Column spans link the
 // quarterly heading and year to the actual values, including signed losses.
-export function parseForeignRelease(html: string, source: Filing): ReleaseQuarter[] {
+export function parseForeignRelease(html: string, source: Filing, currency = "USD"): ReleaseQuarter[] {
   const candidates: ReleaseQuarter[][] = [];
   const tables = Array.from(html.matchAll(/<table\b[^>]*>([\s\S]*?)<\/table>/gi));
-  const balances = balanceSnapshots(html, tables);
+  const balances = currency === "USD" ? balanceSnapshots(html, tables) : new Map<string, QuarterRow["inst"]>();
   for (const [tableIndex, table] of tables.entries()) {
     const prefix = plain(html.slice(Math.max(0, table.index! - 1800), table.index));
     const title = prefix.match(/(?:statement[s]? of (?:income|operations)|income statement)[^(]{0,75}\((?:unaudited)\)\s*\((?:[a-z.$ ]+\s)?in (thousands|millions)(?:[^)]*)\)\s*$/i);
-    if (!title) continue;
-    const scale = title[1].toLowerCase() === "millions" ? 1e6 : 1e3;
+    const nativeTitle = prefix.match(/\bconsolidated statements? of (?:operations|income)\s*(?:\(unaudited\)\s*)?\(in ([^ )]+) (thousands|millions)(?:[^)]*)\)\s*$/i);
+    const nativeUnit = nativeTitle?.[1] === "€" ? "EUR" : nativeTitle?.[1].toUpperCase();
+    const scaleText = currency === "USD" ? title?.[1] : nativeUnit === currency ? nativeTitle?.[2] : null;
+    if (!scaleText) continue;
+    const scale = scaleText.toLowerCase() === "millions" ? 1e6 : 1e3;
     const rows = readRows(table[1]);
     const heading = rows.findIndex(row => row.some(cell => /^(?:three|3) months ended [a-z]+ \d{1,2},?$/i.test(cell.text)));
     if (heading < 0) continue;
     const span = rows[heading].find(cell => /^(?:three|3) months ended /i.test(cell.text))!;
-    if (!rows[heading + 2]?.some(cell => cell.start === span.start && /^(?:U\.?S\.? dollars|USD)$/i.test(cell.text))) continue;
+    if (currency === "USD" && !rows[heading + 2]?.some(cell => cell.start === span.start && isUsd(cell.text))) continue;
     const years = (rows[heading + 1] ?? []).filter(cell => cell.start >= span.start && cell.start < span.end && /^20\d{2}$/.test(cell.text));
     if (years.length !== 2 || Number(years[0].text) - Number(years[1].text) !== 1) continue;
     const date = span.text.replace(/^(?:three|3) months ended /i, "").replace(/,$/, "");
@@ -126,20 +129,26 @@ export function parseForeignRelease(html: string, source: Filing): ReleaseQuarte
       const revenue = read(/^(?:total )?(?:net )?revenues?$/i);
       const gross = read(/^gross profit$/i);
       const cost = read(/^cost of (?:net )?(?:revenues?|sales)$/i);
-      const net = read(/^net (?:income|loss)(?: \((?:income|loss)\))?$/i);
+      const net = read(/^net (?:income|loss)(?:\/?\s*\((?:income|loss)\))?(?: attributable to (?:owners of the parent|shareholders))?$/i);
       if (revenue === null || gross === null || cost === null || net === null || Math.abs(revenue - cost - gross) > scale * 2) break;
       const end = new Date(date + " " + year.text + " UTC").toISOString().slice(0, 10);
-      const pretax = read(/^income \(loss\) before income taxes$/i);
+      const pretax = read(/^(?:income|loss)(?: \((?:income|loss)\))? before (?:income )?tax(?:es)?$/i);
       const taxBenefit = read(/^income tax benefit \(expense\)$/i);
-      const tax = pretax !== null && taxBenefit !== null && Math.abs(pretax + taxBenefit - net) <= scale * 2 ? -taxBenefit : null;
+      const taxExpense = read(/^income tax expense(?:\/\(benefit\))?$/i);
+      const candidateTax = taxExpense ?? (taxBenefit === null ? null : -taxBenefit);
+      const tax = pretax !== null && candidateTax !== null && Math.abs(pretax - candidateTax - net) <= scale * 2 ? candidateTax : null;
       const shareRows = hasSameHeader ? epsRows : rows;
-      const shareHeading = shareRows.findIndex(row => /^ordinary shares outstanding:$/i.test(row[0]?.text ?? ""));
-      const dilutedShares = shareHeading >= 0 ? read(/^diluted$/i, scale, shareRows.slice(shareHeading + 1)) : null;
+      const shareHeading = shareRows.findIndex(row => /^(?:weighted-average )?ordinary shares outstanding:?$/i.test(row[0]?.text ?? ""));
+      const epsHeading = rows.findIndex(row => /^(?:earnings|loss)(?:\/\((?:earnings|loss)\))? per share attributable to owners of the parent$/i.test(row[0]?.text ?? ""));
+      const dilutedEPS = epsHeading >= 0 ? read(/^diluted$/i, 1, rows.slice(epsHeading + 1, epsHeading + 3)) : null;
+      const dilutedShares = shareHeading >= 0 ? read(/^diluted$/i, currency === "USD" ? scale : 1, shareRows.slice(shareHeading + 1)) : null;
+      const marketing = read(/^sales and marketing$/i);
+      const admin = read(/^general and administrative$/i);
       periods.push({ id: "quarter:" + end, kind: "quarter", end, revenue, gross, cost, net,
         operating: read(/^(?:operating (?:income|profit|loss)(?: \((?:income|loss)\))?|income from operations)$/i),
-        dilutedEPS: read(epsLabel, 1) ?? (hasSameHeader ? read(epsLabel, 1, epsRows) : null),
+        dilutedEPS: read(epsLabel, 1) ?? (hasSameHeader ? read(epsLabel, 1, epsRows) : null) ?? dilutedEPS,
         rnd: read(/^research and development(?: expenses?)?$/i),
-        sga: read(/^selling, general,? and administrative(?: expenses?)?$/i),
+        sga: read(/^selling, general,? and administrative(?: expenses?)?$/i) ?? (marketing !== null && admin !== null ? marketing + admin : null),
         tax, pretax, ocf: null, capex: null, sbc: null, shares: null, dilutedShares, inst: balances.get(end) ?? {}, sourceUrl: source.url, filed: source.filed });
     }
     if (periods.length) candidates.push(periods);
@@ -159,7 +168,7 @@ export function foreignQuarterHistory(periods: ReleaseQuarter[]): QuarterRow[] {
   }));
 }
 
-async function readForeignReport(filing: Filing) {
+async function readForeignReport(filing: Filing, currency: string) {
   const read = async (url: string) => {
     const r = await fetch(url, { headers: { "User-Agent": SEC_UA }, signal: AbortSignal.timeout(4000) });
     if (r.ok) return r.text();
@@ -168,25 +177,25 @@ async function readForeignReport(filing: Filing) {
   };
   try {
     const html = await read(filing.url);
-    const direct = parseForeignRelease(html, filing);
+    const direct = parseForeignRelease(html, filing, currency);
     if (direct.length) return direct;
     const exhibit = Array.from(html.matchAll(/<a\b[^>]*\bhref=["']([\w.-]+\.html?)["'][^>]*>([\s\S]*?)<\/a>/gi))
       .find(match => /\b(?:press release|earnings release|financial results)\b/i.test(plain(match[2])));
     if (!exhibit) return [];
     const url = new URL(exhibit[1], filing.url).href;
-    return parseForeignRelease(await read(url), { ...filing, url });
+    return parseForeignRelease(await read(url), { ...filing, url }, currency);
   } catch {
     return [];
   }
 }
 
-export async function foreignQuarterlyReports(filings: Filing[]) {
+export async function foreignQuarterlyReports(filings: Filing[], currency = "USD") {
   const reports: { filed: string; periods: ReleaseQuarter[] }[] = [];
   // Requests are limited to the recent SEC 6-K list and used only when the
   // structured quarterly history is empty. Keep SEC request concurrency low.
   for (let offset = 0; offset < filings.length; offset += 3) {
     const batch = filings.slice(offset, offset + 3);
-    reports.push(...await Promise.all(batch.map(async filing => ({ filed: filing.filed, periods: await readForeignReport(filing) }))));
+    reports.push(...await Promise.all(batch.map(async filing => ({ filed: filing.filed, periods: await readForeignReport(filing, currency) }))));
   }
   const periods = new Map<string, ReleaseQuarter>();
   for (const report of reports) for (const quarter of report.periods) {
@@ -202,7 +211,10 @@ export async function foreignQuarterlyReports(filings: Filing[]) {
     earningsRelease: latest && latestReport ? {
       filed: latestReport.filed, url: latest.sourceUrl,
       quarter: { end: latest.end, revenue: latest.revenue!, netIncome: latest.net!, operatingIncome: latest.operating,
-        priorRevenue: latestReport.periods[1]?.revenue ?? null, dilutedEPS: latest.dilutedEPS },
+        priorRevenue: latestReport.periods[1]?.revenue ?? null, dilutedEPS: latest.dilutedEPS,
+        priorDilutedEPS: latestReport.periods[1]?.dilutedEPS ?? null,
+        rnd:latest.rnd ?? undefined, sga:latest.sga ?? undefined, tax:latest.tax ?? undefined,
+        cost:latest.cost ?? undefined, gross:latest.gross ?? undefined },
     } : null,
   };
 }

@@ -18,3 +18,15 @@ export function chartClick(symbol: string, stop = true) {
     openChart(symbol);
   };
 }
+
+/** Extra facts the calling screen already knows (e.g. RS Alpha's row), shown as a strip in the panel. */
+export interface StockFact { label: string; value: string; tone?: number | null; title?: string }
+export interface StockSheetRequest { symbol: string; source?: string; facts?: StockFact[] }
+
+/** Open the full stock side panel from anywhere (rendered once by <StockSheetHost/> in App). */
+export function openStockSheet(req: StockSheetRequest | string) {
+  const r = typeof req === "string" ? { symbol: req } : req;
+  const symbol = String(r.symbol ?? "").toUpperCase().trim();
+  if (symbol) window.dispatchEvent(new CustomEvent<StockSheetRequest>("tp:open-stock", { detail: { ...r, symbol } }));
+}
+

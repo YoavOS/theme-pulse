@@ -1,4 +1,5 @@
-import { useState, useMemo, useEffect, useCallback } from "react";
+import { lazyPage } from "@/lib/lazyPage";
+import { useState, useMemo, useEffect, useCallback, useRef, Suspense, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { ArrowLeft, RefreshCw, Loader2, Info, ChevronDown, ChevronUp, ArrowUpDown, Filter, Hammer, Pause, Play, RotateCcw, Copy, Download, Settings2, PieChart as PieChartIcon, Database, BarChart3, Trophy, Crown, TrendingUp } from "lucide-react";
 import { toast } from "sonner";
@@ -9,15 +10,15 @@ import { Skeleton } from "@/components/ui/skeleton";
 import HelpButton from "@/components/HelpButton";
 import OverallWeightsPanel, { RsWeights, DEFAULT_RS_WEIGHTS, normalizeWeights } from "@/components/rs/OverallWeightsPanel";
 import RsRatingBadge, { computeRsRatings } from "@/components/rs/RsRatingBadge";
-import CustomTradingViewListModal from "@/components/rs/CustomTradingViewListModal";
-import CustomListAnalyzerModal from "@/components/rs/CustomListAnalyzerModal";
+
+
 import AddSingleStockModal from "@/components/rs/AddSingleStockModal";
-import Clean21EmaScanModal from "@/components/rs/Clean21EmaScanModal";
-import SuperperformanceScanModal from "@/components/rs/SuperperformanceScanModal";
-import LeadersShortlistModal from "@/components/rs/LeadersShortlistModal";
-import IndustryLeadersModal from "@/components/rs/IndustryLeadersModal";
+
+
+
+
 import { useSuperperformance } from "@/hooks/useSuperperformance";
-import SetupAnalyzerModal from "@/components/rs/SetupAnalyzerModal";
+
 import HighsLowsPanel, { HighsLowsRail, hlCounts, hlWindowDays, type HlStock, type HlWindow } from "@/components/rs/HighsLowsPanel";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 
@@ -31,10 +32,10 @@ import { useCuratedThemes } from "@/hooks/useCuratedThemes";
 import { GROUP_MODE_LABEL, groupKeyForIndustry, type GroupMode } from "@/lib/groupColors";
 import { Segmented } from "@/components/Explainer";
 import { EXPORT_FORMAT_LABEL, rankedGroups, tvSectionsText, type ExportFormat } from "@/lib/tvSections";
-import SectorDistributionModal from "@/components/rs/SectorDistributionModal";
-import ThemeDistributionModal from "@/components/rs/ThemeDistributionModal";
-import FundamentalsCoverageModal from "@/components/rs/FundamentalsCoverageModal";
-import UniverseSettingsModal, { type UniverseFilters } from "@/components/rs/UniverseSettingsModal";
+
+
+
+
 import { useStockFundamentalsMap } from "@/hooks/useStockFundamentalsMap";
 import { useFiftyTwoWeekHighs } from "@/hooks/useFiftyTwoWeekHighs";
 import { supabase } from "@/integrations/supabase/client";
@@ -48,9 +49,30 @@ import {
   passesONeil,
 } from "@/lib/growthFilters";
 import { moveBox, toneBox } from "@/lib/moveTint";
-import { ChartButton } from "@/components/chart/ChartHost";
+import { ChartButton } from "@/components/chart/ChartButton";
 import { useHoverChart } from "@/components/stock/HoverChart";
-import { openStockSheet } from "@/components/stock/StockSheet";
+import { openStockSheet } from "@/lib/chart";
+
+import type { UniverseFilters } from "@/components/rs/UniverseSettingsModal";
+
+const CustomTradingViewListModal = lazyPage(() => import("@/components/rs/CustomTradingViewListModal"));
+const CustomListAnalyzerModal = lazyPage(() => import("@/components/rs/CustomListAnalyzerModal"));
+const Clean21EmaScanModal = lazyPage(() => import("@/components/rs/Clean21EmaScanModal"));
+const SuperperformanceScanModal = lazyPage(() => import("@/components/rs/SuperperformanceScanModal"));
+const LeadersShortlistModal = lazyPage(() => import("@/components/rs/LeadersShortlistModal"));
+const IndustryLeadersModal = lazyPage(() => import("@/components/rs/IndustryLeadersModal"));
+const SetupAnalyzerModal = lazyPage(() => import("@/components/rs/SetupAnalyzerModal"));
+const SectorDistributionModal = lazyPage(() => import("@/components/rs/SectorDistributionModal"));
+const ThemeDistributionModal = lazyPage(() => import("@/components/rs/ThemeDistributionModal"));
+const FundamentalsCoverageModal = lazyPage(() => import("@/components/rs/FundamentalsCoverageModal"));
+const UniverseSettingsModal = lazyPage(() => import("@/components/rs/UniverseSettingsModal"));
+const RS_ROW_HEIGHT = 44;
+const RS_OVERSCAN = 8;
+function DeferredDialog({ open, children }: { open: boolean; children: ReactNode }) {
+  const [visited, setVisited] = useState(open);
+  useEffect(() => { if (open) setVisited(true); }, [open]);
+  return open || visited ? <Suspense fallback={open ? <div role="status" className="fixed bottom-4 right-4 z-50 rounded-lg border border-border bg-popover p-3 text-sm shadow-lg">Opening scanner…</div> : null}>{children}</Suspense> : null;
+}
 
 // Strongest-first: Rocket (High Growth) > Fire (Growth) > Diamond (O'Neil).
 function growthBadge(f: ReturnType<typeof useStockFundamentalsMap>["map"] extends Map<string, infer T> ? T | undefined : never): { emoji: string; label: string } | null {
@@ -178,6 +200,13 @@ export default function RsAlpha() {
   const [activeTab, setActiveTab] = useState<TabId>("overall");
   const hoverChart = useHoverChart();
   const [showAll, setShowAll] = useState(false);
+  const tableViewport = useRef<HTMLDivElement>(null);
+  const [tableTop, setTableTop] = useState(0);
+  const scrollTable = (expanded: boolean) => {
+    if (tableViewport.current) tableViewport.current.scrollTop = 0;
+    setTableTop(0);
+    setShowAll(expanded);
+  };
   const [sortField, setSortField] = useState<SortField>("rs");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
   const [customListOpen, setCustomListOpen] = useState(false);
@@ -542,7 +571,16 @@ export default function RsAlpha() {
   };
   const exportText = (sep: string) => (exFmt === "sections" ? tvSectionsText(exportItems(), exGroup) : sortedStocks.map((st) => st.symbol).join(sep));
 
-  const displayStocks = showAll ? sortedStocks : sortedStocks.slice(0, 25);
+  const windowSize = 32;
+  const firstVisible = showAll ? tableTop : 0;
+  const rowStart = showAll ? Math.max(0, Math.min(sortedStocks.length - 1, firstVisible) - RS_OVERSCAN) : 0;
+  const rowEnd = Math.min(sortedStocks.length, showAll ? rowStart + windowSize : 25);
+  const displayStocks = sortedStocks.slice(rowStart, rowEnd);
+  const tableOrder = sortedStocks.map(s => s.symbol).join(",");
+  useEffect(() => {
+    if (tableViewport.current) tableViewport.current.scrollTop = 0;
+    setTableTop(0);
+  }, [tableOrder]);
   const hasMore = sortedStocks.length > 25;
 
   const SortHeader = ({ field, label, className = "" }: { field: SortField; label: string; className?: string }) => (
@@ -1331,9 +1369,10 @@ export default function RsAlpha() {
 
             {/* Table */}
             <div className="overflow-hidden rounded-lg border border-border bg-card">
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
+              <div ref={tableViewport} onScroll={e => { if (showAll) setTableTop(Math.floor(e.currentTarget.scrollTop / RS_ROW_HEIGHT)); }}
+                className={showAll ? "max-h-[min(65vh,720px)] overflow-auto" : "overflow-x-auto"}>
+                <table aria-rowcount={showAll ? sortedStocks.length + 1 : undefined} className="w-full text-sm">
+                  <thead className={showAll ? "sticky top-0 z-10 bg-card" : undefined}>
                     <tr className="border-b border-border bg-muted/30">
                       <th className="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground w-12">#</th>
                       <th className="px-3 py-2.5 text-left"><SortHeader field="symbol" label="Ticker" /></th>
@@ -1351,7 +1390,9 @@ export default function RsAlpha() {
                     </tr>
                   </thead>
                   <tbody>
-                    {displayStocks.map((stock, idx) => {
+                    {rowStart > 0 && <tr aria-hidden="true"><td colSpan={13} style={{ height: rowStart * RS_ROW_HEIGHT }} /></tr>}
+                    {displayStocks.map((stock, windowIndex) => {
+                      const idx = rowStart + windowIndex;
                       const rs = getRsForTab(stock, activeTab);
                       const ret = getReturnField(stock, activeTab);
                       const spy = getSpyField(stock, activeTab);
@@ -1362,7 +1403,7 @@ export default function RsAlpha() {
                       const nh52 = nh52wMap.get(stock.symbol);
                       const nh52Fresh = nh52 && nh52.lastHighDaysAgo !== null && nh52.lastHighDaysAgo <= nh52wWindowDays;
                       return (
-                        <tr key={stock.symbol} {...hoverChart.bind(stock.symbol, stock.companyName)} tabIndex={0}
+                        <tr key={stock.symbol} aria-rowindex={showAll ? idx + 2 : undefined} style={showAll ? { height: RS_ROW_HEIGHT, whiteSpace: "nowrap" } : undefined} {...hoverChart.bind(stock.symbol, stock.companyName)} tabIndex={0}
                           onClick={(e) => {
                             if ((e.target as HTMLElement).closest("a,button")) return;
                             const tabLabel = TABS.find((x) => x.id === activeTab)?.label ?? "";
@@ -1377,7 +1418,7 @@ export default function RsAlpha() {
                               ...(badge ? [{ label: "Fundamentals", value: `${badge.emoji} ${badge.label}` }] : []),
                             ] });
                           }}
-                          onKeyDown={(e) => { if (e.key === "Enter") (e.currentTarget as HTMLElement).click(); }}
+                          onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) e.currentTarget.click(); }}
                           className={`cursor-pointer border-b border-border/50 transition-colors hover:bg-muted/20 focus-visible:outline focus-visible:outline-1 focus-visible:outline-primary ${rsBg(rs)}`}>
                           <td className="px-3 py-2 text-xs text-muted-foreground">{idx + 1}</td>
                           <td className="px-3 py-2 font-mono font-semibold text-foreground">
@@ -1462,20 +1503,21 @@ export default function RsAlpha() {
                         </tr>
                       );
                     })}
+                    {showAll && rowEnd < sortedStocks.length && <tr aria-hidden="true"><td colSpan={13} style={{ height: (sortedStocks.length - rowEnd) * RS_ROW_HEIGHT }} /></tr>}
                   </tbody>
                 </table>
               </div>
 
               {hasMore && !showAll && (
                 <div className="border-t border-border p-3 text-center">
-                  <button onClick={() => setShowAll(true)} className="rounded-md border border-border px-4 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground transition-colors">
+                  <button onClick={() => scrollTable(true)} className="rounded-md border border-border px-4 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground transition-colors">
                     Show All {sortedStocks.length} Stocks
                   </button>
                 </div>
               )}
               {showAll && hasMore && (
                 <div className="border-t border-border p-3 text-center">
-                  <button onClick={() => setShowAll(false)} className="rounded-md border border-border px-4 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground transition-colors">
+                  <button onClick={() => scrollTable(false)} className="rounded-md border border-border px-4 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground transition-colors">
                     Show Top 25 Only
                   </button>
                 </div>
@@ -1486,7 +1528,7 @@ export default function RsAlpha() {
       </main>
       {hoverChart.node}
 
-      <CustomTradingViewListModal
+      <DeferredDialog open={customListOpen}><CustomTradingViewListModal
         open={customListOpen}
         onOpenChange={setCustomListOpen}
         tabId={activeTab}
@@ -1504,9 +1546,9 @@ export default function RsAlpha() {
         qqqPctChange={qqqPctChange}
         superperfSets={superperfSets}
         nh52wMap={nh52wMap}
-      />
+      /></DeferredDialog>
 
-      <CustomListAnalyzerModal
+      <DeferredDialog open={analyzerOpen}><CustomListAnalyzerModal
         onUniverseChanged={reloadUniverse}
         open={analyzerOpen}
         onOpenChange={setAnalyzerOpen}
@@ -1523,7 +1565,7 @@ export default function RsAlpha() {
         emaDistances={emaDistances}
         superperfSets={superperfSets}
         
-      />
+      /></DeferredDialog>
 
       <AddSingleStockModal
         open={addSingleStockOpen}
@@ -1531,21 +1573,21 @@ export default function RsAlpha() {
         onAdded={reloadUniverse}
       />
 
-      <Clean21EmaScanModal
+      <DeferredDialog open={clean21EmaOpen}><Clean21EmaScanModal
         open={clean21EmaOpen}
         onOpenChange={setClean21EmaOpen}
         universe={stocks}
         ratingMap={ratingMap}
-      />
+      /></DeferredDialog>
 
 
-      <SetupAnalyzerModal
+      <DeferredDialog open={setupAnalyzerOpen}><SetupAnalyzerModal
         open={setupAnalyzerOpen}
         onOpenChange={setSetupAnalyzerOpen}
         universe={stocks}
-      />
+      /></DeferredDialog>
 
-      <SectorDistributionModal
+      <DeferredDialog open={sectorDistOpen}><SectorDistributionModal
         open={sectorDistOpen}
         onOpenChange={setSectorDistOpen}
         tabId={activeTab}
@@ -1555,9 +1597,9 @@ export default function RsAlpha() {
         getRsForTab={getRsForTab}
         getReturnField={getReturnField}
         isOtcSymbol={isOtcSymbol}
-      />
+      /></DeferredDialog>
 
-      <ThemeDistributionModal
+      <DeferredDialog open={themeDistOpen}><ThemeDistributionModal
         open={themeDistOpen}
         onOpenChange={setThemeDistOpen}
         tabId={activeTab}
@@ -1567,11 +1609,11 @@ export default function RsAlpha() {
         getRsForTab={getRsForTab}
         getReturnField={getReturnField}
         isOtcSymbol={isOtcSymbol}
-      />
+      /></DeferredDialog>
 
-      <FundamentalsCoverageModal open={coverageOpen} onClose={() => setCoverageOpen(false)} />
+      <DeferredDialog open={coverageOpen}><FundamentalsCoverageModal open={coverageOpen} onClose={() => setCoverageOpen(false)} /></DeferredDialog>
 
-      <UniverseSettingsModal
+      <DeferredDialog open={universeSettingsOpen !== null}><UniverseSettingsModal
         open={universeSettingsOpen !== null}
         mode={universeSettingsOpen ?? "resume"}
         onClose={() => setUniverseSettingsOpen(null)}
@@ -1581,25 +1623,25 @@ export default function RsAlpha() {
           if (!confirm("Start a fresh universe scan? This wipes the current scan queue and reseeds the full US market. Your live universe keeps serving reads until the new scan finishes and publishes.")) return;
           rebuildUniverse(mode, filters as unknown as Record<string, unknown>);
         }}
-      />
+      /></DeferredDialog>
 
-      <IndustryLeadersModal
+      <DeferredDialog open={industryLeadersOpen}><IndustryLeadersModal
         overallRs={overallRsForExport}
         open={industryLeadersOpen}
         onOpenChange={setIndustryLeadersOpen}
         stocks={stocks}
         isOtcSymbol={isOtcSymbol}
         fundamentalsMap={fundamentalsMap}
-      />
+      /></DeferredDialog>
 
-      <LeadersShortlistModal
+      <DeferredDialog open={leadersOpen}><LeadersShortlistModal
         open={leadersOpen}
         onOpenChange={setLeadersOpen}
         stocks={stocks}
         isOtcSymbol={isOtcSymbol}
-      />
+      /></DeferredDialog>
 
-      <SuperperformanceScanModal
+      <DeferredDialog open={superperfScanOpen}><SuperperformanceScanModal
         open={superperfScanOpen}
         onOpenChange={setSuperperfScanOpen}
         universe={stocks.filter((s) => !isOtcSymbol(s.symbol)).map((s) => s.symbol)}
@@ -1613,7 +1655,7 @@ export default function RsAlpha() {
         emaDistances={emaDistances}
         nh52wMap={nh52wMap}
         qqqPctChange={qqqPctChange}
-      />
+      /></DeferredDialog>
 
       {!isWide && (
         <Sheet open={hlSheet} onOpenChange={setHlSheet}>

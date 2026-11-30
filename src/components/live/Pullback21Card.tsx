@@ -3,7 +3,7 @@ import { Check, Info, Loader2, Search, X } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ZONE, analyzePullback, type Bar, type PullbackResult } from "@/lib/pullback21";
-import { ChartButton } from "@/components/chart/ChartHost";
+import { ChartButton } from "@/components/chart/ChartButton";
 
 /**
  * 21 EMA pullback check — enter a ticker, get a light:

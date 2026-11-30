@@ -5,6 +5,8 @@
 // after that each night only adds the new day.
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { cachedMassiveOhlc } from "../_shared/massiveBars.ts";
+import { nyNow, marketCloseMinutes } from "../_shared/usMarketDates.ts";
 import { corsHeaders } from "../_shared/cors.ts";
 
 const SB_URL = Deno.env.get("SUPABASE_URL")!;
@@ -15,19 +17,10 @@ const CONCURRENCY = Math.max(1, Math.min(2, Number(Deno.env.get("DAILY_BARS_CONC
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** New York calendar date + whether the regular session is still open (a bar for today isn't final). */
-function nyNow() {
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(new Date());
-  const g = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
-  const date = `${g("year")}-${g("month")}-${g("day")}`;
-  const mins = Number(g("hour")) * 60 + Number(g("minute"));
-  return { date, final: mins >= 16 * 60 + 30 };
-}
-
 async function fetchBars(symbol: string, range: string): Promise<{ rows: any[]; status: number; split?: boolean }> {
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${range}&interval=1d&includePrePost=false&events=split`;
   for (let attempt = 0; attempt < 3; attempt++) {
-    const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "application/json" } }).catch(() => null);
+    const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "application/json" }, signal: AbortSignal.timeout(4500) }).catch(() => null);
     if (!res) { await sleep(1000); continue; }
     if (res.status === 429) { await sleep(3000 * (attempt + 1)); continue; }
     if (!res.ok) return { rows: [], status: res.status };
@@ -55,9 +48,11 @@ Deno.serve(async (req) => {
   const body = await req.json().catch(() => ({}));
   const ny = nyNow();
 
+  const targeted = Array.isArray(body.symbols) && body.symbols.length > 0;
   let todo: { symbol: string; last_d: string | null }[];
-  if (Array.isArray(body.symbols) && body.symbols.length) {
-    const syms = body.symbols.map((s: string) => String(s).toUpperCase()).slice(0, 200);
+  if (targeted) {
+    const syms: string[] = [...new Set<string>(body.symbols.map((s: string) => String(s).toUpperCase()))]
+      .filter(symbol => /^[A-Z0-9][A-Z0-9.-]{0,14}$/.test(symbol)).slice(0, 200);
     const { data } = await sb.from("daily_bars_state").select("symbol, last_d").in("symbol", syms);
     const m = new Map((data ?? []).map((r: any) => [r.symbol, r.last_d]));
     todo = syms.map((s: string) => ({ symbol: s, last_d: m.get(s) ?? null }));
@@ -67,7 +62,8 @@ Deno.serve(async (req) => {
     todo = data ?? [];
   }
 
-  let done = 0, bars = 0, failed = 0, limited = 0;
+  let done = 0, bars = 0, failed = 0, limited = 0, sharedPrices = 0;
+  let localFallback: ReturnType<typeof cachedMassiveOhlc> | undefined;
   const queue = [...todo];
   const worker = async () => {
     while (queue.length && Date.now() - started < BUDGET_MS) {
@@ -82,7 +78,24 @@ Deno.serve(async (req) => {
       }
       if (status === 429) limited++;
       // a bar for today is only final after the close
-      const final = rows.filter((b) => b.d < ny.date || (b.d === ny.date && ny.final));
+      let final = rows.filter((b) => b.d < ny.date || (b.d === ny.date && ny.mins >= marketCloseMinutes(ny.date) + 30));
+      let partial = false;
+      if (targeted && !final.length) {
+        localFallback ??= cachedMassiveOhlc(sb, todo.map(row => row.symbol), ny.date).catch(() => new Map());
+        const fallback = (await localFallback).get(t.symbol) ?? [];
+        if (fallback.length && t.last_d) {
+          const overlap = fallback.filter(row => row.d <= t.last_d!).map(row => row.d);
+          const { data: anchors } = overlap.length >= 2
+            ? await sb.from("daily_bars").select("d,c").eq("symbol", t.symbol).in("d", overlap)
+            : {data:[]};
+          const known = new Map<string, number>((anchors ?? []).map(row => [row.d, Number(row.c)]));
+          const common = fallback.filter(row => known.has(row.d));
+          const compatible = common.length >= 2 && common.every(row =>
+            Math.abs(row.c - known.get(row.d)!) <= Math.max(0.005, row.c * 0.001));
+          if (compatible) final = fallback.filter(row => row.d > t.last_d!);
+        } else if (fallback.length) final = fallback;
+        if (final.length) { partial = true; sharedPrices += final.length; }
+      }
       if (final.length) {
         for (let i = 0; i < final.length; i += 1000) {
           const { error } = await sb.from("daily_bars").upsert(final.slice(i, i + 1000), { onConflict: "symbol,d" });
@@ -92,14 +105,14 @@ Deno.serve(async (req) => {
       } else if (status !== 200) failed++;
       const first = final[0]?.d ?? null, last = final[final.length - 1]?.d ?? null;
       const state: any = { symbol: t.symbol, checked_at: new Date().toISOString(), error: status === 200 ? null : `HTTP ${status}` };
-      if (last) state.last_d = last > (t.last_d ?? "") ? last : t.last_d;
+      if (last && (!partial || t.last_d)) state.last_d = last > (t.last_d ?? "") ? last : t.last_d;
       if (restart && last) state.last_d = last;
-      if (first && (stale || restart)) state.first_d = first;
+      if (!partial && first && (stale || restart)) state.first_d = first;
       await sb.from("daily_bars_state").upsert(state, { onConflict: "symbol" });
       done++;
       await sleep(150);
     }
   };
   await Promise.all(Array.from({ length: CONCURRENCY }, worker));
-  return json({ ok: true, done, bars, failed, rateLimited: limited, remaining: queue.length, ms: Date.now() - started });
+  return json({ ok: true, done, bars, sharedPrices, failed, rateLimited: limited, remaining: queue.length, ms: Date.now() - started });
 });

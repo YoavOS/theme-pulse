@@ -5,7 +5,7 @@ import type { StatementPeriod } from "../../../supabase/functions/_shared/financ
 import { CHART } from "./QuarterlyChart";
 import { AutoTerms, Term } from "./Term";
 
-export const flowSteps = ["revenue", "gross", "operating", "net", "directCost", "operatingExpense", "nonOperating"] as const;
+export const flowSteps = ["revenue", "gross", "operating", "net", "directCost", "operatingExpense", "nonOperating", "rnd", "sga"] as const;
 export type FlowStep = typeof flowSteps[number];
 
 function difference(a: number | null, b: number | null) {
@@ -25,13 +25,12 @@ export function shareOfRevenue(value: number | null, revenue: number | null) {
   return isNumber(value) && isNumber(revenue) && revenue > 0 ? 100 * value / revenue : null;
 }
 
-const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 2 });
-const asMoney = (n: number | null) => n === null ? "—" : usd.format(n);
 const asPercent = (n: number | null) => n === null ? "—" : n.toFixed(1) + "%";
 const signed = (n: number | null, unit: string) => n === null ? "—" : (n > 0 ? "+" : "") + n.toFixed(1) + unit;
 
-export function IncomeFlowTrend({ periods, period, step, label, onSelect }: {
+export function IncomeFlowTrend({ periods, period, step, label, onSelect, currency }: {
   periods: StatementPeriod[];
+  currency: string;
   period: StatementPeriod;
   step: FlowStep;
   label: string;
@@ -63,6 +62,8 @@ export function IncomeFlowTrend({ periods, period, step, label, onSelect }: {
   const high = Math.max(0, ...values);
   const y = (n: number) => 102 - (n - low) * 90 / (high - low || 1);
   const x = (i: number) => 56 + (i + .5) * 488 / Math.max(1, points.length);
+  const money = new Intl.NumberFormat("en-US", {style:"currency",currency,notation:"compact",maximumFractionDigits:2});
+  const asMoney = (n:number|null) => n === null ? "—" : money.format(n);
   const format = byShare ? asPercent : asMoney;
   const ticks = high === low ? [0] : low < 0 && high > 0 ? [high, 0, low] : [high, (high + low) / 2, low];
   const path = points.map((p, i) => {

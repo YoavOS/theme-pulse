@@ -1,3 +1,9 @@
+import { scoreReportDates } from "../_shared/scoreReportDates.ts";
+import { cachedTradyticsCalendar, hasTradytics, tradyticsHistory, tradyticsCalendar, tradyticsData } from "../_shared/tradytics.ts";
+import { mergeReportPairs } from "../_shared/earningsCalendar.ts";
+import { parseEquiblesConsensus, parseEquiblesGuidance, parseTradyticsEstimates, type ForwardEstimate, type GuidanceEstimate } from "../_shared/forwardEstimates.ts";
+import { nyNow } from "../_shared/usMarketDates.ts";
+import { consensusAmounts, type ConsensusAmounts } from "../_shared/earningsConsensus.ts";
 // portfolio-live — live data for the Portfolio tab, for the handful of stocks you hold.
 //   POST { symbols: string[], parts?: ("quotes"|"earnings"|"news")[], force?: boolean }
 //   quotes   — Yahoo: last price, previous close, today's high/low/volume, market state (not cached)
@@ -7,6 +13,7 @@
 // Small by design (≤ 40 symbols, 4 at a time) so the local backend never stops it for CPU time.
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
+import { cachedEarnings, issuerCalendarActuals, verifiedEarningsSession, type ReportedQuarter } from "../_shared/earningsFacts.ts";
 import { corsHeaders } from "../_shared/cors.ts";
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
@@ -47,6 +54,101 @@ async function earnings(symbol: string) {
   return { rows };
 }
 
+type EarnRow = NonNullable<Awaited<ReturnType<typeof earnings>>>["rows"][number];
+type TrackedRow = EarnRow & {periodEnd?:string|null; source?:string; epsSource?:string; revenueSource?:string; priorEstimate?: { eps:number|null; revenue:number|null } };
+
+function retainEstimates(rows: EarnRow[], previous: TrackedRow[]) {
+  const byDate = new Map(previous.map(row => [row.date,row]));
+  return rows.map(row => {
+    const prior = byDate.get(row.date);
+    const fiscalMatch = prior && (prior.quarter == null || row.quarter == null || prior.quarter === row.quarter) &&
+      (prior.year == null || row.year == null || prior.year === row.year);
+    const saved = fiscalMatch ? prior.priorEstimate : undefined;
+    const priorEstimate = {
+      eps: row.epsActual == null ? row.epsEstimate ?? saved?.eps ?? null : saved?.eps ?? null,
+      revenue: row.revenueActual == null ? row.revenueEstimate ?? saved?.revenue ?? null : saved?.revenue ?? null,
+    };
+    return { ...row, priorEstimate };
+  });
+}
+
+function applyVerifiedEarnings(symbol: string, rows: TrackedRow[], shared: Map<string, ReportedQuarter>) {
+  const events = new Map<string, TrackedRow & { verified?: ReportedQuarter; consensus?: ConsensusAmounts }>();
+  function apply(row: TrackedRow, verified?: ReportedQuarter) {
+    const date = verified?.reportDate ?? row.date;
+    const sameDate = date === row.date;
+    const amounts = issuerCalendarActuals(verified);
+    const epsEstimate = sameDate ? row.epsEstimate : null;
+    const revenueEstimate = sameDate ? row.revenueEstimate : null;
+    const consensus = sameDate ? consensusAmounts({
+      ...row, epsEstimate:row.epsEstimate ?? (row.epsSource && row.epsSource !== "Finnhub" ? null : row.priorEstimate?.eps) ?? null,
+      revenueEstimate:row.revenueEstimate ?? (row.revenueSource && row.revenueSource !== "Finnhub" ? null : row.priorEstimate?.revenue) ?? null,
+    }, row.epsSource === row.revenueSource ? row.epsSource ?? row.source ?? "Finnhub consensus" : "Earnings providers") : undefined;
+    const resolved = {
+      ...row, date, periodEnd:sameDate ? row.periodEnd : null,
+      hour: verifiedEarningsSession(verified)?.toLowerCase() ?? (sameDate ? row.hour : null),
+      epsActual: (sameDate ? row.epsActual : null) ?? (epsEstimate == null ? amounts.eps : null),
+      revenueActual: (sameDate ? row.revenueActual : null) ?? (revenueEstimate == null ? amounts.revenue : null),
+      epsEstimate, revenueEstimate,
+      quarter: sameDate ? row.quarter : null, year: sameDate ? row.year : null,
+      ...(verified ? { verified } : {}), consensus,
+    };
+    if (sameDate || !events.has(date)) events.set(date, resolved);
+  }
+  for (const row of rows) apply(row, shared.get(symbol + ":" + row.date));
+  for (const [key, verified] of shared) {
+    if (!key.startsWith(symbol + ":") || !verified.reportDate || events.has(verified.reportDate)) continue;
+    apply({date:verified.reportDate, hour:null, epsActual:null, revenueActual:null, epsEstimate:null,
+      revenueEstimate:null, quarter:null, year:null}, verified);
+  }
+  return [...events.values()].sort((a,b) => a.date.localeCompare(b.date));
+}
+
+async function earningsQuarterHistory(symbol: string) {
+  if (!FINNHUB_KEY) return null;
+  const url = new URL("https://finnhub.io/api/v1/stock/earnings");
+  url.searchParams.set("symbol",symbol);
+  url.searchParams.set("limit","12");
+  const response = await fetch(url, {headers:{"X-Finnhub-Token":FINNHUB_KEY},signal:AbortSignal.timeout(4000)}).catch(() => null);
+  if (!response?.ok) { await response?.body?.cancel(); return null; }
+  const rows = await response.json().catch(() => null);
+  if (!Array.isArray(rows)) return null;
+  return rows.flatMap(row => {
+    const year = num(row.year), quarter = num(row.quarter), estimate = num(row.estimate), actual = num(row.actual);
+    return row.symbol === symbol && year != null && quarter != null && Number.isInteger(year) && Number.isInteger(quarter) &&
+      quarter >= 1 && quarter <= 4 && estimate != null && actual != null
+      ? [{ year, quarter, estimate, actual }] : [];
+  });
+}
+
+let nextTradyticsCall = 0;
+
+async function forwardEstimates(symbol: string): Promise<ForwardEstimate[] | null> {
+  if (!hasTradytics() || Date.now() < nextTradyticsCall) return null;
+  nextTradyticsCall = Date.now() + 13_000;
+  const observedOn = nyNow().date;
+  const result = await tradyticsData("fundamentals/estimates",{symbol,period:"quarter"});
+  return result ? parseTradyticsEstimates(result,symbol,observedOn) : null;
+}
+
+const EQUIBLES_KEY = Deno.env.get("EQUIBLES_API_KEY")?.trim();
+let nextEquiblesCall = 0;
+
+async function equiblesData(symbol: string, path: "guidance" | "analyst-estimates", params: Record<string,string>) {
+  if (!EQUIBLES_KEY || Date.now() < nextEquiblesCall) return null;
+  const url = new URL("https://api.equibles.com/v1/stocks/" + encodeURIComponent(symbol) + "/" + path);
+  url.search = new URLSearchParams(params).toString();
+  const response = await fetch(url,{headers:{Authorization:"Bearer " + EQUIBLES_KEY},
+    signal:AbortSignal.timeout(3000),redirect:"error"}).catch(() => null);
+  if (!response?.ok) {
+    if (response?.status === 429) nextEquiblesCall = Date.now() + 60_000;
+    if (response?.status === 401 || response?.status === 403) nextEquiblesCall = Date.now() + 3600_000;
+    await response?.body?.cancel();
+    return null;
+  }
+  return await response.json().catch(() => null);
+}
+
 async function news(symbol: string) {
   if (!FINNHUB_KEY) return { items: [], note: "no_finnhub_key" };
   const r = await fetch(`https://finnhub.io/api/v1/company-news?symbol=${encodeURIComponent(symbol)}&from=${day(Date.now() - 10 * 86400_000)}&to=${day(Date.now())}&token=${FINNHUB_KEY}`).catch(() => null);
@@ -63,6 +165,17 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   try {
     const body = await req.json().catch(() => ({}));
+    if (body?.action === "score-report-dates") {
+      const sb = createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+      const today = nyNow().date;
+      const since = day(Date.parse(today)-130*86400_000);
+      const future = day(Date.parse(today)+100*86400_000);
+      const [rows,issuer] = await Promise.all([
+        cachedTradyticsCalendar(sb,since,future).catch(()=>[]),
+        cachedEarnings(sb,since,today).catch(()=>new Map<string,ReportedQuarter>()),
+      ]);
+      return json({today,dates:scoreReportDates(rows,issuer,today)});
+    }
     const symbols = [...new Set(((body?.symbols ?? []) as unknown[]).map((s) => String(s ?? "").toUpperCase().trim()).filter((s) => /^[A-Z][A-Z0-9.-]{0,9}$/.test(s)))].slice(0, 40);
     const parts: string[] = Array.isArray(body?.parts) && body.parts.length ? body.parts : ["quotes", "earnings", "news"];
     const force = !!body?.force;
@@ -88,14 +201,136 @@ Deno.serve(async (req) => {
         const d = kind === "earnings" ? await earnings(s) : await news(s);
         if (d) {
           const at = new Date().toISOString();
-          fresh.set(s, { ...d, fetchedAt: at });
-          if (!(d as any).note) await sb.from("portfolio_cache").upsert({ symbol: s, kind, data: d, fetched_at: at }, { onConflict: "symbol,kind" });
+          const old = (cached ?? []).find(c => c.symbol === s);
+          const updated = "rows" in d && Array.isArray(d.rows)
+            ? { ...d, rows:retainEstimates(d.rows, old?.data?.rows ?? []) } : d;
+          fresh.set(s, { ...updated, fetchedAt: at });
+          if (!(updated as any).note) await sb.from("portfolio_cache").upsert({ symbol: s, kind, data: updated, fetched_at: at }, { onConflict: "symbol,kind" });
         } else {
           const old = (cached ?? []).find((c) => c.symbol === s);
           fresh.set(s, old ? { ...(old.data as object), fetchedAt: old.fetched_at, stale: true } : { error: "unavailable" });
         }
       });
-      for (const s of symbols) out[kind][s] = fresh.get(s) ?? null;
+      if (kind === "earnings") {
+        const marketDay = nyNow().date;
+        const needed = symbols.filter(symbol => {
+          const prior = fresh.get(symbol) as {rows?: EarnRow[]} | undefined;
+          const recent = prior?.rows?.filter(row=>row.date>=day(Date.now()-60*86400_000) && row.date<=marketDay).at(-1);
+          return !recent || recent.epsActual == null || recent.revenueActual == null;
+        });
+        const vendor = new Map<string,Awaited<ReturnType<typeof tradyticsHistory>>>();
+        const upcoming = hasTradytics() && symbols.length > 1 && needed.length
+          ? tradyticsCalendar(sb,day(Date.now()-6*86400_000),day(Date.now()+7*86400_000),marketDay).catch(()=>null) : null;
+        const [shared,broad] = await Promise.all([
+          cachedEarnings(sb,day(Date.now()-800*86400_000),today,symbols),upcoming,
+          hasTradytics() ? pool(symbols,3,async symbol => {
+            const onlyCached = symbols.length !== 1 || (!parts.includes("quarterly-consensus") && !needed.includes(symbol));
+            vendor.set(symbol,await tradyticsHistory(sb,symbol,marketDay,onlyCached).catch(()=>null));
+          }) : null,
+        ]);
+        for (const symbol of symbols) {
+          const prior = fresh.get(symbol) as {rows?: TrackedRow[]} | undefined;
+          const byDate = new Map((prior?.rows ?? []).map(row=>[row.date,{...row}]));
+          for (const row of [...(vendor.get(symbol)?.rows ?? []),...(broad?.rows.filter(row=>row.symbol===symbol) ?? [])]) {
+            const existing = byDate.get(row.date);
+            if (!existing) {byDate.set(row.date,row);continue;}
+            existing.hour ??= row.hour;
+            existing.periodEnd ??= row.periodEnd;
+            existing.year ??= row.year;
+            existing.quarter ??= row.quarter;
+            mergeReportPairs(existing,row);
+          }
+          const rows = applyVerifiedEarnings(symbol,[...byDate.values()],shared);
+          out.earnings[symbol] = rows.length ? {...prior, rows} : prior ?? null;
+        }
+      } else {
+        for (const symbol of symbols) out.news[symbol] = fresh.get(symbol) ?? null;
+      }
+    }
+    if (parts.includes("quarterly-consensus")) {
+      const {data: saved} = await sb.from("portfolio_cache").select("symbol,data,fetched_at")
+        .eq("kind","quarterly-consensus").in("symbol",symbols);
+      const forward: Record<string, ForwardEstimate[]> = {};
+      const fetchForward = async (provider: "Tradytics" | "Equibles") => {
+        if (symbols.length !== 1 || (provider === "Tradytics" ? !hasTradytics() : !EQUIBLES_KEY)) return;
+        const symbol = symbols[0], kind = provider.toLowerCase()+"-estimates";
+        const {data: cached,error} = await sb.from("portfolio_cache").select("data,fetched_at")
+          .eq("symbol",symbol).eq("kind",kind).maybeSingle();
+        if (error) return;
+        const previous: ForwardEstimate[] = Array.isArray(cached?.data) ? cached.data : [];
+        const fresh = cached && Date.now() - Date.parse(cached.fetched_at) < 12*3600_000;
+        const found = fresh ? null : provider === "Tradytics" ? await forwardEstimates(symbol)
+          : parseEquiblesConsensus(await equiblesData(symbol,"analyst-estimates",{limit:"100"}),symbol,nyNow().date);
+        if (!found) {
+          forward[symbol] = [...(forward[symbol] ?? []),...previous];
+          return;
+        }
+        const byEnd = new Map<string, ForwardEstimate[]>();
+        const snapshots = [...found,...previous].sort((a,b) => b.observedOn.localeCompare(a.observedOn));
+        for (const row of snapshots) {
+          const dates = byEnd.get(row.end) ?? [];
+          if (dates.length < 4 && !dates.some(saved => saved.observedOn === row.observedOn)) byEnd.set(row.end,[...dates,row]);
+        }
+        const estimates = [...byEnd].sort(([a],[b]) => b.localeCompare(a)).slice(0,16).flatMap(([,rows]) => rows);
+        forward[symbol] = [...(forward[symbol] ?? []),...estimates];
+        await sb.from("portfolio_cache").upsert({symbol,kind,data:estimates,fetched_at:new Date().toISOString()},
+          {onConflict:"symbol,kind"});
+      };
+      const guidance: Record<string, GuidanceEstimate[]> = {};
+      const fetchGuidance = async () => {
+        if (!EQUIBLES_KEY || symbols.length !== 1) return;
+        const symbol = symbols[0], kind = "equibles-guidance";
+        const {data:cached,error} = await sb.from("portfolio_cache").select("data,fetched_at")
+          .eq("symbol",symbol).eq("kind",kind).maybeSingle();
+        if (error) return;
+        guidance[symbol] = Array.isArray(cached?.data) ? cached.data : [];
+        if (cached && Date.now() - Date.parse(cached.fetched_at) < 12 * 3600_000) return;
+        const found = parseEquiblesGuidance(await equiblesData(symbol,"guidance",{maxReleases:"12"}),symbol);
+        if (!found) return;
+        guidance[symbol] = found.slice(0,150);
+        await sb.from("portfolio_cache").upsert({symbol,kind,data:guidance[symbol],fetched_at:new Date().toISOString()},
+          {onConflict:"symbol,kind"});
+      };
+      const fetchHistoricalConsensus = async () => {
+        if (!EQUIBLES_KEY || symbols.length !== 1) return;
+        const symbol = symbols[0], today = nyNow().date;
+        const reports = (out.earnings[symbol] as {rows?: (TrackedRow & {verified?:ReportedQuarter;consensus?:ConsensusAmounts})[]} | undefined)?.rows ?? [];
+        const report = [...reports].reverse().find(row => row.date < today && Date.parse(today)-Date.parse(row.date) < 120*86400_000 &&
+          (row.verified?.end || row.periodEnd) && (row.epsActual != null || row.revenueActual != null) &&
+          (row.consensus?.eps.estimate == null || row.consensus?.revenue.estimate == null));
+        const end = report?.verified?.end ?? report?.periodEnd;
+        if (!report || !end) return;
+        const kind = "equibles-pre-report:"+report.date;
+        const {data:cached,error} = await sb.from("portfolio_cache").select("data,fetched_at")
+          .eq("symbol",symbol).eq("kind",kind).maybeSingle();
+        if (error) return;
+        if (Array.isArray(cached?.data) && Date.now() - Date.parse(cached.fetched_at) < 7*86400_000) {
+          forward[symbol] = [...(forward[symbol] ?? []),...cached.data];
+          return;
+        }
+        const asOf = new Date(Date.parse(report.date)-1).toISOString();
+        const previous = parseEquiblesConsensus(await equiblesData(symbol,"analyst-estimates",{limit:"100",asOf}),symbol,today);
+        if (!previous) return;
+        const exact = previous.filter(row=>row.end===end && row.observedOn<report.date);
+        forward[symbol] = [...(forward[symbol] ?? []),...exact];
+        await sb.from("portfolio_cache").upsert({symbol,kind,data:exact,fetched_at:new Date().toISOString()},{onConflict:"symbol,kind"});
+      };
+      const supplements = Promise.allSettled([fetchForward("Tradytics"),fetchForward("Equibles"),fetchGuidance(),fetchHistoricalConsensus()]);
+      const history: Record<string, unknown> = {};
+      await pool(symbols,3,async symbol => {
+        const old = (saved ?? []).find(row => row.symbol === symbol);
+        if (old && Date.now() - Date.parse(old.fetched_at) < 12 * 3600_000) { history[symbol]=old.data; return; }
+        const found = await earningsQuarterHistory(symbol);
+        if (found == null) { history[symbol]=old?.data ?? []; return; }
+        const unique = new Map<number,{year:number;quarter:number}>((Array.isArray(old?.data) ? old.data : []).map(row => [row.year*4+row.quarter,row]));
+        for (const row of found) unique.set(row.year*4+row.quarter,row);
+        const quarterHistory = [...unique].sort(([a],[b]) => Number(b)-Number(a)).slice(0,12).map(([,row])=>row);
+        history[symbol]=quarterHistory;
+        await sb.from("portfolio_cache").upsert({symbol,kind:"quarterly-consensus",data:quarterHistory,
+          fetched_at:new Date().toISOString()},{onConflict:"symbol,kind"});
+      });
+      await supplements;
+      return json({...out,quarterlyConsensus:history,forwardEstimates:forward,issuerGuidance:guidance});
     }
     return json(out);
   } catch (e) {

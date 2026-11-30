@@ -2,6 +2,8 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 import { corsHeaders } from "../_shared/cors.ts";
 import { latestRegime } from "../_shared/signalLog.ts";
 import { hasAnyLlm, llmFetch } from "../_shared/llm.ts";
+import { exposureSnapshot, loadExposure } from "../_shared/naaim.ts";
+import { nyNow } from "../_shared/usMarketDates.ts";
 const ord = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
 
 /** ---------------------------------------------------------------
@@ -12,7 +14,7 @@ const ord = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th",
  *    trend, volatility (VIX level + VIX/VIX3M term structure) and drawdown.
  *    The app turns the type into an evidence-based playbook (client side,
  *    src/lib/marketPlaybook.ts) so tips can change without a redeploy.
- * 2. Scores 7 risk factors −2 … +2 into a weighted composite.
+ * 2. Scores core risk factors and fresh NAAIM extremes −2 … +2 into a weighted composite.
  *    Rates are scored in basis points (not % change of a yield), breadth
  *    comes from the app's own stock list (stock_stages flags — same gauge
  *    as the Stages tab), credit from the ICE BofA high-yield spread (FRED)
@@ -153,11 +155,12 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({})) as { force?: boolean };
     if (!body.force && cache && Date.now() - cache.ts < TTL) return json({ ...cache.payload, cached: true });
 
-    const [spy, rsp, iwm, qqq, vix, vix3m, dxy, tnx, irx, hyg, ief, oas, breadth] = await Promise.all([
+    const today = nyNow().date;
+    const [spy, rsp, iwm, qqq, vix, vix3m, dxy, tnx, irx, hyg, ief, oas, breadth, exposureFeed] = await Promise.all([
       yahooBars("SPY", "2y"), yahooBars("RSP", "1y"), yahooBars("IWM", "1y"), yahooBars("QQQ", "1y"),
       yahooBars("^VIX", "1y"), yahooBars("^VIX3M", "6mo"), yahooBars("DX-Y.NYB", "6mo"),
       yahooBars("^TNX", "6mo"), yahooBars("^IRX", "6mo"), yahooBars("HYG", "6mo"), yahooBars("IEF", "6mo"),
-      fredSeries("BAMLH0A0HYM2"), loadBreadth(),
+      fredSeries("BAMLH0A0HYM2"), loadBreadth(), loadExposure(today),
     ]);
     if (spy.length < 210) return json({ error: "Could not load S&P 500 (SPY) prices from Yahoo — try again in a minute." }, 502);
 
@@ -326,6 +329,20 @@ Deno.serve(async (req) => {
       });
     }
 
+    const naaim = exposureFeed ? exposureSnapshot(exposureFeed, today, spy) : null;
+    if (naaim?.score) {
+      factors.push({
+        key: "naaim", label: "NAAIM positioning", weight: 0.5, score: naaim.score,
+        value: naaim.latest.exposure.toFixed(1) + "% · " + naaim.latest.date,
+        note: naaim.score < 0 ? "Historically high exposure adds a small caution tilt." : "Historically low exposure adds a small contrarian support tilt.",
+        tooltip: {
+          meaning: "Weekly average US equity exposure reported by participating active managers.",
+          market: "Compares the latest reading with up to 52 preceding reports. Only fresh extreme readings affect the composite.",
+          trader: "Positioning can stay elevated or depressed for weeks. The market type is calculated independently.",
+        },
+      });
+    }
+
     const totalWeight = factors.reduce((s, f) => s + f.weight, 0) || 1;
     const weighted = factors.reduce((s, f) => s + f.score * f.weight, 0) / totalWeight;
     const composite = Math.round(((weighted + 2) / 4) * 100);
@@ -364,10 +381,10 @@ ${factors.map((f) => `- ${f.label}: ${f.value} (${f.note})`).join("\n")}`;
     } else summaryError = "AI read unavailable (no AI provider key set)";
 
     const payload = {
-      version: 2,
+      version: 3,
       type: { key: type, name: TYPE_NAMES[type] },
       state, color, composite, weighted: r2(weighted),
-      factors, metrics, summary, summaryError,
+      factors, metrics, naaim, summary, summaryError,
       sources: { oas: oas.length > 0, vix3m: vix3m.length > 0, breadth: !!breadth },
       generatedAt: new Date().toISOString(), cached: false,
     };

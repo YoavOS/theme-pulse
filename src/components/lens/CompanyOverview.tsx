@@ -10,10 +10,11 @@ import { QuarterlyTrends, CHART } from './QuarterlyChart';
 import TrackRecordCard from '@/components/proven/TrackRecordCard';
 import LimitsCard from './LimitsCard';
 import WholePicture from './WholePicture';
-const money=(n:number|null|undefined)=>!isNumber(n)?'—':new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',notation:'compact',maximumFractionDigits:1}).format(n);
 const rate=(n:number|null|undefined)=>!isNumber(n)?'—':`${n>=0?'+':''}${n.toFixed(1)}%`;
 function More({title,children}:{title:string;children:ReactNode}) {const [open,setOpen]=useState(false);return <section className="min-w-0 rounded-xl border border-border bg-card/30"><button onClick={()=>setOpen(!open)} aria-expanded={open} className="flex w-full justify-between gap-3 p-4 text-start text-sm font-semibold"><span><AutoTerms text={title}/></span><span aria-hidden>{open?'−':'+'}</span></button>{open&&<div className="px-4 pb-4">{children}</div>}</section>;}
 export default function CompanyOverview({p,proven,onExplore}:{p:LensPayload;proven:ProvenRow|null;onExplore:(s:'statements'|'evidence'|'valuation'|'learn')=>void}) {
+ const formatter = new Intl.NumberFormat("en-US", {style:"currency",currency:p.reportingCurrency ?? "USD",notation:"compact",maximumFractionDigits:1});
+ const money = (n: number | null | undefined) => isNumber(n) ? formatter.format(n) : "—";
  const he=useLensLang()==='he',t=(en:string,h:string)=>he?h:en;
  const m=new Map(p.cards.flatMap(c=>c.metrics).map(x=>[x.id,x]));
  const q=latestQuarterSummary(p.statements??[]), last=q.latest, previous=q.previous;
@@ -28,6 +29,23 @@ export default function CompanyOverview({p,proven,onExplore}:{p:LensPayload;prov
  const marginText=isNumber(margin?.value)?t(`Over the last 12 months, for every $100 of revenue, ${p.financial?'net':'operating'} ${margin.value<0?'loss':'profit'} is about $${Math.abs(margin.value).toFixed(1)}. ${p.financial?'Net profit is what remains after reported costs and taxes.':'Operating profit is what remains after running the business, before financing and tax.'}`,`ב־12 החודשים האחרונים, מכל $100 של הכנסות, ${margin.value<0?'ההפסד':'הרווח'} ${p.financial?'הנקי':'התפעולי'} הוא כ־$${Math.abs(margin.value).toFixed(1)}. ${p.financial?'הרווח הנקי הוא מה שנשאר לאחר ההוצאות והמסים.':'הרווח התפעולי הוא מה שנשאר לאחר הפעלת העסק, לפני מימון ומס.'}`):t('Some profit lines are missing. We cannot infer them from revenue alone.','חלק מסעיפי הרווח חסרים. אי אפשר להסיק אותם מההכנסות בלבד.');
  const accelerationText=isNumber(q.acceleration)?t(`Year-over-year revenue growth moved from ${rate(q.priorYoy)} in the previous quarter to ${rate(q.yoy)} now: ${Math.abs(q.acceleration).toFixed(1)} percentage points ${q.acceleration>=0?'faster':'slower'}. One change is a signal to investigate, not an established trend.`,`הצמיחה בהכנסות מול השנה הקודמת השתנתה מ־${rate(q.priorYoy)} ברבעון הקודם ל־${rate(q.yoy)} כעת: ${Math.abs(q.acceleration).toFixed(1)} נקודות אחוז ${q.acceleration>=0?'יותר':'פחות'}. שינוי אחד הוא סימן לבדיקה, לא מגמה מוכחת.`):t('There are not enough comparable quarters to establish whether growth is accelerating.','אין מספיק רבעונים בני השוואה כדי לבדוק אם הצמיחה מאיצה.');
  const profitChange=last&&previous&&comparablePeriods(last.end,previous.end,1)&&isNumber(last.net)&&isNumber(previous.net)?last.net-previous.net:null;
+ const release=p.earningsRelease?.quarter;
+ const isNewRelease=!!release && (!last || release.end>last.end);
+ const yearAgo=last && q.rows.find(r=>comparablePeriods(last.end,r.end,4));
+ const marginAt=(r:typeof last)=>isNumber(r?.operating)&&isNumber(r?.revenue)&&r.revenue>0?100*r.operating/r.revenue:null;
+ const currentMargin=marginAt(last), priorMargin=marginAt(yearAgo);
+ const marginDelta=currentMargin!==null&&priorMargin!==null?currentMargin-priorMargin:null;
+ const signedPp=(n:number)=> (n>0?'+':'')+n.toFixed(1)+' pp';
+ const releaseGrowth=release && isNumber(release.priorRevenue) && release.priorRevenue>0 ? (release.revenue/release.priorRevenue-1)*100 : null;
+ const changes = isNewRelease && release ? [
+  {title:releaseGrowth===null?t('Revenue','הכנסות'):t('Revenue vs last year','הכנסות מול אשתקד'), value:releaseGrowth===null?money(release.revenue):rate(releaseGrowth)},
+  {title:t('Operating profit','רווח תפעולי'), value:isNumber(release.operatingIncome)?money(release.operatingIncome):null},
+  {title:t('Net profit / loss','רווח / הפסד נקי'), value:money(release.netIncome)},
+ ] : [
+  {title:t('Revenue vs last year','הכנסות מול אשתקד'), value:isNumber(q.yoy)?rate(q.yoy):null},
+  {title:t('Net profit change vs prior quarter','שינוי ברווח הנקי מול הרבעון הקודם'), value:profitChange===null?null:(profitChange>0?'+':'')+money(profitChange)},
+  {title:t('Operating margin vs last year','מרווח תפעולי מול אשתקד'), value:marginDelta===null?null:signedPp(marginDelta)},
+ ];
  return <div className="space-y-5">
   <section className="overflow-hidden rounded-2xl border border-primary/25 bg-gradient-to-br from-primary/10 via-card to-card">
    <div className="grid gap-6 p-5 lg:grid-cols-[minmax(0,1.7fr)_minmax(280px,1fr)] lg:p-7">
@@ -38,10 +56,26 @@ export default function CompanyOverview({p,proven,onExplore}:{p:LensPayload;prov
    </div>
    <div className="grid gap-px border-t border-border bg-border md:grid-cols-3">{[[t('01 · Growth','01 · צמיחה'),t('Is the business expanding?','האם העסק גדל?')],[t('02 · Profit & cash','02 · רווח ומזומן'),t('What does it keep?','מה נשאר אצלו?')],[t('03 · Context','03 · הקשר'),t('How does it compare?','איך הוא נראה בהשוואה?')]].map(([a,b])=><div key={a} className="bg-card px-5 py-3"><span className="text-xs text-primary">{a}</span><p className="mt-1 text-sm">{b}</p></div>)}</div>
   </section>
+  {changes.some(x=>x.value!==null) && <section className="rounded-xl border border-border bg-card/40 p-4">
+    <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <h2 className="font-semibold">{t('What changed this quarter','מה השתנה ברבעון')}</h2>
+      <span className="text-xs text-muted-foreground"><bdi>{isNewRelease ? release?.end : last?.end}</bdi>{isNewRelease && ' · '+t('Latest release','פרסום אחרון')}</span>
+    </div>
+    <div className="mt-3 grid gap-3 sm:grid-cols-3">
+      {changes.filter(x=>x.value!==null).map(x=><div key={x.title} className="rounded-lg bg-muted/25 px-3 py-2">
+        <p className="text-xs text-muted-foreground"><AutoTerms text={x.title}/></p>
+        <p className="mt-0.5 font-mono text-lg font-semibold"><bdi>{x.value}</bdi></p>
+      </div>)}
+    </div>
+    <div className="mt-3 flex flex-wrap gap-4 text-xs text-primary">
+      {isNewRelease && p.earningsRelease ? <a className="underline" href={p.earningsRelease.url} target="_blank" rel="noreferrer">{t('Read the earnings release','קריאת פרסום התוצאות')}</a> : <a className="underline" href="#company-quarterly-trends">{t('See the quarterly charts','לתרשימים הרבעוניים')}</a>}
+      <button className="underline" onClick={()=>onExplore('statements')}>{t('Open Statements','לדוחות הכספיים')}</button>
+    </div>
+  </section>}
   <WholePicture p={p} onExplore={onExplore} />
   <BusinessContextCard p={p} />
   <MetricConnections p={p} />
-  <section className="space-y-3"><div className="flex flex-wrap items-end justify-between gap-2"><div><h2 className="text-xl font-semibold">{t('See the direction, not just one number','רואים את הכיוון, לא רק מספר אחד')}</h2><p className="mt-1 text-sm text-muted-foreground">{<AutoTerms text={t('Switch QoQ / YoY to change the comparison. The horizontal guide marks 0%.','מעבר בין השוואה רבעונית לשנתית משנה את עמודת ההשוואה ואת קו הצמיחה. הקו המקווקו מסמן 0% צמיחה.')}/>}</p></div><button className="text-sm text-primary hover:underline" onClick={()=>onExplore('statements')}>{t('All financial trends →','כל המגמות הכספיות ←')}</button></div><QuarterlyTrends periods={p.statements??[]} primary financial={p.financial}/></section>
+  <section id="company-quarterly-trends" className="scroll-mt-8 space-y-3"><div className="flex flex-wrap items-end justify-between gap-2"><div><h2 className="text-xl font-semibold">{t('See the direction, not just one number','רואים את הכיוון, לא רק מספר אחד')}</h2><p className="mt-1 text-sm text-muted-foreground">{<AutoTerms text={t('Switch QoQ / YoY to change the comparison. The horizontal guide marks 0%.','מעבר בין השוואה רבעונית לשנתית משנה את עמודת ההשוואה ואת קו הצמיחה. הקו המקווקו מסמן 0% צמיחה.')}/>}</p></div><button className="text-sm text-primary hover:underline" onClick={()=>onExplore('statements')}>{t('All financial trends →','כל המגמות הכספיות ←')}</button></div><QuarterlyTrends currency={p.reportingCurrency} symbol={p.symbol} periods={p.statements??[]} primary financial={p.financial}/></section>
   <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.7fr)_minmax(300px,1fr)]">
    <FinancialStatements p={p} compact/>
    <section className="min-w-0 rounded-2xl border border-border bg-card/40 p-5"><p className="text-xs uppercase tracking-wider text-primary">{t('Put the company in context','ממקמים את החברה בהקשר')}</p><h2 className="mt-2 text-xl font-semibold">{t('Strong compared with what?','חזקה בהשוואה למה?')}</h2><p className="mt-3 text-sm leading-relaxed">{<AutoTerms text={p.lifeCycle?t(`${p.symbol} fits the app’s ${p.lifeCycle.label.toLowerCase()} stage (${p.lifeCycle.confidence} confidence). This is a rule-based description of its numbers, not a prediction of its future.`,`${p.symbol} מתאימה לשלב ${p.lifeCycle.label} לפי כללי האפליקציה. זהו תיאור משוער של הנתונים, לא תחזית לעתיד.`):t('There is not enough evidence to place this company in a business stage.','אין מספיק מידע כדי למקם את החברה בשלב במחזור החיים.')}/>}</p>

@@ -291,6 +291,7 @@ export default function Index() {
   }, [sectorRows, baseThemes, industryBySymbol]);
 
   const usingUniverse = groupMode !== "theme" && sectorRows.length > 0 && !!scanPerf;
+  const rankingAsOf = usingUniverse ? (scanPerf?.scannedAt ? new Date(scanPerf.scannedAt) : null) : isLive ? lastFetched : null;
   // industry → sector, from the same classification the groups use (majority vote per industry)
   const sectorOfMap = useMemo(() => {
     const votes = new Map<string, Map<string, number>>();
@@ -415,9 +416,9 @@ export default function Index() {
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0">
               <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-foreground">
-                Best Performing Themes{" "}
-                <span className="text-primary">{formatDate(lastFetched)}</span>
+                {groupMode === "theme" ? "Best Performing Themes" : "Market Group Rankings"}
               </h1>
+              <p className="mt-0.5 text-xs text-muted-foreground">{rankingAsOf ? <>Ranking data · <time dateTime={rankingAsOf.toISOString()}>{formatDate(rankingAsOf)} {formatTime(rankingAsOf)}</time></> : groupMode === "theme" && !isLive ? "Demo theme data" : "Ranking time unavailable"}</p>
             </div>
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               {isLive ? (
@@ -464,7 +465,6 @@ export default function Index() {
                   </Tooltip>
                 </TooltipProvider>
               )}
-              <span className="hidden sm:inline">· {formatTime(lastFetched)}</span>
               <span className="hidden sm:inline">· {themes.length} {GROUP_MODE_PLURAL[groupMode]}</span>
               {isLive && <span className="hidden sm:inline">· {symbolsFetched} symbols</span>}
               {scanProgress && scanProgress.failed > 0 && (
@@ -897,7 +897,7 @@ export default function Index() {
       <footer className="border-t border-border py-6 text-center text-xs text-muted-foreground">
         {isLive
           ? `Live data via Finnhub · ${symbolsFetched} symbols fetched`
-          : "Demo data · Click \"Go Live\" to fetch real-time prices via Finnhub"}
+          : usingUniverse ? "Rankings from the last full scan · quotes aren’t live" : "Demo data · Click \"Go Live\" to fetch real-time prices via Finnhub"}
       </footer>
 
       <ValidateTickersDialog open={showValidateDialog} onOpenChange={setShowValidateDialog} />

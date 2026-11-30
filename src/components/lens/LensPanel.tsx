@@ -32,7 +32,7 @@ import { heProvenRow } from "@/lib/lens/he/proven";
 import { HE_COURSE, HE_PILLAR, HE_STAGE } from "@/lib/lens/he/curriculum";
 import { HE_METRIC } from "@/lib/lens/he/metrics";
 import { hePlainReading, heComparison } from "@/lib/lens/he/companyMeaning";
-import { ChartButton } from "@/components/chart/ChartHost";
+import { ChartButton } from "@/components/chart/ChartButton";
 
 /**
  * Fundamentals Lens — a full tab that folds into a narrow side-panel column when its window is narrow; it teaches fundamentals on the stock you're
@@ -603,7 +603,7 @@ export default function LensPanel({ symbol: symbolProp, onSymbolChange, onClose,
                      </div>
                      {operatingIncome != null && <div><dt className="text-xs text-muted-foreground"><AutoTerms text={tx("Operating profit", "רווח תפעולי")}/></dt><dd><bdi>{fmtMoney(operatingIncome)}</bdi></dd></div>}
                      <div><dt className="text-xs text-muted-foreground"><AutoTerms text={tx("Net income", "רווח נקי")}/></dt><dd><bdi>{fmtMoney(netIncome)}</bdi></dd></div>
-                     {dilutedEPS != null && <div><dt className="text-xs text-muted-foreground"><AutoTerms text={tx("Reported diluted EPS", "רווח מדולל מדווח למניה")}/></dt><dd><bdi>{new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"}).format(dilutedEPS)}</bdi></dd></div>}
+                     {dilutedEPS != null && <div><dt className="text-xs text-muted-foreground"><AutoTerms text={tx("Reported diluted EPS", "רווח מדולל מדווח למניה")}/></dt><dd><bdi>{new Intl.NumberFormat("en-US", {style:"currency", currency:data.reportingCurrency ?? "USD"}).format(dilutedEPS)}</bdi></dd></div>}
                    </dl>
                  </>;
                })()}

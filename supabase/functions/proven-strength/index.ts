@@ -26,8 +26,8 @@ const SB_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const STALE_MS = 7 * 86400_000;        // on-demand: serve a stored score younger than this
 const BATCH_STALE_MS = 90 * 86400_000; // batch: safety re-check; new annual reports are spotted from sec_filings
 const BUDGET_MS = 100_000;       // stay well inside the 150 s response / wall-clock limits
-const CONCURRENCY = 2;           // companyfacts JSON can be 10+ MB — keep memory (256 MB) and CPU per run low
-const MAX_BATCH = 40;            // hard cap per run, whatever the caller asks (CPU budget per request)
+const CONCURRENCY = 1;           // companyfacts JSON can be 10+ MB — keep memory (256 MB) and CPU per run low
+const MAX_BATCH = 8;            // hard cap per run, whatever the caller asks (CPU budget per request)
 const ERROR_RETRY_MS = 86400_000; // a company that failed (SEC hiccup) is retried after a day, not 14
 const FALLBACK_PREFIX = "app assumption";
 
@@ -54,17 +54,30 @@ type Prev = { last_10k_filed: string | null; calc_version: number; hurdle_source
 /** Scored with the assumed 8% hurdle while Damodaran's table was empty → must be redone once it's loaded. */
 const scoredWithoutBench = (p: Prev, bench: Bench) => !!bench.asOf && !!p?.hurdle_source && p.hurdle_source.startsWith(FALLBACK_PREFIX);
 
-async function scoreOne(sb: Sb, symbol: string, sector: string | null, bench: Bench, prev: Prev, force: boolean) {
-  const shared = await companyFinancials(sb, symbol, force);
+async function scoreOne(sb: Sb, symbol: string, sector: string | null, bench: Bench, prev: Prev, force: boolean, single = false) {
+  const shared = await companyFinancials(sb, symbol, force, single ? "annual" : false);
   const cik = shared.cik;
+  const currency = shared.history.currency ?? "USD";
+  const inUsd = (value:number|null) => currency === "USD" ? value : null;
   const base = { symbol, cik, calc_version: PROVEN_VERSION, computed_at: new Date().toISOString() };
   const panel = shared.annual;
-  if (!panel.length) return { ...base, status: "no_annual_filings", sentence: "No US-GAAP annual filings (IFRS / 20-F filer, or too new) — nothing to judge yet." };
+  if (!panel.length) return { ...base, status: "no_annual_filings", sentence: "No supported annual statements were available." };
   const lastFiled = panel[0].filed;
   // unchanged since the last scoring → just mark it checked
   // Always recompute from the shared compact snapshot: industry and benchmarks can change without a new filing.
 
-  const classification = companyClassification(sector, shared.sic);
+  const baseClassification = companyClassification(sector, shared.sic);
+  let classification = baseClassification;
+  if (baseClassification.subIndustry === "Other") {
+    const {data} = await sb.from("ticker_classification").select("sub_industry,industry").eq("symbol",symbol).maybeSingle();
+    for (const label of [data?.sub_industry,data?.industry]) {
+      if (!label) continue;
+      const match = companyClassification(label,shared.sic);
+      if (match.subIndustry === "Other") continue;
+      classification = match;
+      break;
+    }
+  }
   const financial = classification.sector === "Financials";
   const { data: own } = await sb.from("damodaran_tickers").select("industry").eq("symbol", symbol).maybeSingle();
   let ind = resolveDamodaranIndustry(own?.industry ?? null, classification.subIndustry !== "Other" ? classification.subIndustry : null);
@@ -79,7 +92,7 @@ async function scoreOne(sb: Sb, symbol: string, sector: string | null, bench: Be
     stage = classifyLifeCycle(computeMetrics(h, { price: null, marketCap: null }, { financial }), h)?.stage ?? null;
   } catch { stage = null; }
   const ctx: EngineCtx = {
-    stage,
+    stage, currency,
     hurdle: row.cost_of_capital ?? 8, costOfEquity: row.cost_of_equity ?? null, financial,
     rndLife: defaultRndLife(ind.match !== "market" ? ind.name : null, classification.sector),
     industry: ind.match !== "market" ? ind.name : null, industryGm: row.gross_margin ?? null, industrySalesToCapital: row.sales_to_capital ?? null,
@@ -88,16 +101,16 @@ async function scoreOne(sb: Sb, symbol: string, sector: string | null, bench: Be
   const v = evaluate(ms, ctx);
 
   const years = ms.filter((m) => m.end).map((m) => ({
-    symbol, fy_end: m.end, filed: m.filed, revenue: m.revenue, nopat: m.nopat, invested_capital: m.ic, roic: m.roic, roic_rd: m.roicRd, roic_ex_gw: m.roicExGw,
-    primary_roic: m.primary, hurdle: m.hurdle, spread: m.spread, economic_profit: m.ep, pooled3: m.pooled3, margin: m.margin, turnover: m.turnover,
-    gross_margin: m.gm, op_margin: m.opMargin, fcf: m.fcf, rnd_rev: m.rndRev, sbc_rev: m.sbcRev, reinvest: m.reinvest, coverage: m.coverage,
+    symbol, fy_end: m.end, filed: m.filed, revenue: inUsd(m.revenue), nopat: inUsd(m.nopat), invested_capital: inUsd(m.ic), roic: m.roic, roic_rd: m.roicRd, roic_ex_gw: m.roicExGw,
+    primary_roic: m.primary, hurdle: m.hurdle, spread: m.spread, economic_profit: inUsd(m.ep), pooled3: m.pooled3, margin: m.margin, turnover: m.turnover,
+    gross_margin: m.gm, op_margin: m.opMargin, fcf: inUsd(m.fcf), rnd_rev: m.rndRev, sbc_rev: m.sbcRev, reinvest: m.reinvest, coverage: m.coverage,
     nd_ebitda: m.ndEbitda, roe: m.roe, rev_growth: m.revGrowth, shares: m.shares, calc_version: PROVEN_VERSION,
   }));
   const { error: yErr } = await sb.from("company_year_metrics").upsert(years, { onConflict: "symbol,fy_end" });
   if (yErr) console.error("company_year_metrics", symbol, yErr.message);
   return {
     ...base, status: "ok", error: null, as_of: v.asOf, last_10k_filed: lastFiled, track: v.track, label: v.label, sentence: v.sentence, why: v.why,
-    years_valid: v.yearsValid, years_above: v.yearsAbove, median_spread: v.medianSpread, min_pooled_spread: v.minPooledSpread, cum_ep: v.cumEp,
+    years_valid: v.yearsValid, years_above: v.yearsAbove, median_spread: v.medianSpread, min_pooled_spread: v.minPooledSpread, cum_ep: inUsd(v.cumEp),
     spread_slope: v.spreadSlope, hurdle: v.hurdle, hurdle_source: hurdleSource, industry: ctx.industry, archetype: v.archetype, archetypes: v.archetypes,
     flags: v.flags, checks: v.checks, gates: v.gates, series: v.series, score: v.score, life_stage: v.stage,
   };
@@ -120,7 +133,8 @@ Deno.serve(async (req) => {
   try {
     const bench = await loadBench(sb);
 
-    if (body.action !== "batch") {
+    const missingOnly = body.action === "backfill-missing";
+    if (body.action !== "batch" && !missingOnly) {
       const symbol = cleanSymbol(body.symbol);
       if (!symbol) return json({ error: "symbol required" }, 400);
       const [{ data: u }, { data: prev }] = await Promise.all([
@@ -131,7 +145,7 @@ Deno.serve(async (req) => {
       // Cheap re-evaluation ensures current classification and benchmark consistency.
       let sector: string | null = u?.sector ?? null;
       if (!sector) { const { data: f } = await sb.from("stock_fundamentals").select("sector").eq("symbol", symbol).maybeSingle(); sector = f?.sector ?? null; }
-      const row = await scoreOne(sb, symbol, sector, bench, prev, body.force === true);
+      const row = await scoreOne(sb, symbol, sector, bench, prev, body.force === true, true);
       await save(sb, row);
       if (row.status === "unchanged") return json({ ...prev, computed_at: row.computed_at });
       return json(row);
@@ -172,34 +186,38 @@ Deno.serve(async (req) => {
     const now = Date.now();
     const due = universe
       .map((u) => ({ ...u, symbol: u.symbol.toUpperCase(), k: known.get(u.symbol.toUpperCase()) }))
-      .filter((u) => body.force === true || !u.k || u.k.calc_version !== PROVEN_VERSION || scoredWithoutBench(u.k, bench)
-        || (u.k.status === "error" && now - Date.parse(u.k.computed_at) > ERROR_RETRY_MS) || filedSinceScore(u.symbol, u.k)
-        || now - Date.parse(u.k.computed_at) > BATCH_STALE_MS)
+      .filter((u) => !u.k || (missingOnly
+        ? u.k.status === "no_annual_filings" && u.k.calc_version !== PROVEN_VERSION
+        : body.force === true || u.k.calc_version !== PROVEN_VERSION || scoredWithoutBench(u.k, bench)
+          || (u.k.status === "error" && now - Date.parse(u.k.computed_at) > ERROR_RETRY_MS) || filedSinceScore(u.symbol, u.k)
+          || now - Date.parse(u.k.computed_at) > BATCH_STALE_MS))
       .sort((a, b) => (a.k ? Date.parse(a.k.computed_at) : 0) - (b.k ? Date.parse(b.k.computed_at) : 0))
       .slice(0, limit);
 
     const counts: Record<string, number> = {};
     const errors: string[] = [];
     let i = 0;
+    let saved = 0;
     const worker = async () => {
       while (i < due.length && Date.now() - t0 < BUDGET_MS) {
         const u = due[i++];
         try {
           const row = await scoreOne(sb, u.symbol, u.sector, bench, u.k ?? null, body.force === true);
           await save(sb, row);
+          saved++;
           counts[row.status] = (counts[row.status] ?? 0) + 1;
           if (row.status === "ok" && "label" in row) counts[`label:${row.label}`] = (counts[`label:${row.label}`] ?? 0) + 1;
         } catch (e) {
           const msg = e instanceof Error ? e.message : String(e);
           errors.push(`${u.symbol}: ${msg}`);
-          await sb.from("proven_strength").upsert({ symbol: u.symbol, status: "error", error: msg.slice(0, 300), calc_version: PROVEN_VERSION, computed_at: new Date().toISOString() }, { onConflict: "symbol" });
+          if (!u.k) await sb.from("proven_strength").upsert({ symbol: u.symbol, status: "error", error: msg.slice(0, 300), calc_version: PROVEN_VERSION, computed_at: new Date().toISOString() }, { onConflict: "symbol" });
         }
         await new Promise((r) => setTimeout(r, 150));
       }
     };
     await Promise.all(Array.from({ length: CONCURRENCY }, worker));
     const remaining = universe.filter((u) => { const k = known.get(u.symbol.toUpperCase()); return !k || k.calc_version !== PROVEN_VERSION; }).length;
-    return json({ processed: Math.min(i, due.length), due: due.length, counts, errors: errors.slice(0, 10), universe: universe.length, notYetScored: remaining, ms: Date.now() - t0, benchmarks: bench.asOf ?? "not loaded" });
+    return json({ processed: Math.min(i, due.length), saved, due: due.length, counts, errors: errors.slice(0, 10), universe: universe.length, notYetScored: remaining, ms: Date.now() - t0, benchmarks: bench.asOf ?? "not loaded" });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     console.error("proven-strength", msg);

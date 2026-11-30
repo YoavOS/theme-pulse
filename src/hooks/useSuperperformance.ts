@@ -1,3 +1,5 @@
+import { useQuery } from "@tanstack/react-query";
+import type { ScoreReportDates } from "../../supabase/functions/_shared/scoreReportDates";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import {
@@ -55,10 +57,29 @@ export async function loadBreakdown(symbol: string): Promise<SavedRow["breakdown
   return ((data as { breakdown?: SavedRow["breakdown"] } | null)?.breakdown) ?? null;
 }
 
-export function useSuperperformance() {
+export function useSuperperformance(includeReportDates = false) {
   const [rows, setRows] = useState<SavedRow[]>(() => shared?.rows ?? []);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const {data: reportDates} = useQuery<{today:string;dates:Record<string,ScoreReportDates>}>({
+    queryKey:["score-report-dates"], enabled:includeReportDates, staleTime:TTL,
+    refetchOnWindowFocus:false,retry:false,
+    queryFn:async ({signal})=>{
+      const {data,error} = await supabase.functions.invoke("portfolio-live",{body:{action:"score-report-dates"},signal});
+      if (error) throw error;
+      return data;
+    },
+  });
+  const visibleRows = useMemo(()=>{
+    if (!includeReportDates || !reportDates?.dates) return rows;
+    return rows.map(row=>{
+      const recovered = reportDates.dates[row.symbol];
+      const last = recovered?.last && recovered.last > (row.last_report ?? "") ? recovered.last : row.last_report;
+      const current = row.next_report && row.next_report >= reportDates.today && (!last || row.next_report > last) ? row.next_report : null;
+      const next = recovered?.next && (!current || recovered.next < current) ? recovered.next : current;
+      return last === row.last_report && next === row.next_report ? row : {...row,last_report:last,next_report:next};
+    });
+  },[rows,reportDates,includeReportDates]);
 
   useEffect(() => {
     const on = (r: SavedRow[]) => setRows(r);
@@ -109,5 +130,5 @@ export function useSuperperformance() {
     return out;
   }, [rows, list, thresholds]);
 
-  return { rows, loading, error, reload, sets, thresholds, list, fundamentalQualifiers };
+  return { rows:visibleRows, loading, error, reload, sets, thresholds, list, fundamentalQualifiers };
 }

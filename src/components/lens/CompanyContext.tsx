@@ -14,7 +14,6 @@ const money = (n: number | null | undefined) => isNumber(n) ? dollars.format(n) 
 const date = (value: string | null | undefined) => value?.slice(0, 10) ?? "—";
 const percent = (n: number | null) => n === null ? "—" : (n > 0 ? "+" : "") + n.toFixed(1) + "%";
 const ratio = (n: number | null) => n === null ? "—" : n.toFixed(1) + "×";
-const cashDelta = (n: number | null) => n === null ? "—" : (n > 0 ? "+" : "") + money(n);
 
 export function BusinessContextCard({ p }: { p: LensPayload }) {
   const he = useLensLang() === "he";
@@ -32,6 +31,9 @@ export function BusinessContextCard({ p }: { p: LensPayload }) {
 }
 
 export function MetricConnections({ p }: { p: LensPayload }) {
+  const formatter = new Intl.NumberFormat("en-US",{style:"currency",currency:p.reportingCurrency ?? "USD",notation:"compact",maximumFractionDigits:2});
+  const money = (n:number|null|undefined) => isNumber(n) ? formatter.format(n) : "—";
+  const cashDelta = (n:number|null) => n === null ? "—" : (n > 0 ? "+" : "") + money(n);
   const he = useLensLang() === "he";
   const t = (en: string, h: string) => he ? h : en;
   // Banks report no cost of revenue, operating profit or meaningful operating cash flow: give them bank pairs instead.
@@ -171,7 +173,7 @@ export function MarketValuation({ p, bare = false }: { p: LensPayload; bare?: bo
   };
   const net = total("net");
   const revenue = total("revenue");
-  const fromCap = (value: number | null) => isNumber(cap) && cap > 0 && isNumber(value) && value > 0 ? cap / value : null;
+  const fromCap = (value: number | null) => (p.reportingCurrency ?? "USD") === "USD" && isNumber(cap) && cap > 0 && isNumber(value) && value > 0 ? cap / value : null;
   const profitable = !isNumber(net) || net > 0;
   const computedPe = profitable && market?.pe == null ? fromCap(net) : null;
   const computedPs = market?.ps == null ? fromCap(revenue) : null;
@@ -205,6 +207,9 @@ export function MarketValuation({ p, bare = false }: { p: LensPayload; bare?: bo
       <AutoTerms text={`${[computedPe !== null ? "P/E" : null, computedPs !== null ? "P/S" : null].filter(Boolean).join(" · ")} — ${t("Calculated using cached market cap and twelve months of reported results through", "חושב לפי שווי שוק שמור ותוצאות מדווחות ל־12 חודשים עד")}`} /> <bdi>{ttm?.end ?? quarters[quarters.length - 1]?.end}</bdi>.
     </p> : null}
     {pe !== null && computedPe === null && peer && <p className="rounded-lg bg-muted/40 px-3 py-2 text-sm"><AutoTerms text={t("Profitable peer median P/E", "חציון מכפיל הרווח של חברות רווחיות להשוואה")}/> <bdi>{peer.median}</bdi> · <bdi>{peer.group}</bdi> · {peer.n} {t("companies", "חברות")}. {t("A difference can reflect growth, risk or earnings quality.", "פער יכול לשקף צמיחה, סיכון או איכות רווחים.")}</p>}
+    {p.reportingCurrency && p.reportingCurrency !== "USD" && <p className="text-xs text-muted-foreground">
+      {t("Statements use", "הדוחות נקובים ב־")} <bdi>{p.reportingCurrency}</bdi>. {t("Market cap is in USD. Multiples shown come from a market-data provider.", "שווי השוק בדולרים. המכפילים המוצגים מגיעים מספק נתוני השוק.")}
+    </p>}
     <p className="text-xs text-muted-foreground">{hasMultiple
       ? <>{(profitable && market?.pe != null || market?.ps != null || pb !== null) && <><AutoTerms text={t("Provider multiples cached on", "מכפילי הספק נשמרו ב־")} /> <bdi>{date(market?.multiplesDate)}</bdi>. </>}{t("Snapshot dates can differ and quotes may lag.", "מועדי הנתונים עשויים להיות שונים והמחירים עשויים להתעדכן באיחור.")}</>
       : t("No usable multiples in the current market snapshot. A blank figure means the data is unavailable or the ratio is unsuitable.", "אין מכפילים שמישים בתמונת השוק. נתון ריק מציין מידע חסר או מכפיל שאינו מתאים.")}</p>

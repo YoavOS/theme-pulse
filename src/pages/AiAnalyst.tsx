@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ArrowLeft, BarChart3, Bot, ChevronDown, Cpu, Cloud, FileText, FileSearch, ListChecks, Loader2, NotebookPen, Sparkles, MessageSquare, RefreshCw, Search, Send, LineChart, Sunrise } from "lucide-react";
+import { lazyPage } from "@/lib/lazyPage";
 import TodayList from "@/components/ai/TodayList";
 import FocusReview from "@/components/ai/FocusReview";
 import FilingsView from "@/components/ai/FilingsView";
@@ -19,7 +20,8 @@ import {
  * AI Analyst (/ai). The AI on your PC (Ollama) reads the app's own data: tonight's market report,
  * ask-your-data chat, and a one-stock analysis. Falls back to the free cloud keys when the PC model is off.
  */
-type Tab = "today" | "report" | "ask" | "stock" | "filings" | "focus" | "patterns" | "journal";
+const EarningsGappersLab = lazyPage(() => import("@/components/ai/EarningsGappersLab"));
+type Tab = "gappers" | "today" | "report" | "ask" | "stock" | "filings" | "focus" | "patterns" | "journal";
 const TABS: { id: Tab; label: string; he: string; icon: JSX.Element }[] = [
   { id: "today", label: "Today's list", he: "הרשימה של היום", icon: <Sunrise size={14} /> },
   { id: "report", label: "Market report", he: "דוח שוק", icon: <FileText size={14} /> },
@@ -28,6 +30,7 @@ const TABS: { id: Tab; label: string; he: string; icon: JSX.Element }[] = [
   { id: "filings", label: "From the filings", he: "מתוך הדוחות", icon: <FileSearch size={14} /> },
   { id: "patterns", label: "Pattern finder", he: "מוצא הדפוסים", icon: <Sparkles size={14} /> },
   { id: "journal", label: "Journal review", he: "סקירת היומן", icon: <NotebookPen size={14} /> },
+  { id: "gappers", label: "PEG / Earnings Gappers", he: "פערי פתיחה מדוחות", icon: <BarChart3 size={14} /> },
   { id: "focus", label: "Focus-list review", he: "סקירת רשימת המעקב", icon: <ListChecks size={14} /> },
 ];
 
@@ -58,7 +61,7 @@ export default function AiAnalyst() {
             ))}
           </div>
         </div>
-        <nav className="mx-auto mt-3 flex max-w-[1100px] gap-1" role="tablist">
+        <nav className="mx-auto mt-3 flex max-w-[1100px] flex-wrap gap-1" role="tablist">
           {TABS.map((t) => (
             <button key={t.id} role="tab" aria-selected={tab === t.id} onClick={() => go(t.id)}
               className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-sm font-medium ${tab === t.id ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-accent hover:text-foreground"}`}>
@@ -67,7 +70,8 @@ export default function AiAnalyst() {
           ))}
         </nav>
       </header>
-      <main className="mx-auto max-w-[1100px] px-4 py-5 lg:px-6">
+      <main className={"mx-auto px-3 py-5 lg:px-6 " + (tab === "gappers" ? "max-w-[1800px]" : "max-w-[1100px]")}>
+        {tab === "gappers" && <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}><EarningsGappersLab lang={lang} /></Suspense>}
         {tab === "today" && <TodayList lang={lang} />}
         {tab === "focus" && <FocusReview lang={lang} />}
         {tab === "filings" && <FilingsView lang={lang} />}

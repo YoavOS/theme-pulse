@@ -6,7 +6,9 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { BottomLine, Fold, HowItWorks, SectionHead } from "@/components/Explainer";
-import { AaiiCard, CotCard, McClellanCard, useMarketSentiment } from "@/components/market/SentimentPanels";
+import { AaiiCard, CotCard, FinancialFuturesCard, McClellanCard, useMarketSentiment } from "@/components/market/SentimentPanels";
+import { MacroVintagePanel } from "@/components/market/MacroVintagePanel";
+import { NaaimPanel, type NaaimData } from "@/components/market/NaaimPanel";
 import { useStockStages } from "@/hooks/useStockStages";
 import {
   HISTORY, HISTORY_ALL, PLAYBOOK, REFERENCES, STRENGTH_STYLE, TYPE_INFO, nextFomc, overlays, volTargetExposure,
@@ -27,7 +29,7 @@ interface FlagPayload {
   type?: { key: MarketTypeKey; name: string };
   state: string; color: string; composite: number; weighted: number;
   summary: string; summaryError?: string | null;
-  factors: Factor[]; metrics?: FlagMetrics; generatedAt: string;
+  factors: Factor[]; metrics?: FlagMetrics; naaim?: NaaimData | null; generatedAt: string;
 }
 
 const TONE: Record<"go" | "caution" | "stop", { bar: string; text: string; bg: string }> = {
@@ -95,7 +97,7 @@ export default function MarketFlag() {
         const raw = localStorage.getItem(CACHE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw) as { at: number; payload: FlagPayload };
-          if (Date.now() - parsed.at < CACHE_TTL) { setData(parsed.payload); return; }
+          if ((parsed.payload.version ?? 0) >= 3 && Date.now() - parsed.at < CACHE_TTL) { setData(parsed.payload); return; }
         }
       } catch { /* ignore */ }
     }
@@ -253,16 +255,19 @@ export default function MarketFlag() {
               <SectionHead
                 className="px-1"
                 title="Sentiment & positioning"
-                sub="How the crowd feels and how it is positioned. Read it contrarian and only at extremes — it is kept out of the risk score."
+                sub="How the crowd is positioned. Only fresh NAAIM extremes can affect the risk score."
               />
+              <div className="mb-4"><NaaimPanel data={data.naaim} /></div>
               <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2 [&>*]:min-w-0">
                 <div className="flex flex-col gap-4">
                   <FearGreedCard fng={fng} state={fngState} />
                   <CotCard data={sentiment.data} state={sentiment.state} />
+                  <FinancialFuturesCard data={sentiment.data} state={sentiment.state} />
                 </div>
                 <div className="flex flex-col gap-4">
                   <AaiiCard data={sentiment.data} state={sentiment.state} />
                   <McClellanCard rows={stageRows} />
+                  <MacroVintagePanel />
                 </div>
               </div>
             </section>

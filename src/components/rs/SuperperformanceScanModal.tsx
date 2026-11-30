@@ -62,7 +62,7 @@ export default function SuperperformanceScanModal({
   open, onOpenChange, universe, universeStocks, ratingMap, getRsForTab, getReturnField,
   isOtcSymbol, fundamentalsMap, coilScores, emaDistances, nh52wMap, qqqPctChange,
 }: Props) {
-  const { rows, loading, reload, thresholds: savedThresholds, list: savedList } = useSuperperformance();
+  const { rows, loading, reload, thresholds: savedThresholds, list: savedList } = useSuperperformance(open);
   const [status, setStatus] = useState<Status>("idle");
   const [index, setIndex] = useState(0);
   const [currentSymbol, setCurrentSymbol] = useState<string | null>(null);
@@ -162,8 +162,8 @@ export default function SuperperformanceScanModal({
     if (data?.profileScores) {
       payload.profile_scores = data.profileScores;
       payload.breakdown = data.breakdown ?? null;
-      payload.last_report = data.lastReport ?? null;
-      payload.next_report = data.nextReport ?? null;
+      if (data.lastReport) payload.last_report = data.lastReport;
+      if (data.nextReport) payload.next_report = data.nextReport;
     }
     let { error: upErr } = await supabase.from("superperformance_stocks" as never).upsert(payload as never, { onConflict: "symbol" });
     if (upErr && /column/i.test(upErr.message)) {

@@ -27,7 +27,7 @@ export function StatementsHero({ p }: { p: LensPayload }) {
   const ttm = (p.statements ?? []).find((s) => s.kind === "ttm");
   const bank = p.financial && !!ttm && ttm.nonIntExp != null;
   return <StoryHero eyebrow={`${t("The statements, explained", "הדוחות, במילים פשוטות")} · ${p.symbol}`} story={story}
-    meta={`${name(p)} · ${t("Last 12 months to", "12 חודשים עד")} ${ttm?.end ?? "—"} · USD`}
+    meta={`${name(p)} · ${t("Last 12 months to", "12 חודשים עד")} ${ttm?.end ?? "—"} · ${p.reportingCurrency ?? "USD"}`}
     asideTitle={t("The last twelve months", "12 החודשים האחרונים")} asideSubtitle={t("Each line answers: how much of the revenue is left?", "כל שורה עונה: כמה מההכנסות נשאר?")}
     steps={[
       { label: t("01 · Income", "01 · הכנסות"), question: t("Where does each dollar go?", "לאן הולך כל דולר?"), target: "st-flow" },

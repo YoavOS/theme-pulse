@@ -1,3 +1,4 @@
+import { loadAlfred, validVintage } from "../_shared/alfred.ts";
 import { corsHeaders } from "../_shared/cors.ts";
 
 /** ---------------------------------------------------------------
@@ -77,6 +78,32 @@ async function fetchCot(): Promise<CotContract[]> {
   return out;
 }
 
+async function fetchTff() {
+  const query = new URLSearchParams({
+    "$select": "cftc_contract_market_code,report_date_as_yyyy_mm_dd,open_interest_all,asset_mgr_positions_long,asset_mgr_positions_short,lev_money_positions_long,lev_money_positions_short",
+    "$where": "cftc_contract_market_code in(" + CONTRACTS.map(contract => "'" + contract.code + "'").join(",") + ")",
+    "$order": "report_date_as_yyyy_mm_dd DESC",
+    "$limit": "250",
+  });
+  const res = await fetch("https://publicreporting.cftc.gov/resource/gpe5-46if.json?" + query, {
+    headers: { Accept: "application/json" }, signal: AbortSignal.timeout(7000),
+  });
+  if (!res.ok) { await res.body?.cancel(); throw new Error("CFTC financial futures HTTP " + res.status); }
+  const body = await res.json() as Record<string, string>[];
+  if (!Array.isArray(body)) throw new Error("CFTC financial futures payload unavailable");
+  return CONTRACTS.flatMap(contract => {
+    const history = body.flatMap(row => {
+      const fields = [row.open_interest_all, row.asset_mgr_positions_long, row.asset_mgr_positions_short, row.lev_money_positions_long, row.lev_money_positions_short];
+      if (row.cftc_contract_market_code !== contract.code || !row.report_date_as_yyyy_mm_dd ||
+        fields.some(value => value == null || value.trim() === "" || !Number.isFinite(Number(value)))) return [];
+      const [open, assetLong, assetShort, leveragedLong, leveragedShort] = fields.map(Number);
+      if (open <= 0) return [];
+      return [{ date: row.report_date_as_yyyy_mm_dd.slice(0, 10), asset: (assetLong - assetShort) / open * 100, leveraged: (leveragedLong - leveragedShort) / open * 100 }];
+    }).slice(0, 52).reverse();
+    return history.length ? [{ key: contract.key, name: contract.name, history }] : [];
+  });
+}
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 async function fetchAaii(): Promise<AaiiWeek[]> {
@@ -106,20 +133,25 @@ async function fetchAaii(): Promise<AaiiWeek[]> {
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   const json = (b: unknown) => new Response(JSON.stringify(b), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
-  const body = await req.json().catch(() => ({})) as { force?: boolean };
+  const body = await req.json().catch(() => ({})) as { force?: boolean; macroAsOf?: string };
+  if (body.macroAsOf !== undefined) {
+    if (!validVintage(body.macroAsOf, new Date().toISOString().slice(0, 10))) return json({ status: "invalid-date", rows: [] });
+    return json(await loadAlfred(body.macroAsOf, Deno.env.get("FRED_API_KEY")));
+  }
   if (!body.force && cache && Date.now() - cache.at < TTL) return json(cache.body);
 
   const errors: string[] = [];
-  const [cot, aaii] = await Promise.all([
+  const [cot, aaii, tff] = await Promise.all([
     fetchCot().catch((e) => { errors.push(`COT: ${e instanceof Error ? e.message : e}`); return null; }),
     fetchAaii().catch((e) => { errors.push(`AAII: ${e instanceof Error ? e.message : e}`); return null; }),
+    fetchTff().catch(() => { errors.push("CFTC financial futures unavailable."); return null; }),
   ]);
   const out = {
     generatedAt: new Date().toISOString(),
-    cot,
+    cot, tff,
     aaii: aaii ? { weeks: aaii, longRun: { bull: 37.5, neutral: 31.5, bear: 31.0 } } : null,
     errors,
   };
-  if (cot || aaii) cache = { at: Date.now(), body: out };
+  if (cot || aaii || tff) cache = { at: Date.now(), body: out };
   return json(out);
 });

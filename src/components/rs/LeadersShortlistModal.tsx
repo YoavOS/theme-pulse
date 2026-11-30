@@ -92,7 +92,7 @@ export default function LeadersShortlistModal({ open, onOpenChange, stocks, isOt
   stocks: RsStock[];
   isOtcSymbol: (sym: string) => boolean;
 }) {
-  const { rows: saved, thresholds } = useSuperperformance();
+  const { rows: saved, thresholds } = useSuperperformance(open);
   const insiders = useInsiderBuys(open);
   const [st, setSt] = useState<Settings>(() => loadSettings());
   const [showSettings, setShowSettings] = useState(true);
