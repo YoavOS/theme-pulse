@@ -17,6 +17,13 @@ const explanation = {
   low: "Managers are near the lower end of their recent exposure range. That can be supportive if positioning recovers.",
   neutral: "Exposure is in the middle of its recent range.",
 };
+// The public feed is ~3 months old, so its reading is described in the past tense.
+const explanationThen = {
+  high: "On that date managers were near the upper end of their recent exposure range (crowded positioning).",
+  low: "On that date managers were near the lower end of their recent exposure range.",
+  neutral: "On that date exposure was in the middle of its recent range.",
+};
+const ageText = (days: number) => days < 14 ? `${Math.round(days)} days ago` : days < 70 ? `${Math.round(days / 7)} weeks ago` : `about ${Math.round(days / 30.4)} months ago`;
 const signed = (value: number, decimals = 1) => (value > 0 ? "+" : "") + value.toFixed(decimals);
 const sourceUrl = "https://naaim.org/programs/naaim-exposure-index/";
 
@@ -49,14 +56,15 @@ export function NaaimPanel({ data }: { data?: NaaimData | null }) {
       {tab === "overview" ? <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.35fr)]">
         <div className="grid gap-3">
           <div className="rounded-lg border border-border bg-muted/30 p-4">
-            <p className="text-xs text-muted-foreground">Latest report · <time dateTime={data.latest.date}>{data.latest.date}</time></p>
+            <p className="text-xs text-muted-foreground">Latest report · <time dateTime={data.latest.date}>{data.latest.date}</time>{data.age > 10 && <span className="text-amber-300/90"> · {ageText(data.age)}</span>}</p>
             <dl className="mt-3 grid grid-cols-2 gap-3">
               <div><dt className="text-xs text-muted-foreground">Exposure index</dt>
-                <dd className="mt-1 font-mono text-2xl font-semibold" style={{ color: palette[data.latest.band] }}>{data.latest.exposure.toFixed(1)}%</dd></div>
+                <dd className="mt-1 font-mono text-2xl font-semibold" style={{ color: palette[data.latest.band] }}>{data.latest.exposure.toFixed(1)}%</dd>
+                {data.latest.exposure > 100 && <dd className="mt-0.5 text-[11px] text-muted-foreground">Above 100% = managers on average used leverage (the scale runs −200% to +200%).</dd>}</div>
               <div><dt className="text-xs text-muted-foreground">Contrarian bias</dt>
                 <dd className="mt-1 text-lg font-semibold" style={{ color: palette[data.latest.band] }}>{data.latest.percentile === null ? "Insufficient history" : biasName[data.latest.band]}</dd></div>
             </dl>
-            {data.latest.percentile !== null && <p className="mt-3 text-sm leading-relaxed text-foreground/85">{explanation[data.latest.band]}</p>}
+            {data.latest.percentile !== null && <p className="mt-3 text-sm leading-relaxed text-foreground/85">{(data.age > 10 ? explanationThen : explanation)[data.latest.band]}</p>}
             <p className="mt-3 border-t border-border pt-2 text-xs text-muted-foreground">
               {data.score ? "Market Flag · " + signed(data.score, 0) + " factor score at 0.5 weight."
                 : data.eligible ? "Market Flag · neutral reading, zero impact."
