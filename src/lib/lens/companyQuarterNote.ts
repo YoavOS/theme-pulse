@@ -7,12 +7,18 @@ import { ltr } from "@/lib/lens/i18n";
  * reported quarter (revenue, QoQ/YoY, acceleration, costs, profit, EPS) or its market snapshot.
  * Returns null when the data needed for that term is missing — never a guess.
  */
-const money = (n: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 1 }).format(n);
 const pct = (n: number) => `${n >= 0 ? "+" : "−"}${Math.abs(n).toFixed(1)}%`;
-const per100 = (part: number, whole: number) => `$${((100 * part) / whole).toFixed(1)}`;
 
 export function quarterNote(entryId: string, p: LensPayload, lang: "en" | "he"): string[] | null {
   const he = lang === "he";
+  const currency = p.reportingCurrency ?? "USD";
+  const formatter = new Intl.NumberFormat("en-US",{style:"currency",currency,notation:"compact",maximumFractionDigits:1});
+  const shareMoney = new Intl.NumberFormat("en-US",{style:"currency",currency,minimumFractionDigits:2,maximumFractionDigits:2});
+  const money = (n:number) => formatter.format(n);
+  const reference = new Intl.NumberFormat("en-US",{style:"currency",currency,maximumFractionDigits:0});
+  const fraction = new Intl.NumberFormat("en-US",{style:"currency",currency,minimumFractionDigits:1,maximumFractionDigits:1});
+  const per100 = (part:number,whole:number)=> fraction.format(100 * part / whole);
+  const usdMarket = new Intl.NumberFormat("en-US",{style:"currency",currency:"USD",notation:"compact",minimumFractionDigits:1,maximumFractionDigits:1});
   const L = (s: string) => (he ? ltr(s) : s);             // numbers stay left-to-right in Hebrew
   const S = he ? ltr(p.symbol) : p.symbol;
   const q = latestQuarterSummary(p.statements ?? []);
@@ -43,12 +49,12 @@ export function quarterNote(entryId: string, p: LensPayload, lang: "en" | "he"):
     }
     case "cost_of_revenue":
       if (rev === null || !isNumber(last?.cost)) return null;
-      return [he ? `ברבעון שהסתיים ב-${end}, עלות ההכנסות של ${S} הייתה ${L(money(last!.cost!))} — ${L(per100(last!.cost!, rev))} מכל $100 הכנסות.`
-        : `In the quarter ended ${end}, ${S}'s cost of revenue was ${money(last!.cost!)} — ${per100(last!.cost!, rev)} of every $100 of revenue.`];
+      return [he ? `ברבעון שהסתיים ב-${end}, עלות ההכנסות של ${S} הייתה ${L(money(last!.cost!))} — ${L(per100(last!.cost!, rev))} מכל ${L(reference.format(100))} הכנסות.`
+        : `In the quarter ended ${end}, ${S}'s cost of revenue was ${money(last!.cost!)} — ${per100(last!.cost!, rev)} of every ${reference.format(100)} of revenue.`];
     case "opex":
       if (rev === null || !isNumber(last?.gross) || !isNumber(last?.operating)) return null;
-      return [he ? `ברבעון שהסתיים ב-${end}, הוצאות התפעול של ${S} היו בערך ${L(money(last!.gross! - last!.operating!))} — ${L(per100(last!.gross! - last!.operating!, rev))} מכל $100 הכנסות.`
-        : `In the quarter ended ${end}, ${S}'s operating expenses were about ${money(last!.gross! - last!.operating!)} — ${per100(last!.gross! - last!.operating!, rev)} of every $100 of revenue.`];
+      return [he ? `ברבעון שהסתיים ב-${end}, הוצאות התפעול של ${S} היו בערך ${L(money(last!.gross! - last!.operating!))} — ${L(per100(last!.gross! - last!.operating!, rev))} מכל ${L(reference.format(100))} הכנסות.`
+        : `In the quarter ended ${end}, ${S}'s operating expenses were about ${money(last!.gross! - last!.operating!)} — ${per100(last!.gross! - last!.operating!, rev)} of every ${reference.format(100)} of revenue.`];
     case "operating_income": {
       if (!isNumber(last?.operating)) return null;
       const v = last!.operating!, m = rev !== null ? `${(100 * v / rev).toFixed(1)}%` : null;
@@ -67,14 +73,14 @@ export function quarterNote(entryId: string, p: LensPayload, lang: "en" | "he"):
       if (!isNumber(eps)) return null;
       const prior = comparisonQuarter(q.rows, i, 4)?.dilutedEPS;
       const change = isNumber(prior) && prior > 0 && eps >= 0 ? (eps / prior - 1) * 100 : null;
-      return [he ? `הרווח המדולל המדווח למניה של ${S} ברבעון שהסתיים ב-${end}: ${L(`$${eps.toFixed(2)}`)}.` : `${S}'s reported diluted EPS for the quarter ended ${end}: $${eps.toFixed(2)}.`,
-        ...(isNumber(prior) ? [he ? `לפני שנה: ${L(`$${prior.toFixed(2)}`)}${change !== null ? ` (${L(pct(change))})` : ""}.` : `A year earlier: $${prior.toFixed(2)}${change !== null ? ` (${pct(change)})` : ""}.`] : [])];
+      return [he ? `הרווח המדולל המדווח למניה של ${S} ברבעון שהסתיים ב-${end}: ${L(`${shareMoney.format(eps)}`)}.` : `${S}'s reported diluted EPS for the quarter ended ${end}: ${shareMoney.format(eps)}.`,
+        ...(isNumber(prior) ? [he ? `לפני שנה: ${L(`${shareMoney.format(prior)}`)}${change !== null ? ` (${L(pct(change))})` : ""}.` : `A year earlier: ${shareMoney.format(prior)}${change !== null ? ` (${pct(change)})` : ""}.`] : [])];
     }
     case "market_cap": {
       const cap = p.market.marketCap;
       if (!isNumber(cap) || cap <= 0) return null;
       const date = (p.marketPricing?.capDate ?? p.market.asOf)?.slice(0, 10);
-      return [he ? `שווי השוק של ${S}: ${L(money(cap))}${date ? ` (נכון ל-${L(date)})` : ""}.` : `${S}'s market cap: ${money(cap)}${date ? ` (as of ${date})` : ""}.`];
+      return [he ? `שווי השוק של ${S}: ${L(usdMarket.format(cap))}${date ? ` (נכון ל-${L(date)})` : ""}.` : `${S}'s market cap: ${usdMarket.format(cap)}${date ? ` (as of ${date})` : ""}.`];
     }
     case "share_price": {
       const price = p.market.price;

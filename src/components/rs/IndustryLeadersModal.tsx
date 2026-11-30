@@ -81,7 +81,7 @@ export default function IndustryLeadersModal({ open, onOpenChange, stocks, isOtc
   /** The stock's Overall RS with the user's RS Alpha weights. */
   overallRs: (s: RsStock) => number | null;
 }) {
-  const { rows: saved, thresholds } = useSuperperformance();
+  const { rows: saved, thresholds } = useSuperperformance(open);
   const { bySymbol: stageMap } = useStockStages(open);
   const { bySymbol: baseMap } = useStockBases(open);
   const insiders = useInsiderBuys(open);

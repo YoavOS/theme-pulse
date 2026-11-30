@@ -3,17 +3,27 @@
 
 const ENT: Record<string, string> = { nbsp: " ", amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", mdash: "—", ndash: "–", bull: "•", hellip: "…", reg: "®", trade: "™", copy: "©" };
 
+export function decodeHtmlEntities(text: string): string {
+  return text.replace(/&(?:#(x[0-9a-f]+|\d+)|([a-z][a-z0-9]*));/gi, (entity, numeric: string | undefined, named: string | undefined) => {
+    if (numeric) {
+      const code = /^x/i.test(numeric) ? Number.parseInt(numeric.slice(1), 16) : Number(numeric);
+      return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff)
+        ? String.fromCodePoint(code) : "\uFFFD";
+    }
+    const key = named?.toLowerCase() ?? "";
+    return Object.prototype.hasOwnProperty.call(ENT, key) ? ENT[key] : entity;
+  });
+}
+
 export function htmlToText(html: string): string {
-  return html
+  const text = html
     .replace(/<(script|style|head)[\s\S]*?<\/\1>/gi, " ")
     .replace(/<ix:header[\s\S]*?<\/ix:header>/gi, " ")             // inline-XBRL hidden facts
     .replace(/<div[^>]*display:\s*none[\s\S]*?<\/div>/gi, " ")
     .replace(/<(br|\/p|\/div|\/tr|\/li|\/h[1-6]|\/table)[^>]*>/gi, "\n")
     .replace(/<\/t[dh]>/gi, " \t ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)))
-    .replace(/&([a-z]+);/gi, (m, n) => ENT[n.toLowerCase()] ?? m)
+    .replace(/<[^>]+>/g, " ");
+  return decodeHtmlEntities(text)
     .replace(/[ \t ]+/g, " ")
     .replace(/ *\n */g, "\n")
     .replace(/\n{3,}/g, "\n\n")

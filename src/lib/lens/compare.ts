@@ -11,7 +11,7 @@ import { bankMeasures, valuationFacts } from "@/lib/lens/tabStories";
 
 type T = (en: string, he: string) => string;
 const tr = (he: boolean): T => (en, h) => (he ? h : en);
-const money = (n: number | null | undefined) => !isNumber(n) ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 1 }).format(n);
+const formatMoney = (n: number | null | undefined, currency = "USD") => !isNumber(n) ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency, notation: "compact", maximumFractionDigits: 1 }).format(n);
 const pct = (n: number | null | undefined, d = 1) => !isNumber(n) ? "—" : `${n < 0 ? "−" : ""}${Math.abs(n).toFixed(d)}%`;
 const times = (n: number | null | undefined, d = 1) => !isNumber(n) ? "—" : `${n.toFixed(d)}×`;
 const ratio = (a: number, b: number) => (a >= b ? a / b : b / a);
@@ -70,8 +70,8 @@ export function cell(s: Side, id: string): Cell {
       const im = valuationFacts(p).scenarios.find((x) => x.id === "cautious")?.implied;
       if (!im) return { value: null, display: "—" };
       if (im.kind === "ok") return { value: im.growth, display: pct(im.growth) };
-      if (im.kind === "beyond") return { value: 99, display: `>${im.maxGrowth}%` };
-      return { value: -20, display: im.kind === "shrink" ? "< 0%" : "n/m" };
+      if (im.kind === "beyond") return { value: null, display: `>${im.maxGrowth}%` };
+      return { value: null, display: im.kind === "shrink" ? "Below model range" : "n/m" };
     }
     case "rs_rating": { const v = s.m?.rs_rating ?? null; return { value: v, display: v == null ? "—" : String(v) }; }
     case "return_3m": return fmtPct(s.m?.return_3m ?? null);
@@ -107,7 +107,7 @@ export function scorecard(A: Side, B: Side, he = false): Group[] {
       const unit = r.unit ?? mA?.unit ?? mB?.unit ?? "pct";
       const median = mA?.peer?.median ?? mA?.bench?.display ?? null;
       return { id: r.id, label, dir: r.dir, unit, a, b, winner: judge(a.value, b.value, r.dir, unit, r.id), median, formula: mA?.formula ?? null };
-    }).filter((r) => r.a.value != null || r.b.value != null);
+    }).filter(r => r.a.value != null || r.b.value != null || (r.id === "implied_growth" && (r.a.display !== "—" || r.b.display !== "—")));
     return { def, rows, aWins: rows.filter((r) => r.winner === "a").length, bWins: rows.filter((r) => r.winner === "b").length };
   }).filter((g) => g.rows.length);
 }
@@ -132,7 +132,7 @@ export interface Size { revA: number | null; revB: number | null; capA: number |
 export function size(A: Side, B: Side): Size {
   const revA = ttm(A.p)?.revenue ?? null, revB = ttm(B.p)?.revenue ?? null;
   const capA = A.p.market.marketCap ?? A.p.valuation?.marketCap ?? null, capB = B.p.market.marketCap ?? B.p.valuation?.marketCap ?? null;
-  const revX = isNumber(revA) && isNumber(revB) && revA > 0 && revB > 0 ? revB / revA : null;
+  const revX = (A.p.reportingCurrency ?? "USD") === (B.p.reportingCurrency ?? "USD") && isNumber(revA) && isNumber(revB) && revA > 0 && revB > 0 ? revB / revA : null;
   const capX = isNumber(capA) && isNumber(capB) && capA > 0 && capB > 0 ? capB / capA : null;
   return { revA, revB, capA, capB, revX, capX, bigger: revX == null ? null : revX >= 1 ? "b" : "a" };
 }
@@ -141,6 +141,7 @@ export function size(A: Side, B: Side): Size {
 
 export interface CompareStory { title: string; paras: string[] }
 export function compareStory(A: Side, B: Side, groups: Group[], he = false): CompareStory {
+  const money = (n:number|null|undefined) => formatMoney(n,A.p.reportingCurrency);
   const t = tr(he), a = A.p.symbol, b = B.p.symbol;
   const v = (s: Side, id: string) => cell(s, id).value;
   const g = (s: Side) => v(s, "rev_growth_q") ?? v(s, "rev_growth_ttm");
@@ -192,6 +193,7 @@ export function compareStory(A: Side, B: Side, groups: Group[], he = false): Com
 
 export interface Take { title: string; text: string }
 export function whatItTakes(A: Side, B: Side, he = false): Take[] {
+  const money = (n:number|null|undefined) => formatMoney(n,A.p.reportingCurrency);
   const t = tr(he), a = A.p.symbol, b = B.p.symbol, out: Take[] = [];
   const rA = ttm(A.p), revA = rA?.revenue ?? null, opA = rA?.operating ?? null;
   const mA = cell(A, "op_margin").value, mB = cell(B, "op_margin").value;

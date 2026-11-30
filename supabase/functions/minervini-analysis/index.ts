@@ -1,3 +1,7 @@
+import { tradyticsHistory } from "../_shared/tradytics.ts";
+import { mergeReportPairs } from "../_shared/earningsCalendar.ts";
+import { companyFinancials } from "../_shared/companyFinancials.ts";
+import type { QuarterRow } from "../_shared/lensMetrics.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 import { fetchSecQuarters, type SecQuarter } from "../_shared/secFundamentals.ts";
 import { cashProfile, companyType, fundamentalFeatures, growthProfile, marginProfile, momentumProfile, qualityProfile, redFlags, turnaroundProfile, type FQ, type Profile as FProfile } from "../_shared/fundamentalProfiles.ts";
@@ -392,7 +396,7 @@ async function fetchFinnhubEarningsHistory(symbol: string, quality: DataQuality)
   try {
     const from = new Date(Date.now() - 3 * 365 * 86400_000).toISOString().slice(0, 10);
     const to = new Date(Date.now() + 100 * 86400_000).toISOString().slice(0, 10);
-    const r = await fetch(`https://finnhub.io/api/v1/calendar/earnings?symbol=${encodeURIComponent(symbol)}&from=${from}&to=${to}&token=${FINNHUB_KEY}`);
+    const r = await fetch(`https://finnhub.io/api/v1/calendar/earnings?symbol=${encodeURIComponent(symbol)}&from=${from}&to=${to}&token=${FINNHUB_KEY}`,{signal:AbortSignal.timeout(5500)});
     quality.finnhubCalls++;
     if (!r.ok) { quality.sourceStatus["Finnhub earnings calendar"] = `HTTP ${r.status}`; await r.body?.cancel(); return { past: [], next: null }; }
     const j = await r.json().catch(() => null);
@@ -404,7 +408,7 @@ async function fetchFinnhubEarningsHistory(symbol: string, quality: DataQuality)
     const next = rows.filter((x) => x.date >= today).map((x) => x.date).sort()[0] ?? null;
     quality.sourceStatus["Finnhub earnings calendar"] = `ok (${past.length} past reports${next ? `, next ${next}` : ""})`;
     return { past, next };
-  } catch (e) { quality.sourceStatus["Finnhub earnings calendar"] = `error: ${e instanceof Error ? e.message : e}`; return { past: [], next: null }; }
+  } catch { quality.sourceStatus["Finnhub earnings calendar"] = "request failed"; return { past: [], next: null }; }
 }
 interface EarnRow { date: string; hour: string | null; epsActual: number | null; epsEstimate: number | null; revenueActual: number | null; revenueEstimate: number | null }
 
@@ -1579,7 +1583,20 @@ async function buildBundle(symbol: string, force: boolean) {
   // ----- Primary source: SEC EDGAR (the filings themselves, clean 3-month quarters, US filers) -----
   const sec = await fetchSecQuarters(symbol, force);
   quality.sourceStatus["SEC EDGAR"] = sec.status;
-  const secQ = sec.quarters.map(secToPoint), secA = sec.annual.map(secToPoint);
+  let secQ = sec.quarters.map(secToPoint);
+  const secA = sec.annual.map(secToPoint);
+  if (secQ.length < 4 || Date.now() - Date.parse(secQ[0].date) > 150 * 86400_000) {
+    const company = await companyFinancials(sb, symbol, force).catch(() => null);
+    if (company?.foreignRelease) {
+      const reported: PeriodPoint[] = (company.history.quarters as QuarterRow[]).filter(q => q.sourceUrl).map(q => ({
+        ...emptyPoint(q.end), revenue:q.flow.revenue ?? null, eps:q.dilutedEPS ?? null,
+        netIncome:q.flow.netIncome ?? null, operatingIncome:q.flow.operatingIncome ?? null,
+        grossProfit:q.flow.grossProfit ?? null, operatingCashFlow:q.flow.ocf ?? null, equity:q.inst.equity ?? null,
+      }));
+      secQ = mergePoints(secQ, reported);
+      if (reported.length) quality.sources.push("SEC Form 6-K quarterly statements");
+    }
+  }
   if (secQ.length) quality.sources.push(`SEC EDGAR filings (${secQ.length}Q/${secA.length}A)`);
   const secDeep = secQ.length >= RAW_QUARTERS_FOR_YOY && secQ.slice(0, RAW_QUARTERS_FOR_YOY).filter((q) => q.revenue !== null && q.eps !== null).length >= RAW_QUARTERS_FOR_YOY - 1 && secA.length >= 4;
   const derivedQ = sec.quarters.slice(0, RAW_QUARTERS_FOR_YOY).filter((q) => q.derived.includes("revenue")).length;
@@ -1643,7 +1660,22 @@ async function buildBundle(symbol: string, force: boolean) {
 
 
   const fhEarningsP = fetchFinnhubEarnings(symbol, quality);
-  const fhHistP = fetchFinnhubEarningsHistory(symbol, quality);
+  const fhHistP = (async () => {
+    const primary = await fetchFinnhubEarningsHistory(symbol,quality);
+    const today = new Date().toISOString().slice(0,10);
+    const supplement = await tradyticsHistory(sb,symbol,today,primary.past.length >= 4 && primary.next != null).catch(()=>null);
+    if (!supplement?.rows.length) return primary;
+    const rows = new Map(primary.past.map(row=>[row.date,row]));
+    for (const row of supplement.rows) {
+      if (row.date >= today) continue;
+      const old = rows.get(row.date);
+      if (old) { old.hour ??= row.hour; mergeReportPairs(old,row); }
+      else if (row.epsActual != null || row.revenueActual != null) rows.set(row.date,row);
+    }
+    quality.sourceStatus["Tradytics earnings history"] = `ok (${supplement.rows.length} reports)`;
+    return {past:[...rows.values()].sort((a,b)=>b.date.localeCompare(a.date)),
+      next:primary.next ?? supplement.rows.filter(row=>row.date>=today).map(row=>row.date).sort()[0] ?? null};
+  })();
   const fhRecP = fetchFinnhubRecommendation(symbol, quality);
   const [quote, timeseries, fh] = await Promise.all([
     needAnyYahoo ? fetchQuoteSummary(symbol, quality) : Promise.resolve(null),

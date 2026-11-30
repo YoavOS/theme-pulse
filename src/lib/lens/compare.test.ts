@@ -60,6 +60,15 @@ describe("vs leader", () => {
     const words = [compareStory({ p: jpm }, { p: nvda }, scorecard({ p: jpm }, { p: nvda })).title, ...whatItTakes({ p: jpm }, { p: nvda }, true).map((x) => x.text)].join(" ");
     expect(words).not.toMatch(/undefined|NaN|Infinity|null/);
   });
+  it("keeps unavailable implied growth out of the score", () => {
+    const payload = challenger();
+    if (!payload.valuation) throw new Error("Expected valuation fixture");
+    payload.valuation = { ...payload.valuation, opMargin: 1, salesToCapital: 0.1, marketCap: 1e12 };
+    const a = { p: { ...payload, market: { ...payload.market, marketCap: 1e12 } } };
+    expect(cell(a, "implied_growth").value).toBeNull();
+    const row = scorecard(a, B).flatMap(g => g.rows).find(r => r.id === "implied_growth");
+    expect(row?.winner ?? null).toBeNull();
+  });
   it("candidates: fundamental #1, largest and strongest RS; runner-up when the stock leads", () => {
     const peers: PeerRow[] = [
       { symbol: "AVGO", company: null, rank: 1, ranked: 5, score: 92, rsRating: 85, marketCap: 1.5e12 },

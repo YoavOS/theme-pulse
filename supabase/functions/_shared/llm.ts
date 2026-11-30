@@ -267,9 +267,9 @@ const CHAINS: Record<Exclude<LlmTask, "grounded">, Provider[]> = {
  * Resolves to a Response with an OpenAI-shaped JSON body; when every provider
  * fails it resolves to a non-OK Response (429 if they were all rate-limited).
  */
-export async function llmFetch(body: Body, opts: { task: LlmTask; label?: string; skipLocal?: boolean } = { task: "long" }): Promise<Response> {
+export async function llmFetch(body: Body, opts: { task: LlmTask; label?: string; skipLocal?: boolean; budgetMs?: number } = { task: "long" }): Promise<Response> {
   const attempts: string[] = [];
-  const deadline = Date.now() + TOTAL_BUDGET_MS;
+  const deadline = Date.now() + Math.min(opts.budgetMs ?? TOTAL_BUDGET_MS, TOTAL_BUDGET_MS);
   let limited = 0, failed = 0;
   const wantsJson = body.response_format?.type === "json_object";
   const ok = (json: Body, provider: string, model: string) => {

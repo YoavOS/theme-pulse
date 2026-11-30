@@ -1,4 +1,5 @@
 import { capMap } from "./boundedCache.ts";
+import { repairFinancialFacts } from "./faceStatements.ts";
 // ─────────────────────────────────────────────────────────────
 // SEC EDGAR XBRL "company facts" → clean 3-month quarters.
 //
@@ -9,10 +10,10 @@ import { capMap } from "./boundedCache.ts";
 //   year-to-date − previous year-to-date of the same fiscal year, or
 //   full year − the three earlier quarters.
 // Balance-sheet items are instants (value at the quarter end).
-// US domestic filers only (10-Q/10-K); foreign 20-F/40-F filers have no quarters.
+// Annual filings include 20-F/40-F. Foreign quarters require explicitly reported three-month facts.
 // ─────────────────────────────────────────────────────────────
 
-export interface SecFact { start?: string; end: string; val: number; fy?: number; fp?: string; form?: string; filed?: string; frame?: string }
+export interface SecFact { start?: string; end: string; val: number; fy?: number; fp?: string; accn?: string; form?: string; filed?: string; frame?: string }
 export interface SecQuarter {
   end: string; start: string;
   revenue: number | null; netIncome: number | null; eps: number | null; operatingIncome: number | null; grossProfit: number | null;
@@ -47,6 +48,60 @@ export const CONCEPTS = {
 
 export type Facts = Record<string, { units?: Record<string, SecFact[]> }>;
 
+const IFRS_CONCEPTS: Record<string, string> = {
+  Revenue: "Revenues",
+  ProfitLoss: "ProfitLoss",
+  DilutedEarningsLossPerShare: "EarningsPerShareDiluted",
+  ProfitLossFromOperatingActivities: "OperatingIncomeLoss",
+  GrossProfit: "GrossProfit",
+  CostOfSales: "CostOfRevenue",
+  ResearchAndDevelopmentExpense: "ResearchAndDevelopmentExpense",
+  DistributionCosts: "SellingAndMarketingExpense",
+  AdministrativeExpense: "GeneralAndAdministrativeExpense",
+  ProfitLossBeforeTax: "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+  IncomeTaxExpenseContinuingOperations: "IncomeTaxExpenseBenefit",
+  CashFlowsFromUsedInOperatingActivities: "NetCashProvidedByUsedInOperatingActivities",
+  CashFlowsFromUsedInInvestingActivities: "NetCashProvidedByUsedInInvestingActivities",
+  CashFlowsFromUsedInFinancingActivities: "NetCashProvidedByUsedInFinancingActivities",
+  PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities: "PaymentsToAcquirePropertyPlantAndEquipment",
+  CashAndCashEquivalents: "CashAndCashEquivalentsAtCarryingValue",
+  CurrentContractLiabilities: "ContractWithCustomerLiabilityCurrent",
+  CurrentTradeReceivables: "AccountsReceivableNetCurrent",
+  CurrentBorrowings: "DebtCurrent",
+  NoncurrentBorrowings: "LongTermDebtNoncurrent",
+  CurrentAssets: "AssetsCurrent",
+  CurrentLiabilities: "LiabilitiesCurrent",
+  Equity: "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+  EquityAttributableToOwnersOfParent: "StockholdersEquity",
+  Assets: "Assets",
+  Goodwill: "Goodwill",
+  DilutedWeightedAverageNumberOfOrdinarySharesOutstanding: "WeightedAverageNumberOfDilutedSharesOutstanding",
+};
+
+export const isAnnualReport = (form?: string) => /^(?:10-K|20-F|40-F)(?:\/A)?$/.test(form ?? "");
+const isPeriodicReport = (form?: string) => isAnnualReport(form) || /^(?:10-Q|6-K)(?:\/A)?$/.test(form ?? "");
+
+/** Pick the currency of the latest unambiguous audited IFRS revenue series. */
+export function reportingCurrency(json: { facts?: Record<string, Facts> }) {
+  const gaap = json.facts?.["us-gaap"];
+  if (CONCEPTS.revenue.some(name => gaap?.[name]?.units?.USD?.length)) return "USD";
+  const units = json.facts?.["ifrs-full"]?.Revenue?.units ?? {};
+  const latest = Object.entries(units).flatMap(([currency, facts]) => /^[A-Z]{3}$/.test(currency) ? facts
+    .filter(f => isAnnualReport(f.form) && dur(f) >= 350 && dur(f) <= 380)
+    .map(f => ({ currency, end: f.end })) : []).sort((a,b) => b.end.localeCompare(a.end));
+  if (!latest.length || latest.some(f => f.end === latest[0].end && f.currency !== latest[0].currency)) return "USD";
+  return latest[0].currency;
+}
+
+export function reportingFacts(json: { facts?: Record<string, Facts> }, currency = "USD"): Facts | undefined {
+  const gaap = json?.facts?.["us-gaap"];
+  if (currency === "USD" && [...CONCEPTS.revenue, ...CONCEPTS.netIncome].some(name => gaap?.[name]?.units?.USD?.length)) return gaap;
+  const ifrs = json?.facts?.["ifrs-full"];
+  if (!ifrs?.Revenue?.units?.[currency]?.length && !ifrs?.ProfitLoss?.units?.[currency]?.length) return currency === "USD" ? gaap : undefined;
+  return Object.fromEntries(Object.entries(IFRS_CONCEPTS).flatMap(([tag, canonical]) =>
+    ifrs[tag] ? [[canonical, ifrs[tag]]] : []));
+}
+
 export function factsFor(gaap: Facts, names: readonly string[], unitPref: string[], asOf?: string): SecFact[][] {
   const out: SecFact[][] = [];
   for (const n of names) {
@@ -65,10 +120,11 @@ export function factsFor(gaap: Facts, names: readonly string[], unitPref: string
 export function byPeriod(list: SecFact[]) {
   const m = new Map<string, SecFact>();
   for (const f of list) {
-    if (!/^10-[QK]/.test(f.form ?? "10-")) continue;
+    if (!isPeriodicReport(f.form)) continue;
     const k = `${f.start ?? ""}|${f.end}`;
     const prev = m.get(k);
-    if (!prev || (f.filed ?? "") > (prev.filed ?? "")) m.set(k, f);
+    const isRelease = (fact: SecFact) => /^6-K/.test(fact.form ?? "");
+    if (!prev || (isRelease(prev) === isRelease(f) ? (f.filed ?? "") > (prev.filed ?? "") : isRelease(prev))) m.set(k, f);
   }
   return [...m.values()];
 }
@@ -100,7 +156,10 @@ export function instantValue(facts: SecFact[], end: string): number | null {
 /** Quarter ends present in the filings (any 10-Q/10-K period end), newest first. */
 export function quarterEnds(all: SecFact[][]): string[] {
   const s = new Set<string>();
-  for (const list of all) for (const f of list) if (f.start && /^10-[QK]/.test(f.form ?? "") && dur(f) >= 75) s.add(f.end);
+  for (const list of all) for (const f of list) {
+    const days = dur(f);
+    if (f.start && days >= 75 && (/^10-[QK]/.test(f.form ?? "") || (days <= 105 && isPeriodicReport(f.form)))) s.add(f.end);
+  }
   // collapse ends within 10 days of each other (52/53-week calendars)
   const ends = [...s].sort().reverse();
   const out: string[] = [];
@@ -115,7 +174,7 @@ function sharesValue(facts: SecFact[], end: string): number | null {
 }
 
 export function parseCompanyFacts(json: { facts?: Record<string, Facts> }, maxQuarters = 24, asOf?: string): SecQuarter[] {
-  const gaap = json?.facts?.["us-gaap"];
+  const gaap = reportingFacts(json);
   if (!gaap) return [];
   const pick = (names: readonly string[], unit: string[]) => factsFor(gaap, names, unit, asOf).map(byPeriod);
   const usd = ["USD"], eps = ["USD/shares", "USD-per-shares"], sh = ["shares"];
@@ -152,7 +211,9 @@ export function parseCompanyFacts(json: { facts?: Record<string, Facts> }, maxQu
     for (const l of series.shares) { shares = sharesValue(l, end); if (shares !== null) break; }
     return {
       end, start: new Date(Date.parse(end) - 91 * DAY).toISOString().slice(0, 10),
-      revenue, netIncome: f("netIncome"), eps: f("eps"), operatingIncome: f("operatingIncome"), grossProfit,
+      revenue, netIncome: f("netIncome"), eps: series.eps
+        .map(list => list.find(fact => fact.end === end && dur(fact) >= 75 && dur(fact) <= 105)?.val ?? null)
+        .find(value => value !== null) ?? null, operatingIncome: f("operatingIncome"), grossProfit,
       operatingCashFlow: f("operatingCashFlow"), capex: f("capex"),
       equity: inst(series.equity, end), debt: dl === null && ds === null ? null : (dl ?? 0) + (ds ?? 0),
       currentAssets: inst(series.currentAssets, end), currentLiabilities: inst(series.currentLiabilities, end),
@@ -163,10 +224,10 @@ export function parseCompanyFacts(json: { facts?: Record<string, Facts> }, maxQu
 }
 
 /** Fiscal years from 10-K full-year facts (≈ 1-year durations), newest first. */
-export function parseCompanyFactsAnnual(json: { facts?: Record<string, Facts> }, maxYears = 10, asOf?: string): SecQuarter[] {
-  const gaap = json?.facts?.["us-gaap"];
+export function parseCompanyFactsAnnual(json: { facts?: Record<string, Facts> }, maxYears = 10, asOf?: string, currency = "USD"): SecQuarter[] {
+  const gaap = reportingFacts(json, currency);
   if (!gaap) return [];
-  const usd = ["USD"], epsU = ["USD/shares", "USD-per-shares"];
+  const usd = [currency], epsU = [currency + "/shares", currency + "-per-shares"];
   const lists = (names: readonly string[], unit: string[]) => factsFor(gaap, names, unit, asOf).map(byPeriod);
   const fyFact = (names: readonly string[], unit: string[], end: string) => {
     for (const l of lists(names, unit)) { const f = l.find((x) => x.end === end && dur(x) >= 350 && dur(x) <= 380); if (f) return f; }
@@ -178,7 +239,7 @@ export function parseCompanyFactsAnnual(json: { facts?: Record<string, Facts> },
     return null;
   };
   const ends = new Set<string>();
-  for (const l of [...lists(CONCEPTS.revenue, usd), ...lists(CONCEPTS.netIncome, usd)]) for (const f of l) if (dur(f) >= 350 && dur(f) <= 380 && /^10-K/.test(f.form ?? "")) ends.add(f.end);
+  for (const l of [...lists(CONCEPTS.revenue, usd), ...lists(CONCEPTS.netIncome, usd)]) for (const f of l) if (dur(f) >= 350 && dur(f) <= 380 && isAnnualReport(f.form)) ends.add(f.end);
   return [...ends].sort().reverse().slice(0, maxYears).map((end) => {
     const dl = inst(CONCEPTS.debtLong, end), ds = inst(CONCEPTS.debtShort, end);
     const revenue = fy(CONCEPTS.revenue, usd, end);
@@ -221,18 +282,22 @@ export function adjustForSplits(rows: SecQuarter[]): SecQuarter[] {
 
 // ── network (edge function only) ─────────────────────────────────
 export const SEC_UA = "ThemePulse research app (contact: noreply@anthropic.com)";
-let tickerMap: { at: number; m: Map<string, number> } | null = null;
+let tickerMap: { at: number; m: Map<string, { cik: number; name: string }> } | null = null;
 
-export async function secCik(symbol: string): Promise<number | null> {
+export async function secTickerIdentity(symbol: string): Promise<{ cik: number; name: string } | null> {
   if (!tickerMap || Date.now() - tickerMap.at > 24 * 3600_000) {
-    const r = await fetch("https://www.sec.gov/files/company_tickers.json", { headers: { "User-Agent": SEC_UA } });
+    const r = await fetch("https://www.sec.gov/files/company_tickers.json", { headers: { "User-Agent": SEC_UA }, signal: AbortSignal.timeout(5000) });
     if (!r.ok) { await r.body?.cancel(); return null; }
-    const j = await r.json() as Record<string, { cik_str: number; ticker: string }>;
-    const m = new Map<string, number>();
-    for (const v of Object.values(j)) m.set(v.ticker.toUpperCase(), v.cik_str);
+    const j = await r.json() as Record<string, { cik_str: number; ticker: string; title: string }>;
+    const m = new Map<string, { cik: number; name: string }>();
+    for (const v of Object.values(j)) m.set(v.ticker.toUpperCase(), { cik: v.cik_str, name: v.title });
     tickerMap = { at: Date.now(), m };
   }
   return tickerMap.m.get(symbol.toUpperCase().replace(".", "-")) ?? tickerMap.m.get(symbol.toUpperCase()) ?? null;
+}
+
+export async function secCik(symbol: string): Promise<number | null> {
+  return (await secTickerIdentity(symbol))?.cik ?? null;
 }
 
 const secCache = new Map<string, { at: number; v: { quarters: SecQuarter[]; annual: SecQuarter[]; status: string } }>();
@@ -245,6 +310,9 @@ export async function fetchSecQuarters(symbol: string, fresh = false): Promise<{
     const r = await fetch(`https://data.sec.gov/api/xbrl/companyfacts/CIK${String(cik).padStart(10, "0")}.json`, { headers: { "User-Agent": SEC_UA } });
     if (!r.ok) { await r.body?.cancel(); return { quarters: [], annual: [], status: `HTTP ${r.status}` }; }
     const j = await r.json();
+    const latest = parseCompanyFacts(j, 1)[0];
+    const needsFaceStatement = !!latest && (latest.revenue === null || (latest.grossProfit !== null && latest.operatingIncome === null));
+    await repairFinancialFacts(j, cik, SEC_UA, undefined, needsFaceStatement).catch(() => []);
     const q = adjustForSplits(parseCompanyFacts(j)), a = adjustForSplits(parseCompanyFactsAnnual(j));
     const v = { quarters: q, annual: a, status: q.length ? `ok (${q.length} quarters, ${a.length} years)` : "no quarterly data (20-F/40-F filer?)" };
     secCache.set(symbol, { at: Date.now(), v });

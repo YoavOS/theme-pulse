@@ -10,6 +10,7 @@ import { Panel, Watch } from "@/components/lens/LensUI";
 import { bellText, type Alert, type ClosedTrade, type Context, type EarningsPlan, type Holding, type NewsItem, type PastReport, type PositionRow, type Summary, type Technicals } from "@/lib/portfolio/engine";
 import type { PortfolioData } from "@/hooks/usePortfolio";
 import { StockChart, type Level, type Marker } from "@/components/chart/StockChart";
+import { highlight, loadSeen, newsId, newsTone, saveSeen, type SpanKind } from "@/lib/portfolio/newsTone";
 
 // ── formatting ────────────────────────────────────────────────────────────────
 export const usd = (v: number | null | undefined, d = 0) => v == null ? "—" : `${v < 0 ? "−" : ""}$${Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d })}`;
@@ -231,29 +232,106 @@ export function ExposurePanel({ s, groupBy, onGroupBy }: { s: Summary; groupBy: 
 }
 
 // ── News ──────────────────────────────────────────────────────────────────────
+const TONE_STYLE: Record<number, { bar: string; pill: string; icon: string }> = {
+  2: { bar: "bg-emerald-400", pill: "border-emerald-400/40 bg-emerald-400/15 text-emerald-300", icon: "▲▲" },
+  1: { bar: "bg-emerald-400/50", pill: "border-emerald-400/25 bg-emerald-400/5 text-emerald-300/90", icon: "▲" },
+  0: { bar: "bg-muted-foreground/25", pill: "border-border bg-muted/30 text-muted-foreground", icon: "•" },
+  [-1]: { bar: "bg-rose-400/50", pill: "border-rose-400/25 bg-rose-400/5 text-rose-300/90", icon: "▼" },
+  [-2]: { bar: "bg-rose-400", pill: "border-rose-400/40 bg-rose-400/15 text-rose-300", icon: "▼▼" },
+};
+const MARK: Record<SpanKind, string> = {
+  bull: "rounded-sm bg-emerald-400/15 px-0.5 text-emerald-300",
+  bear: "rounded-sm bg-rose-400/15 px-0.5 text-rose-300",
+  num: "font-mono font-semibold text-amber-300",
+  event: "text-sky-300",
+  self: "font-semibold underline decoration-primary/70 decoration-2 underline-offset-2",
+};
+
+/** Text with its important words coloured (see newsTone.ts). */
+function Marked({ text, self }: { text: string; self: { symbol: string; company?: string | null } }) {
+  const spans = highlight(text, self);
+  const out: ReactNode[] = [];
+  let at = 0;
+  spans.forEach((sp, i) => {
+    if (sp.start > at) out.push(text.slice(at, sp.start));
+    out.push(<span key={i} className={MARK[sp.kind]}>{sp.text}</span>);
+    at = sp.end;
+  });
+  if (at < text.length) out.push(text.slice(at));
+  return <>{out}</>;
+}
+
 export function NewsFeed({ p, onOpen }: { p: PortfolioData; onOpen: (s: string) => void }) {
   const [only, setOnly] = useState<string | null>(null);
-  const items = useMemo(() => p.holdings.flatMap((h) => (p.news[h.symbol] ?? []).map((n) => ({ ...n, symbol: h.symbol })))
-    .filter((n) => !only || n.symbol === only).sort((a, b) => (b.time ?? 0) - (a.time ?? 0)).slice(0, 40), [p.holdings, p.news, only]);
+  const [seen, setSeen] = useState<Set<string>>(() => loadSeen());
+  // "New" shows what was unseen at the moment you opened it, and marks it as seen right away —
+  // so it stays on screen while you read, and next time only newer articles count.
+  const [batch, setBatch] = useState<Set<string> | null>(null);
+
+  const all = useMemo(() => p.holdings.flatMap((h) => (p.news[h.symbol] ?? []).map((n) => {
+    const self = { symbol: h.symbol, company: p.ctx[h.symbol]?.company ?? null };
+    return { ...n, symbol: h.symbol, self, id: newsId(n), tone: newsTone(n.headline, n.summary, self) };
+  })).sort((a, b) => (b.time ?? 0) - (a.time ?? 0)), [p.holdings, p.news, p.ctx]);
+  const unseen = all.filter((n) => !seen.has(n.id));
+  const items = (batch ? all.filter((n) => batch.has(n.id)) : all).filter((n) => !only || n.symbol === only).slice(0, batch ? 150 : 40);
+  const mood = (sym: string) => all.filter((n) => n.symbol === sym).reduce((t, n) => t + n.tone.level, 0);
+  const markSeen = (ids: Iterable<string>) => { const next = new Set(seen); for (const id of ids) next.add(id); setSeen(next); saveSeen(next); };
+  const openNew = () => {
+    if (batch) { setBatch(null); return; }
+    const ids = new Set(unseen.map((n) => n.id));
+    setBatch(ids); setOnly(null); markSeen(ids);
+  };
+  const tally = (list: typeof all) => [2, 1, 0, -1, -2].map((l) => [l, list.filter((n) => n.tone.level === l).length] as const).filter(([, c]) => c);
+  const chip = (on: boolean) => `rounded-md border px-2 py-0.5 text-[11px] ${on ? "border-primary/50 bg-primary/15 text-primary" : "border-border text-muted-foreground hover:text-foreground"}`;
+
   return (
     <Panel id="pf-news" eyebrow="News" title="What's being said about your stocks">
-      <div className="mb-3 flex flex-wrap gap-1">
-        <button onClick={() => setOnly(null)} className={`rounded-md border px-2 py-0.5 text-[11px] ${!only ? "border-primary/50 bg-primary/15 text-primary" : "border-border text-muted-foreground"}`}>All</button>
-        {p.holdings.map((h) => <button key={h.symbol} onClick={() => setOnly(only === h.symbol ? null : h.symbol)} className={`rounded-md border px-2 py-0.5 font-mono text-[11px] ${only === h.symbol ? "border-primary/50 bg-primary/15 text-primary" : "border-border text-muted-foreground"}`}>{h.symbol}<span className="ms-1 opacity-60">{p.news[h.symbol]?.length ?? 0}</span></button>)}
+      <div className="mb-2 flex flex-wrap items-center gap-1">
+        <button onClick={openNew} aria-pressed={!!batch}
+          title={batch ? "Back to all news" : unseen.length ? `Show the ${unseen.length} articles you haven't seen` : "Nothing new since you last looked"}
+          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${batch ? "border-primary bg-primary text-primary-foreground" : unseen.length ? "border-primary/60 bg-primary/15 text-primary" : "border-border text-muted-foreground"}`}>
+          New<span className={`rounded-full px-1.5 font-mono text-[10px] ${batch ? "bg-primary-foreground/20" : unseen.length ? "bg-primary text-primary-foreground" : "bg-muted"}`}>{batch ? batch.size : unseen.length}</span>
+        </button>
+        <button onClick={() => { setBatch(null); setOnly(null); }} className={chip(!batch && !only)}>All</button>
+        {p.holdings.map((h) => {
+          const m = mood(h.symbol);
+          return <button key={h.symbol} onClick={() => setOnly(only === h.symbol ? null : h.symbol)} className={`${chip(only === h.symbol)} font-mono`}
+            title={`${h.symbol}: overall tone of its recent news is ${m > 1 ? "positive" : m < -1 ? "negative" : "mixed / neutral"}`}>
+            <span className={`me-1 inline-block h-1.5 w-1.5 rounded-full align-middle ${m > 1 ? "bg-emerald-400" : m < -1 ? "bg-rose-400" : "bg-muted-foreground/50"}`} />{h.symbol}<span className="ms-1 opacity-60">{p.news[h.symbol]?.length ?? 0}</span>
+          </button>;
+        })}
       </div>
+      {batch && (
+        <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-primary/30 bg-primary/5 px-3 py-1.5 text-[11.5px]">
+          <b>{batch.size ? `${batch.size} new since you last looked` : "Nothing new since you last looked"}</b>
+          {tally(all.filter((n) => batch.has(n.id))).map(([l, c]) => <span key={l} className={TONE_STYLE[l].pill.split(" ").filter((x) => x.startsWith("text-")).join(" ")}>{TONE_STYLE[l].icon} {c}</span>)}
+          <button onClick={() => setBatch(null)} className="ms-auto text-muted-foreground hover:text-foreground">Back to all news</button>
+        </div>
+      )}
+      <p className="mb-2 text-[10.5px] text-muted-foreground">
+        Tone is read from the words, not by AI — a hint for scanning. <span className={MARK.bull}>good</span> · <span className={MARK.bear}>bad</span> · <span className={MARK.num}>numbers</span> · <span className={MARK.event}>what happened</span> · <span className={MARK.self}>the stock</span>
+      </p>
       {p.finnhub === false && <Watch>News needs a Finnhub key in <code>local/keys.env</code> (FINNHUB_API_KEY).</Watch>}
       <ul className="divide-y divide-border/60">
-        {items.map((n, i) => (
-          <li key={i} className="py-2">
-            <div className="flex items-baseline gap-2 text-[11px] text-muted-foreground">
-              <button onClick={() => onOpen(n.symbol)} className="font-mono font-semibold text-foreground hover:text-primary">{n.symbol}</button>
-              <span>{n.source}</span><span>· {ago(n.time)} ago</span>
-            </div>
-            <a href={n.url} target="_blank" rel="noreferrer" className="mt-0.5 block text-[13.5px] leading-snug hover:text-primary">{n.headline}</a>
-            {n.summary && <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{n.summary}</p>}
-          </li>
-        ))}
-        {!items.length && <li className="py-2 text-sm text-muted-foreground">No news in the last 10 days.</li>}
+        {items.map((n) => {
+          const st = TONE_STYLE[n.tone.level], fresh = !batch && !seen.has(n.id);
+          return (
+            <li key={n.id} className="relative py-2 ps-3">
+              <span className={`absolute inset-y-2 start-0 w-1 rounded-full ${st.bar}`} aria-hidden />
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
+                <button onClick={() => onOpen(n.symbol)} className="font-mono font-semibold text-foreground hover:text-primary">{n.symbol}</button>
+                <span className={`rounded border px-1.5 py-px text-[10.5px] font-medium ${st.pill}`} title={n.tone.reasons.length ? `Why: ${n.tone.reasons.join(", ")}` : "No strong good or bad words"}>{st.icon} {n.tone.label}</span>
+                {fresh && <span className="rounded bg-primary px-1 text-[9.5px] font-bold uppercase tracking-wide text-primary-foreground">new</span>}
+                <span>{n.source}</span><span>· {ago(n.time)} ago</span>
+              </div>
+              <a href={n.url} target="_blank" rel="noreferrer" onClick={() => fresh && markSeen([n.id])} className="mt-0.5 block text-[13.5px] leading-snug hover:opacity-80">
+                <Marked text={n.headline} self={n.self} />
+              </a>
+              {n.summary && <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground"><Marked text={n.summary} self={n.self} /></p>}
+            </li>
+          );
+        })}
+        {!items.length && <li className="py-2 text-sm text-muted-foreground">{batch ? "You're all caught up." : "No news in the last 10 days."}</li>}
       </ul>
     </Panel>
   );

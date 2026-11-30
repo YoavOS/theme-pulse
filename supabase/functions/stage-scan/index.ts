@@ -1,3 +1,5 @@
+import { cachedTradyticsCalendar } from "../_shared/tradytics.ts";
+import { mergeReportPairs } from "../_shared/earningsCalendar.ts";
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 import { corsHeaders } from "../_shared/cors.ts";
 import { classifyStage, completedWeeks, lastWeekOpen, mergeWeeks, weekKey, type Stage, type WeeklyBar } from "../_shared/stageEngine.ts";
@@ -587,10 +589,22 @@ Deno.serve(async (req) => {
         // Earnings: the next report date (warnings) and how the latest report landed (earnings fuel)
         const earnings = new Map<string, string>();
         const lastReport = new Map<string, EarnEvent>();
-        if (FINNHUB_KEY) {
+        {
           try {
-            const today = new Date().toISOString().slice(0, 10);
-            for (const e of await fetchEarningsCalendar(FINNHUB_KEY, -75, 31)) {
+            const bound = (n:number) => new Date(Date.now()+n*86400_000).toISOString().slice(0,10);
+            const today = bound(0);
+            const [primary,supplement] = await Promise.all([
+              FINNHUB_KEY ? fetchEarningsCalendar(FINNHUB_KEY,-75,31) : [],
+              cachedTradyticsCalendar(db,bound(-75),bound(31)).catch(()=>[]),
+            ]);
+            const events = new Map<string,EarnEvent>(primary.map(row=>[row.symbol+":"+row.date,row] as const));
+            for (const row of supplement) {
+              const id = row.symbol+":"+row.date;
+              const old = events.get(id);
+              if (old) {old.hour ??= row.hour;mergeReportPairs(old,row);}
+              else events.set(id,row);
+            }
+            for (const e of events.values()) {
               if (e.date >= today) {
                 const prev = earnings.get(e.symbol);
                 if (!prev || e.date < prev) earnings.set(e.symbol, e.date);

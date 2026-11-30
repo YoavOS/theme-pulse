@@ -14,7 +14,7 @@ import { classifyLifeCycle, computeMetrics, fmtPct, fmtPp, fmtX, median, percent
 import { benchValue, benchmarkFor, defaultRndLife, DATA_PAGE, type BenchIndex, type Benchmark, type IndustryProfile } from "./damodaran.ts";
 
 export const MIN_PEERS = 5;
-export const LENS_VERSION = 13;   // 13: bank income lines in statements
+export const LENS_VERSION = 28; // Native reporting currencies and reconciled SEC face statements.
 
 /** Peer-comparable metrics: lens metric id → data-provider column and its scale to the lens unit. */
 export const PEER_FIELDS: Record<string, { col: string; scale: number; unit: "pct" | "x" }> = {
@@ -86,6 +86,7 @@ export interface ConceptCard {
   higherIsBetter: boolean | null;
 }
 export interface LensPayload {
+  reportingCurrency?: string;
   connection?: import("./lensConnections.ts").LensConnection | null;
   businessContext?: import("./lensConnections.ts").BusinessContext;
   marketPricing?: import("./lensConnections.ts").MarketPricing;
@@ -119,6 +120,7 @@ export function buildPayload(a: {
   history: CompanyHistory; market: MarketData & { asOf: string | null }; secStatus: string; peers: Record<string, PeerStat>;
   bench?: { idx: BenchIndex; profile: IndustryProfile } | null;
 }): LensPayload {
+  const reportingCurrency = a.history.currency ?? "USD";
   const mx = computeMetrics(a.history, a.market, { financial: a.financial });
   if (a.bench) mx.metrics.push(...valueCreationMetrics(mx.metrics, a.bench.idx, a.bench.profile, a.financial, mx.ttmLabel));
   const sourceUrl = a.history.quarters[0]?.sourceUrl;
@@ -142,14 +144,14 @@ export function buildPayload(a: {
   const foundations = CONCEPTS.filter((c) => c.pillar === "foundations").map(card);
   const s = stage ? STAGES[stage] : null;
   return {
-    statements: statements(a.history), version: LENS_VERSION, symbol: a.symbol, company: a.company, classification: a.classification, financial: a.financial,
+    reportingCurrency, statements: statements(a.history), version: LENS_VERSION, symbol: a.symbol, company: a.company, classification: a.classification, financial: a.financial,
     damodaran: a.bench ? { ...a.bench.profile, source: DATA_PAGE } : null,
     market: { price: a.market.price, marketCap: a.market.marketCap, asOf: a.market.asOf },
     sec: { status: a.secStatus, asOf: mx.asOf, filed: mx.filed, ttmLabel: mx.ttmLabel, sourceUrl },
     lifeCycle: lc && s ? { ...lc, label: s.label, question: s.question, signature: s.signature, pricing: s.pricing, leaningLabel: lc.leaning ? STAGES[lc.leaning].label : null, lectures: withUrl(s.lectures) } : null,
     story: storyLines(a.symbol, lc, byId, a.financial),
     adjust: a.financial || sourceUrl || !mx.raw ? null : adjustInputs(mx.raw, mx.taxRate, a.history, a.bench ?? null, a.classification.sector),
-    valuation: a.financial || sourceUrl || !mx.raw ? null : valuationInputs(mx.raw, mx.taxRate, a.market.marketCap, byId, a.bench ?? null),
+    valuation: a.financial || reportingCurrency !== "USD" || sourceUrl || !mx.raw ? null : valuationInputs(mx.raw, mx.taxRate, a.market.marketCap, byId, a.bench ?? null),
     snapshot: (s?.focus ?? ["rev_growth_ttm", "op_margin", "fcf_margin", "roic"]).map((id) => (id === "roic" && byId.has("excess_return") ? "excess_return" : id)).filter((id) => byId.has(id)),
     foundations, cards, computedAt: new Date().toISOString(),
   };

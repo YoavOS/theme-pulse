@@ -37,6 +37,7 @@ export interface LifeCycle {
   label: string; question: string; signature: string; pricing: string; leaningLabel: string | null; lectures: Lecture[];
 }
 export interface LensPayload {
+  reportingCurrency?: string;
   connection?: import("../../../supabase/functions/_shared/lensConnections").LensConnection | null;
   businessContext?: import("../../../supabase/functions/_shared/lensConnections").BusinessContext;
   marketPricing?: import("../../../supabase/functions/_shared/lensConnections").MarketPricing;

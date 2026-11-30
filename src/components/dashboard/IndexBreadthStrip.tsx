@@ -16,9 +16,9 @@ const INDEXES = [
   { key: "QQQ", label: "Nasdaq 100" },
 ] as const;
 
-export interface Breadth { indexPct: number | null; up: number; down: number; known: number; at: number }
+export interface Breadth { indexPct: number | null; up: number; down: number; known: number; total?: number; session?: string; at: number }
 
-const CACHE_KEY = "index_breadth_v1";
+const CACHE_KEY = "index_breadth_v2";
 const ttlFor = (tf: Tf) => (tf === "today" ? 5 * 60_000 : 60 * 60_000);
 
 function readCache(): Record<string, Breadth> {
@@ -54,6 +54,8 @@ async function loadOnce(index: string, tf: Tf): Promise<Breadth | null> {
     up: Number(b.advancers) || 0,
     down: Number(b.decliners) || 0,
     known: Number(b.known ?? (Number(b.advancers) || 0) + (Number(b.decliners) || 0)),
+    total: typeof b.total === "number" ? b.total : undefined,
+    session: typeof b.session === "string" ? b.session : undefined,
     at: Date.now(),
   };
 }
@@ -107,7 +109,8 @@ export default function IndexBreadthStrip({ timeframe }: { timeframe: string }) 
   const at = Math.max(checkedAt ?? 0, ...Object.values(data).map(b => b?.at ?? 0));
 
   if (!tf) return null;
-  const closedNote = tf === "today" && marketClosedNow() ? "final numbers for the last session" : null;
+  const session = data.SPY?.session ?? data.QQQ?.session;
+  const closedNote = tf === "today" && marketClosedNow() && session ? "session " + session : null;
 
   return (
     <section className="mt-6 rounded-lg border border-border bg-card px-4 py-3" aria-label="Index breadth">
@@ -147,6 +150,7 @@ function IndexBar({ label, b, loading }: { label: string; b: Breadth | null | un
             {pct > 0 ? "+" : ""}{pct.toFixed(2)}%
           </span>
         )}
+        {b && b.total != null && b.known < b.total && <span className="ml-auto text-[11px] text-muted-foreground">{b.known}/{b.total} covered</span>}
         {b && total > 0 && <span className="text-[11px] text-muted-foreground">{Math.round(upShare * 100)}% rising</span>}
       </div>
       {b && total > 0 ? (

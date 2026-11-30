@@ -119,7 +119,7 @@ function verdictClasses(verdict: string) {
 }
 
 import { ProfileRadar, QuarterTrends, ScoreStack, SurpriseBars } from "@/components/minervini/MinerviniVisuals";
-import { ChartButton } from "@/components/chart/ChartHost";
+import { ChartButton } from "@/components/chart/ChartButton";
 
 function VerdictBadge({ verdict, score, label, tone }: { verdict: string; score: number; label?: string; tone?: string }) {
   return (

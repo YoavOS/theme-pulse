@@ -15,7 +15,7 @@ export interface TabStory { title: string; paras: string[]; kpis: StoryKpi[]; fo
 
 type T = (en: string, he: string) => string;
 const tr = (he: boolean): T => (en, h) => (he ? h : en);
-const money = (n: number | null | undefined) => !isNumber(n) ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 1 }).format(n).replace(/^-/, "−");
+const formatMoney = (n: number | null | undefined, currency = "USD") => !isNumber(n) ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency, notation: "compact", maximumFractionDigits: 1 }).format(n).replace(/^-/, "−");
 const money2 = (n: number | null | undefined) => !isNumber(n) ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 2 }).format(n);
 const pct = (n: number | null | undefined, d = 1) => !isNumber(n) ? "—" : `${n < 0 ? "−" : ""}${Math.abs(n).toFixed(d)}%`;
 const signed = (n: number | null | undefined, unit = "%", d = 1) => !isNumber(n) ? "—" : `${n > 0 ? "+" : n < 0 ? "−" : ""}${Math.abs(n).toFixed(d)}${unit}`;
@@ -66,6 +66,9 @@ export function bankMeasures(statements: StatementPeriod[]): BankMeasures | null
 // ── Statements ───────────────────────────────────────────────────────────────────────
 
 export function statementsStory(p: LensPayload, he: boolean): TabStory {
+  const currency = p.reportingCurrency ?? "USD";
+  const money = (n:number|null|undefined) => formatMoney(n,currency);
+  const unit = new Intl.NumberFormat("en-US",{style:"currency",currency,maximumFractionDigits:0}).formatToParts(0).find(part=>part.type==="currency")?.value ?? currency;
   const t = tr(he);
   const r = ttmRow(p), bank = !!(p.financial && r && isNumber(r.nonIntExp));
   const rev = r?.revenue ?? null, net = r?.net ?? null;
@@ -116,7 +119,7 @@ export function statementsStory(p: LensPayload, he: boolean): TabStory {
 export interface ValuationFacts { pe: number | null; ps: number | null; pb: number | null; roe: number | null; costOfEquity: number | null; justifiedPb: number | null; scenarios: Scenario[] }
 const STABLE_G = 3;   // % — long-run growth used for the illustrative justified price-to-book
 export function valuationFacts(p: LensPayload): ValuationFacts {
-  const cap = p.market.marketCap, r = ttmRow(p);
+  const cap = (p.reportingCurrency ?? "USD") === "USD" ? p.market.marketCap : null, r = ttmRow(p);
   // same order as the multiples card: provider multiple first, else market cap ÷ the last 12 months
   const profitable = !isNumber(r?.net) || r!.net! > 0;
   const pe = !profitable ? null : p.marketPricing?.pe ?? (isNumber(cap) && isNumber(r?.net) && r!.net! > 0 ? cap / r!.net! : mval(p, "pe"));

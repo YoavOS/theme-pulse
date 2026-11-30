@@ -7,7 +7,7 @@ import { TvExportButton } from "./TvExportButton";
 import { supabase } from "@/integrations/supabase/client";
 import type { AiLang } from "@/lib/ai";
 import { touchLab } from "@/lib/labs";
-import { ChartButton } from "@/components/chart/ChartHost";
+import { ChartButton } from "@/components/chart/ChartButton";
 
 /**
  * Today's lists, built every night from the price history on your PC:

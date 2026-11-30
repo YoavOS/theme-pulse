@@ -1,3 +1,9 @@
+import { hasTradytics, tradyticsCalendar } from "../_shared/tradytics.ts";
+import { consensusAmounts, type ConsensusAmounts } from "../_shared/earningsConsensus.ts";
+import { discoverEarningsFilings, recoverEarningsTiming } from "../_shared/recoverEarningsTiming.ts";
+import { cachedEarnings, issuerCalendarActuals, verifiedEarningsSession } from "../_shared/earningsFacts.ts";
+import { fetchFmpCalendar } from "../_shared/fmpCalendar.ts";
+import { benzingaEarnings } from "../_shared/benzingaEarnings.ts";
 // Earnings calendar — TODAY's earnings reporters with EPS estimates,
 // market cap filter, report time (BMO/AMC), and current-vs-prevclose gap %.
 // Merge configured calendar sources; optional enrichment must never remove reporters.
@@ -16,8 +22,14 @@ const UA = "Mozilla/5.0 (compatible; LovableEarnings/1.0)";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 interface EarningsRow {
+  consensus?: ConsensusAmounts;
+  confirmed?: boolean;
+  periodEnd?: string | null;
+  epsSource?: string | null;
+  revenueSource?: string | null;
   symbol: string;
   company: string | null;
+  sector?: string | null;
   marketCap: number | null;
   reportTime: "BMO" | "AMC" | "DMH" | null;
   epsEstimate: number | null;
@@ -26,6 +38,7 @@ interface EarningsRow {
   revenueActual: number | null;
   currentPrice: number | null;
   previousClose: number | null;
+  quoteTime: number | null;
   gapPct: number | null;
   date: string;
 }
@@ -54,8 +67,8 @@ function mapHour(h: any): EarningsRow["reportTime"] {
 }
 
 // ───────── Finnhub: calendar ─────────
-async function fetchFinnhubCalendar(date: string, apiKey: string): Promise<any[]> {
-  const url = `https://finnhub.io/api/v1/calendar/earnings?from=${date}&to=${date}&token=${apiKey}`;
+async function fetchFinnhubCalendar(date: string, endDate: string, apiKey: string): Promise<any[]> {
+  const url = `https://finnhub.io/api/v1/calendar/earnings?from=${date}&to=${endDate}&token=${apiKey}`;
   const res = await fetch(url, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(7000) });
   if (!res.ok) {
     await res.body?.cancel();
@@ -67,9 +80,9 @@ async function fetchFinnhubCalendar(date: string, apiKey: string): Promise<any[]
 }
 
 // ───────── Finnhub: quote + profile2 enrichment ─────────
-interface Enrichment { price: number | null; prevClose: number | null; marketCap: number | null; name: string | null; }
+interface Enrichment { price: number | null; prevClose: number | null; quoteTime: number | null; marketCap: number | null; name: string | null; }
 
-async function fetchFinnhubQuote(sym: string, apiKey: string): Promise<{ price: number | null; prevClose: number | null } | null> {
+async function fetchFinnhubQuote(sym: string, apiKey: string): Promise<{ price: number | null; prevClose: number | null; quoteTime: number | null } | null> {
   try {
     const url = `https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(sym)}&token=${apiKey}`;
     const res = await fetch(url, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(7000) });
@@ -80,6 +93,7 @@ async function fetchFinnhubQuote(sym: string, apiKey: string): Promise<{ price: 
     return {
       price: Number.isFinite(c) && c > 0 ? c : null,
       prevClose: Number.isFinite(pc) && pc > 0 ? pc : null,
+      quoteTime: Number.isFinite(j.t) && j.t > 0 ? j.t : null,
     };
   } catch (e) { console.error(`Finnhub quote ${sym}`, e); return null; }
 }
@@ -134,6 +148,7 @@ async function enrichFinnhub(symbols: string[], finnhubKey: string, fmpKey: stri
     out.set(sym.toUpperCase(), {
       price: q?.price ?? null,
       prevClose: q?.prevClose ?? null,
+      quoteTime: q?.quoteTime ?? null,
       marketCap: p?.marketCap ?? null,
       name: p?.name ?? null,
     });
@@ -141,15 +156,6 @@ async function enrichFinnhub(symbols: string[], finnhubKey: string, fmpKey: stri
   return out;
 }
 
-// ───────── FMP fallback (only used if Finnhub unavailable) ─────────
-async function fetchFmpFallbackCalendar(date: string, apiKey: string): Promise<any[]> {
-  const url = `https://financialmodelingprep.com/stable/earnings-calendar?from=${date}&to=${date}&apikey=${apiKey}`;
-  const res = await fetch(url, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(7000) });
-  if (!res.ok) { await res.body?.cancel(); throw new Error(`FMP calendar unavailable (HTTP ${res.status})`); }
-  const arr = await res.json().catch(() => null);
-  if (!Array.isArray(arr)) throw new Error("FMP returned an invalid calendar response");
-  return arr.filter((r: any) => String(r?.date || "").slice(0, 10) === date);
-}
 
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
@@ -157,6 +163,7 @@ serve(async (req) => {
   try {
     const FINNHUB_API_KEY = Deno.env.get("FINNHUB_API_KEY");
     const FMP_API_KEY = Deno.env.get("FMP_API_KEY");
+    const benzingaKey = Deno.env.get("BENZINGA_API_KEY");
 
     let body: any = {};
     try { body = await req.json(); } catch {}
@@ -166,43 +173,107 @@ serve(async (req) => {
     const minMarketCap = floor;
     const universeFilter: string[] | null = Array.isArray(body?.universe) ? body.universe.map((s:any)=>String(s).toUpperCase()) : null;
     const date = String(body?.date || todayET());
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date))) return jsonResponse({error:"Invalid calendar date"},400);
+    const endDate = String(body?.endDate ?? date);
+    const day = (value: string) => {
+      const ts = Date.parse(value + "T00:00:00Z");
+      return Number.isFinite(ts) && new Date(ts).toISOString().slice(0, 10) === value ? ts : NaN;
+    };
+    const start = day(date), end = day(endDate);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start || end - start > 6 * 86400_000) {
+      return jsonResponse({ error: "Use an earnings calendar range of up to seven days." }, 400);
+    }
     const warnings: string[] = [];
     const sources: string[] = [];
     const requests: {name:string;request:Promise<any[]>}[] = [];
-    if(FINNHUB_API_KEY) requests.push({name:"Finnhub",request:fetchFinnhubCalendar(date,FINNHUB_API_KEY)});
-    if(FMP_API_KEY) requests.push({name:"FMP",request:fetchFmpFallbackCalendar(date,FMP_API_KEY)});
+    if(FINNHUB_API_KEY) requests.push({name:"Finnhub",request:fetchFinnhubCalendar(date,endDate,FINNHUB_API_KEY)});
+    if(FMP_API_KEY) requests.push({name:"FMP",request:fetchFmpCalendar(date,endDate,FMP_API_KEY)});
+    if(benzingaKey) requests.push({name:"Benzinga",request:benzingaEarnings(date,endDate,benzingaKey)});
+    const sb=createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    if(hasTradytics()) requests.push({name:"Tradytics",request:tradyticsCalendar(sb,date,endDate,todayET()).then(result=>{
+      if (!result) throw new Error("Tradytics calendar unavailable");
+      if (result.partial) warnings.push("Tradytics calendar is partially available.");
+      return result.rows;
+    })});
     if(!requests.length) throw new Error("No earnings calendar provider is configured");
     const results=await Promise.allSettled(requests.map(x=>x.request));
     const raw:any[]=[];
     results.forEach((result,i)=>{
-      if(result.status==='fulfilled'){sources.push(requests[i].name);raw.push(...result.value);}
+      if(result.status==='fulfilled'){sources.push(requests[i].name);raw.push(...result.value.map(row=>({...row,source:requests[i].name})));}
       else warnings.push(`${requests[i].name} calendar unavailable; coverage may be incomplete.`);
     });
-    if(!sources.length) throw new Error("Earnings calendar sources are unavailable. Retry shortly.");
-    let rows: EarningsRow[] = normalizeCalendar(raw,date);
-    const calendarTotal=rows.length;
+    let rows: EarningsRow[] = normalizeCalendar(raw,date,endDate);
     // Calendar membership never depends on successful quote/profile enrichment.
-    const sb=createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
     const metadata=new Map<string,any>();
     for(let offset=0;offset<rows.length;offset+=200){
       const symbols=rows.slice(offset,offset+200).map(r=>r.symbol);
-      const {data,error}=await sb.from("qualified_rs_universe").select("symbol,company_name,market_cap,current_price").in("symbol",symbols);
+      const {data,error}=await sb.from("qualified_rs_universe").select("symbol,company_name,market_cap,current_price,sector").in("symbol",symbols);
       if(error){warnings.push("Cached company details unavailable; reporters are still included.");break;}
       for(const r of data??[]) metadata.set(r.symbol,r);
     }
-    rows=rows.map(r=>{const m=metadata.get(r.symbol);return {...r,company:r.company??m?.company_name??null,
+    rows=rows.map(r=>{const m=metadata.get(r.symbol);return {...r,company:r.company??m?.company_name??null,sector:m?.sector??null,
       marketCap:r.marketCap??(typeof m?.market_cap==='number'&&m.market_cap>0?m.market_cap*1000000:null)};});
+    const cached = await cachedEarnings(sb, date, endDate);
+    if (body?.verifyTiming === true || body?.enrich === true) {
+      const marketDay = todayET();
+      const untimed = filterCalendar(rows, universeFilter, 0).filter(row => !row.reportTime && row.date <= marketDay);
+      const hasActuals = (row: EarningsRow) => row.epsActual != null || row.revenueActual != null;
+      const indexed = await discoverEarningsFilings(date, endDate < marketDay ? endDate : marketDay);
+      const allowed = universeFilter ? new Set(universeFilter.map(symbol => symbol.toUpperCase())) : null;
+      const known = new Set(rows.map(row => row.symbol + ":" + row.date));
+      const candidates = [
+        ...untimed.filter(hasActuals),
+        ...indexed.filter(row => (!allowed || allowed.has(row.symbol)) && !known.has(row.symbol + ":" + row.date)),
+        ...untimed.filter(row => !hasActuals(row) && (row.marketCap ?? 0) >= 1e9 &&
+          (row.epsEstimate != null || row.revenueEstimate != null)).slice(0, 6),
+      ];
+      await recoverEarningsTiming(sb, candidates, cached, Date.now() + 6_000);
+    }
+    if (!sources.length && !cached.size) throw new Error("Earnings calendar sources are unavailable. Retry shortly.");
+    if (cached.size) sources.push("SEC verified releases");
+    const eventRows = new Map<string, EarningsRow>();
+    for (const row of rows) {
+      const verified = cached.get(row.symbol + ":" + row.date);
+      const actualDate = verified?.reportDate ?? row.date;
+      if (actualDate < date || actualDate > endDate) continue;
+      const sameDate = actualDate === row.date;
+      const issuer = issuerCalendarActuals(verified);
+      const canonical = {
+        ...row,
+        date: actualDate,
+        periodEnd:sameDate ? row.periodEnd : null,
+        confirmed:sameDate && row.confirmed,
+        reportTime: verifiedEarningsSession(verified) ?? (sameDate ? row.reportTime : null),
+        epsActual: (sameDate ? row.epsActual : null) ?? (sameDate && row.epsEstimate != null ? null : issuer.eps),
+        epsEstimate: sameDate ? row.epsEstimate : null,
+        revenueActual: (sameDate ? row.revenueActual : null) ?? (sameDate && row.revenueEstimate != null ? null : issuer.revenue),
+        revenueEstimate: sameDate ? row.revenueEstimate : null,
+        verified: verified ?? null,
+        consensus: sameDate ? consensusAmounts(row, row.epsSource === row.revenueSource ? row.epsSource ?? "Earnings calendar consensus" : "Earnings calendar providers") : undefined,
+      };
+      const id = row.symbol + ":" + actualDate;
+      if (!eventRows.has(id) || sameDate) eventRows.set(id, canonical);
+    }
+    for (const [key, verified] of cached) {
+      const symbol = key.split(":")[0];
+      if (!verified.reportDate || verified.reportDate < date || verified.reportDate > endDate) continue;
+      const id = symbol + ":" + verified.reportDate;
+      if (eventRows.has(id)) continue;
+      const [record] = normalizeCalendar([{symbol,date:verified.reportDate,hour:verifiedEarningsSession(verified)}], date, endDate);
+      const actuals = issuerCalendarActuals(verified);
+      if (record) eventRows.set(id, {...record, epsActual:actuals.eps, revenueActual:actuals.revenue, verified});
+    }
+    rows = [...eventRows.values()];
+    const calendarTotal=rows.length;
     const scoped = filterCalendar(rows,universeFilter,0);
     const excludedByUniverse=rows.length-scoped.length;
     // Use calendar + cached metadata immediately. Request quote/profile only on manual refresh,
     // in a small bounded batch. This must never trim the calendar itself.
     let enrichment=new Map<string,Enrichment>();
-    if(body?.enrich===true && FINNHUB_API_KEY){
+    if(body?.enrich===true && date===endDate && date===todayET() && FINNHUB_API_KEY){
       enrichment=await enrichFinnhub(scoped.slice(0,10).map(r=>r.symbol),FINNHUB_API_KEY,FMP_API_KEY??null);
     }
     rows=scoped.map(r=>{const q=enrichment.get(r.symbol);const px=q?.price??null,pc=q?.prevClose??null;
-      return {...r,company:q?.name??r.company,marketCap:q?.marketCap??r.marketCap,currentPrice:px,previousClose:pc,
+      return {...r,company:q?.name??r.company,marketCap:q?.marketCap??r.marketCap,currentPrice:px,previousClose:pc,quoteTime:q?.quoteTime??null,
         gapPct:px!==null&&pc!==null&&pc>0?Math.round((px-pc)/pc*10000)/100:null};});
     const filtered=filterCalendar(rows,null,minMarketCap);
     const source=sources.join(" + ");
@@ -210,10 +281,11 @@ serve(async (req) => {
     const coverage={calendarTotal,excludedByUniverse,excludedByMarketCap:rows.length-filtered.length,
       unknownMarketCap:filtered.filter(r=>r.marketCap===null).length,source,fetchedAt:new Date().toISOString(),warnings};
     const order = (t: EarningsRow["reportTime"]) => t === "BMO" ? 0 : t === "DMH" ? 1 : t === "AMC" ? 2 : 3;
-    filtered.sort((a, b) => order(a.reportTime) - order(b.reportTime) || (b.marketCap ?? 0) - (a.marketCap ?? 0));
+    filtered.sort((a, b) => a.date.localeCompare(b.date) || order(a.reportTime) - order(b.reportTime) || (b.marketCap ?? 0) - (a.marketCap ?? 0));
 
     return jsonResponse({
       date,
+      endDate,
       total: filtered.length,
       universeFiltered: !!universeFilter,
       minMarketCap,

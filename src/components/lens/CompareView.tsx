@@ -55,7 +55,7 @@ export default function CompareView({ p }: { p: LensPayload }) {
   const memKey = `vs-leader:${peers.group ?? p.classification.industry}`;
   const [picked, setPicked] = useState<string | null>(() => { try { return localStorage.getItem(memKey); } catch { return null; } });
   useEffect(() => { try { setPicked(localStorage.getItem(memKey)); } catch { /* ignore */ } }, [memKey]);
-  const leader = (picked && picked !== p.symbol ? picked : null) ?? cands[0]?.symbol ?? null;
+  const leader = (picked && picked !== p.symbol ? picked : null) ?? (peers.loading || peers.error ? null : cands[0]?.symbol ?? null);
   const choose = (s: string) => { const v = s.toUpperCase(); setPicked(v); try { localStorage.setItem(memKey, v); } catch { /* ignore */ } };
   const [q, setQ] = useState("");
 
@@ -124,6 +124,7 @@ export default function CompareView({ p }: { p: LensPayload }) {
       {(A.p.financial !== B.p.financial) && <Watch>{t("One is a bank and the other isn't — margins, ROIC and cash-flow measures don't line up, so those rows are mostly blank. ROE and the price rows still compare.", "אחת בנק והשנייה לא — מרווחים, ROIC ותזרים אינם ברי השוואה, ולכן רוב השורות האלה ריקות. ROE ושורות המחיר עדיין משתוות.")}</Watch>}
 
       <SectionHead id="cmp-score" title={t("The scorecard", "כרטיס הניקוד")} subtitle={t(`Each row: ${a} on one side, ${b} on the other; the coloured side is ahead. Industry median where the app has one.`, `כל שורה: ${a} בצד אחד, ${b} בצד השני; הצד הצבוע מקדים. חציון הענף כשיש.`)} />
+      <p className="text-xs text-muted-foreground">{t("Filings through", "דוחות עד")} · <bdi>{A.p.symbol} {A.p.sec.asOf ?? "—"}</bdi> · <bdi>{B.p.symbol} {B.p.sec.asOf ?? "—"}</bdi></p>
       <div className="grid gap-5 xl:grid-cols-2">
         {groups.map((g) => <ScoreGroup key={g.def.key} g={g} a={a} b={b} he={he} />)}
       </div>

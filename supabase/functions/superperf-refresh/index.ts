@@ -119,8 +119,8 @@ async function scoreOne(symbol: string, force = false) {
     last_scanned: new Date().toISOString(),
     profile_scores: data.profileScores ?? {},
     breakdown: data.breakdown ?? null,
-    last_report: data.lastReport ?? null,
-    next_report: data.nextReport ?? null,
+    ...(data.lastReport ? {last_report:data.lastReport} : {}),
+    ...(data.nextReport ? {next_report:data.nextReport} : {}),
   };
   for (const k of LEGACY) row[COL[k]] = typeof data.scores?.[k] === "number" ? data.scores[k] : null;
   return row;

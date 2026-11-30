@@ -1,28 +1,10 @@
 import { memo, useCallback, useEffect, useSyncExternalStore, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { Loader2 } from "lucide-react";
-import { supabase } from "@/integrations/supabase/client";
+import { getStockBars } from "@/lib/stockBars";
 import { CHART } from "@/components/lens/QuarterlyChart";
 import { StockChart } from "@/components/chart/StockChart";
 import { technicals, type Bars } from "@/lib/portfolio/engine";
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const db = supabase as any;
-const cache = new Map<string, Promise<Bars | null>>();
-
-/** Daily bars from the PC's prices, cached for the session. Hovering never starts a download. */
-function quickBars(symbol: string): Promise<Bars | null> {
-  let p = cache.get(symbol);
-  if (!p) {
-    p = db.rpc("portfolio_bars", { syms: [symbol], n: 300 }).then(({ data }: { data: { d: string[]; o: unknown[]; h: unknown[]; l: unknown[]; c: unknown[]; v: unknown[] }[] | null }) => {
-      const r = (data ?? [])[0];
-      return r ? { d: r.d, o: r.o.map(Number), h: r.h.map(Number), l: r.l.map(Number), c: r.c.map(Number), v: r.v.map(Number) } : null;
-    }).catch(() => null);
-    cache.set(symbol, p!);
-    p!.then((b) => { if (!b) cache.delete(symbol); });
-  }
-  return p!;
-}
 
 const W = 480, H = 330, DELAY = 350;
 const pct = (v: number | null | undefined, d = 1) => v == null ? "—" : `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(d)}%`;
@@ -61,7 +43,7 @@ export function useHoverChart() {
       timer = window.setTimeout(() => {
         if (current !== symbol || document.querySelector('[role="dialog"]')) return; // not over an open panel
         setHover({ symbol, name, x: pos.x, y: pos.y, bars: undefined });
-        void quickBars(symbol).then((bars) => { if (hoverState && hoverState.symbol === symbol) setHover({ ...hoverState, bars }); });
+        void getStockBars(symbol).then((bars) => { if (hoverState && hoverState.symbol === symbol) setHover({ ...hoverState, bars }); });
       }, DELAY);
     },
     onMouseMove: (e: MouseEvent) => {

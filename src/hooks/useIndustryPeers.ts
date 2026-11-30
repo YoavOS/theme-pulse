@@ -20,7 +20,7 @@ async function loadUniverse(): Promise<URow[]> {
   inflight = (async () => {
     const out: URow[] = [];
     for (let from = 0; ; from += 1000) {
-      const { data, error } = await supabase.from("qualified_rs_universe").select("symbol, sector, rs_overall, market_cap, company_name").range(from, from + 999);
+      const { data, error } = await supabase.from("qualified_rs_universe").select("symbol, sector, rs_overall, market_cap, company_name").order("symbol").range(from, from + 999);
       if (error) throw error;
       out.push(...((data ?? []) as URow[]));
       if (!data || data.length < 1000) break;
@@ -34,6 +34,8 @@ async function loadUniverse(): Promise<URow[]> {
 export function useIndustryPeers(symbol: string | null) {
   const [universe, setUniverse] = useState<URow[] | null>(universeCache?.rows ?? null);
   const [fund, setFund] = useState<Map<string, { eps_quarterly_yoy: number | null; revenue_quarterly_yoy: number | null; roe: number | null; net_margin: number | null }>>(new Map());
+  const [loadedMembers, setLoadedMembers] = useState<string | null>(null);
+  const [peerError, setPeerError] = useState<{ key: string; text: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { rows: saved } = useSuperperformance();
   useEffect(() => { loadUniverse().then(setUniverse).catch((e) => setError(e instanceof Error ? e.message : String(e))); }, []);
@@ -52,11 +54,12 @@ export function useIndustryPeers(symbol: string | null) {
       const m = new Map<string, { eps_quarterly_yoy: number | null; revenue_quarterly_yoy: number | null; roe: number | null; net_margin: number | null }>();
       const syms = members.map((x) => x.symbol);
       for (let i = 0; i < syms.length; i += 300) {
-        const { data } = await supabase.from("stock_fundamentals").select("symbol, eps_quarterly_yoy, revenue_quarterly_yoy, roe, net_margin").in("symbol", syms.slice(i, i + 300));
+        const { data, error } = await supabase.from("stock_fundamentals").select("symbol, eps_quarterly_yoy, revenue_quarterly_yoy, roe, net_margin").in("symbol", syms.slice(i, i + 300));
+        if (error) throw error;
         for (const r of (data ?? []) as Array<{ symbol: string; eps_quarterly_yoy: number | null; revenue_quarterly_yoy: number | null; roe: number | null; net_margin: number | null }>) m.set(r.symbol, r);
       }
-      if (live) setFund(m);
-    })();
+      if (live) { setFund(m); setLoadedMembers(memberKey); setPeerError(null); }
+    })().catch(() => { if (live) setPeerError({ key: memberKey, text: "The industry fundamentals could not be loaded." }); });
     return () => { live = false; };
   }, [memberKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -73,5 +76,5 @@ export function useIndustryPeers(symbol: string | null) {
     }));
   }, [members, base, saved, fund, group]);
 
-  return { group, peers, inUniverse: !!me, loading: universe == null, error };
+  return { group, peers, inUniverse: !!me, loading: (!universe && !error) || (!!memberKey && loadedMembers !== memberKey && peerError?.key !== memberKey), error: error ?? (peerError?.key === memberKey ? peerError.text : null) };
 }

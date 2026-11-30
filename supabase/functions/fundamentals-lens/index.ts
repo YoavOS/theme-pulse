@@ -1,3 +1,6 @@
+import { cachedTradyticsCalendar } from "../_shared/tradytics.ts";
+import { reportFiling } from "../_shared/earningsCatalysts.ts";
+import { cachedEarnings, rememberEarnings } from "../_shared/earningsFacts.ts";
 // fundamentals-lens — the Fundamentals Lens side panel.
 //
 // POST { symbol, refresh? }                       → LensPayload (metrics, peers, life cycle, concept cards)
@@ -14,7 +17,7 @@
 
 import { companyFinancials, companyClassification } from "../_shared/companyFinancials.ts";
 import { readEarningsRelease, reportingWindow } from "../_shared/earningsRelease.ts";
-import { foreignQuarterlyReports } from "../_shared/foreignEarnings.ts";
+import { statements, releaseQuarterCash } from "../_shared/financialStatements.ts";
 import { lensConnection } from "../_shared/lensConnections.ts";
 import { lensMarketFallback, positive } from "../_shared/lensMarket.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
@@ -101,16 +104,18 @@ async function buildLens(sb: Sb, symbol: string, refresh = false): Promise<LensP
   const [{ data: uRow }, { data: fRow }, { data: description }] = await Promise.all([
     sb.from("qualified_rs_universe").select("symbol, company_name, sector, market_cap, current_price, qualified_at").eq("symbol", symbol).maybeSingle(),
     sb.from("stock_fundamentals").select("company_name, sector, market_cap, price, fetched_at, pe_ratio, ps_ratio, pb_ratio").eq("symbol", symbol).maybeSingle(),
-    sb.from("ticker_classification").select("description").eq("symbol", symbol).maybeSingle(),
+    sb.from("ticker_classification").select("description, sub_industry, industry").eq("symbol", symbol).maybeSingle(),
   ]);
-  const sectorLabel: string | null = uRow?.sector ?? fRow?.sector ?? null;
+  const industryLabel = [description?.sub_industry, description?.industry]
+    .find(label => label && !/^(?:unknown|other|unclassified)$/i.test(label));
+  const sectorLabel: string | null = industryLabel ?? uRow?.sector ?? fRow?.sector ?? null;
   const hasFundCap = positive(fRow?.market_cap);
   const hasUniversePrice = positive(uRow?.current_price);
   const capDate = hasFundCap ? fRow?.fetched_at : uRow?.qualified_at;
   const priceDate = hasUniversePrice ? uRow?.qualified_at : fRow?.fetched_at;
   const old = (date: string | undefined) => !date || Date.now() - Date.parse(date) > 2 * 86400000;
   const [shared, fresh] = await Promise.all([
-    companyFinancials(sb, symbol, refresh),
+    companyFinancials(sb, symbol, refresh, "quarter"),
     lensMarketFallback(symbol, {
       cap: refresh || old(capDate) || (!hasFundCap && !positive(uRow?.market_cap)),
       price: refresh || old(priceDate) || (!hasUniversePrice && !positive(fRow?.price)),
@@ -124,15 +129,48 @@ async function buildLens(sb: Sb, symbol: string, refresh = false): Promise<LensP
 
   // Peers: everyone in the universe with provider fundamentals, grouped by the same taxonomy.
   const cols = ["symbol", ...new Set(Object.values(PEER_FIELDS).map((f) => f.col))].join(", ");
-  const [uni, funds, bench, earningsRelease, foreign] = await Promise.all([
+  const today = new Date().toISOString().slice(0, 10);
+  const usdStatements = (shared.history.currency ?? "USD") === "USD";
+  const [uni, funds, bench, directRelease, cached] = await Promise.all([
     peerInputs(sb, cols).then(([u]) => u),
     peerInputs(sb, cols).then(([,f]) => f),
     loadBench(sb, symbol, classification.subIndustry).catch((e) => { console.error("benchmarks", e); return null; }),
-    shared.earningsFiling && shared.history.quarters[0]
+    usdStatements && shared.earningsFiling && shared.history.quarters[0]
       ? readEarningsRelease(shared.earningsFiling, shared.history.quarters[0].end)
       : null,
-    !shared.history.quarters.length && shared.foreignFilings?.length ? foreignQuarterlyReports(shared.foreignFilings) : null,
+    cachedEarnings(sb, new Date(Date.now() - 130 * 86400_000).toISOString().slice(0, 10), today, [symbol]),
   ]);
+  let recent = (usdStatements ? [...cached.values()] : []).filter(row => row.statement && row.filed).sort((a, b) => b.end.localeCompare(a.end))[0];
+  const latestEnd = shared.history.quarters[0]?.end ?? null;
+  if (usdStatements && reportingWindow(latestEnd) && (recent?.end ?? "") <= (latestEnd ?? "") && !directRelease?.quarter) {
+    const since = new Date(Date.now()-60*86400_000).toISOString().slice(0,10);
+    const events = await cachedTradyticsCalendar(sb,since,today).catch(()=>[]);
+    const candidate = events.filter(row=>row.symbol===symbol && row.periodEnd && row.periodEnd > (latestEnd ?? "") &&
+      (row.epsActual != null || row.revenueActual != null)).sort((a,b)=>b.date.localeCompare(a.date))[0];
+    if (candidate?.periodEnd) {
+      const filing = await reportFiling(shared.cik,candidate.date,null,true,candidate.periodEnd).catch(()=>null);
+      if (filing?.reported?.statement && filing.reported.filed) {
+        recent = filing.reported;
+        await rememberEarnings(sb,symbol,candidate.date,recent).catch(()=>{});
+      }
+    }
+  }
+  const preferRecent = recent?.statement && (!directRelease?.quarter || recent.end > directRelease.quarter.end ||
+    recent.end === directRelease.quarter.end && (!directRelease.quarter.cashYtd || recent.statement.cashDerived?.length));
+  const earningsRelease = preferRecent && recent?.statement && recent.filed
+    ? {filed:recent.filed, url:recent.url, quarter:recent.statement} : directRelease;
+  const source = directRelease?.quarter ? directRelease : shared.foreignRelease;
+  const history: CompanyHistory = shared.history;
+  if (source?.quarter) {
+    const q = releaseQuarterCash(source.quarter,history,source.filed);
+    await rememberEarnings(sb, symbol, source.filed, {
+      end:q.end, revenue:q.revenue, dilutedEPS:q.dilutedEPS ?? null,
+      reportDate:"reportDate" in source && source.reportDate === source.filed ? source.reportDate : null, url:source.url, filed:source.filed,
+      priorRevenue:q.priorRevenue, priorDilutedEPS:q.priorDilutedEPS, statement:q,
+      epsPairs:q.dilutedEPS != null && q.priorDilutedEPS != null
+        ? [{current:q.dilutedEPS,prior:q.priorDilutedEPS,basis:"reported diluted",currency:"USD",unit:"share"}] : [],
+    }).catch(() => {});
+  }
   const sectorOf = new Map(uni.map((u) => [u.symbol.toUpperCase(), u.sector]));
   if (!sectorOf.has(symbol)) sectorOf.set(symbol, sectorLabel);
   const rows: PeerRow[] = [];
@@ -145,14 +183,39 @@ async function buildLens(sb: Sb, symbol: string, refresh = false): Promise<LensP
   }
   const peers = computePeers(symbol, rows);
 
-  const releaseQuarters = foreign?.quarters;
-  const history: CompanyHistory = releaseQuarters?.length ? { ...shared.history, quarters: releaseQuarters } : shared.history;
-  const secStatus = releaseQuarters?.length ? "Quarterly financial results from SEC Form 6-K."
-    : history.quarters.length >= 8 ? "ok" : "Limited supported US-GAAP quarterly history. Missing fields are not zero.";
+  const secStatus = !usdStatements ? "SEC statements in " + shared.history.currency + ". USD market values use a separate basis." : shared.foreignRelease ? "Quarterly financial results from SEC Form 6-K and structured filings."
+    : history.quarters.length >= 8 ? "ok" : "Limited reported quarterly history. Missing amounts stay blank.";
   const payload = buildPayload({
     symbol, company: uRow?.company_name ?? fRow?.company_name ?? shared.company, classification, financial,
     history, market: { price, marketCap, asOf: fresh.cap !== null ? fresh.capDate : capDate ?? null }, secStatus, peers, bench,
   });
+  // An earnings release can precede the structured filing. Show its verified
+  // quarter in Statements while keeping complete filing-based trailing metrics.
+  const release = earningsRelease?.quarter ? releaseQuarterCash(earningsRelease.quarter,history,earningsRelease.filed) : null;
+  const cashSources = release?.cashDerived?.length && earningsRelease
+    ? Object.fromEntries(release.cashDerived.map(field=>[field,{provider:"SEC release and earlier filings",url:earningsRelease.url,filed:earningsRelease.filed}]))
+    : undefined;
+  if (release && earningsRelease && release.end > (history.quarters[0]?.end ?? "")) {
+    const [latest] = statements({ ...history, quarters: [{
+      end: release.end, filed: earningsRelease.filed, sourceUrl: earningsRelease.url, fieldSources:cashSources,
+      shares: null, dilutedEPS: release.dilutedEPS, inst: {}, fallback: [],
+      flow: { revenue: release.revenue, netIncome: release.netIncome, operatingIncome: release.operatingIncome,
+        costOfRevenue: release.cost, grossProfit: release.gross ?? (release.cost == null ? null : release.revenue - release.cost),
+        rnd: release.rnd, sga: release.sga, tax: release.tax, ocf: release.ocf, capex: release.capex, sbc: release.sbc },
+    }] });
+    payload.statements = [latest, ...payload.statements];
+  } else if (release && earningsRelease) {
+    payload.statements = payload.statements.map(row => {
+      if (row.kind !== "quarter" || row.end !== release.end) return row;
+      const rnd = row.rnd ?? release.rnd ?? null, sga = row.sga ?? release.sga ?? null;
+      const dilutedEPS = row.dilutedEPS ?? release.dilutedEPS ?? null;
+      const ocf = row.ocf ?? release.ocf ?? null, capex = row.capex ?? release.capex ?? null, sbc = row.sbc ?? release.sbc ?? null;
+      if (rnd === row.rnd && sga === row.sga && dilutedEPS === row.dilutedEPS && ocf === row.ocf && capex === row.capex && sbc === row.sbc) return row;
+      const filledCash = (["ocf","capex","sbc"] as const).filter(field=>row[field] == null && cashSources?.[field]);
+      const fieldSources = filledCash.length ? {...row.fieldSources,...Object.fromEntries(filledCash.map(field=>[field,cashSources![field]]))} : row.fieldSources;
+      return {...row, rnd, sga, dilutedEPS, ocf, capex, sbc, fieldSources, sourceUrl:row.sourceUrl ?? earningsRelease.url};
+    });
+  }
   payload.connection = lensConnection(history.quarters);
   payload.businessContext = {
     description: typeof description?.description === "string" ? description.description.trim().slice(0, 700) || null : null,
@@ -169,7 +232,7 @@ async function buildLens(sb: Sb, symbol: string, refresh = false): Promise<LensP
     pb: positive(fRow?.pb_ratio) ? fRow.pb_ratio : fresh.pb,
     peerPe: positive(fRow?.pe_ratio) ? peers.pe ?? null : null,
   };
-  return { ...payload, earningsRelease: foreign?.earningsRelease ?? earningsRelease };
+  return { ...payload, earningsRelease: shared.foreignRelease ?? earningsRelease };
 }
 
 async function getLens(sb: Sb, symbol: string, refresh: boolean): Promise<LensPayload> {
@@ -177,9 +240,25 @@ async function getLens(sb: Sb, symbol: string, refresh: boolean): Promise<LensPa
     const { data } = await sb.from("lens_cache").select("payload, computed_at").eq("symbol", symbol).maybeSingle();
     const maxAge = reportingWindow(data?.payload?.sec?.asOf ?? null) ? 3600_000 : CACHE_MS;
     if (data?.payload && data.payload.version === LENS_VERSION && Date.now() - Date.parse(data.computed_at) < maxAge) {
-      const current = await loadBench(sb, symbol, data.payload.classification?.subIndustry ?? null);
-      const { source, ...saved } = data.payload.damodaran ?? {};
-      if (JSON.stringify(saved) === JSON.stringify(current?.profile ?? {})) return data.payload as LensPayload;
+      const payload = data.payload as LensPayload;
+      const now = new Date();
+      const [current, updates] = await Promise.all([
+        loadBench(sb, symbol, payload.classification?.subIndustry ?? null),
+        cachedEarnings(sb, new Date(now.getTime() - 130 * 86400_000).toISOString().slice(0, 10),
+          now.toISOString().slice(0, 10), [symbol], data.computed_at),
+      ]);
+      const quarters = payload.statements.filter(row => row.kind === "quarter");
+      const latestEnd = quarters.reduce((latest, row) => row.end > latest ? row.end : latest, "");
+      const sharedUpdate = (payload.reportingCurrency ?? "USD") === "USD" && [...updates.values()].some(({ statement }) => {
+        if (!statement) return false;
+        if (statement.end > latestEnd) return true;
+        const previous = quarters.find(row => row.end === statement.end);
+        return previous != null && (["rnd", "sga", "dilutedEPS", "ocf", "capex", "sbc"] as const).some(
+          field => previous[field] == null && statement[field] != null,
+        );
+      });
+      const { source, ...saved } = payload.damodaran ?? {};
+      if (!sharedUpdate && JSON.stringify(saved) === JSON.stringify(current?.profile ?? {})) return payload;
     }
   }
   const payload = await buildLens(sb, symbol, refresh);

@@ -24,9 +24,7 @@ import AppErrorBoundary from "@/components/AppErrorBoundary";
 import { scheduleStorageCleanup } from "@/lib/storageHygiene";
 import { autoRunClassificationOncePerDay } from "@/lib/classification";
 import SleepOverlay from "@/components/SleepOverlay";
-import { ChartHost } from "@/components/chart/ChartHost";
-import { StockSheetHost } from "@/components/stock/StockSheet";
-import QuietBoundary from "@/components/QuietBoundary";
+import { StockOverlays } from "@/components/stock/StockOverlays";
 import { useTodayListNotifier } from "@/hooks/useTodayListNotifier";
 
 const queryClient = new QueryClient();
@@ -55,8 +53,7 @@ const App = () => (
         <ClassificationAutoRunner />
         <SleepOverlay />
         <BrowserRouter>
-          <QuietBoundary name="Chart pop-up"><ChartHost /></QuietBoundary>
-          <QuietBoundary name="Stock panel"><StockSheetHost /></QuietBoundary>
+          <StockOverlays />
           <AppErrorBoundary>
           <Suspense fallback={<PageLoading />}>
           <Routes>

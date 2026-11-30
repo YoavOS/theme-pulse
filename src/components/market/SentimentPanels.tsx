@@ -21,11 +21,12 @@ interface AaiiWeek { date: string; bull: number; neutral: number; bear: number }
 interface SentimentPayload {
   generatedAt: string;
   cot: CotContract[] | null;
+  tff?: { key: string; name: string; history: { date: string; asset: number; leveraged: number }[] }[] | null;
   aaii: { weeks: AaiiWeek[]; longRun: { bull: number; neutral: number; bear: number } } | null;
   errors: string[];
 }
 
-const KEY = "market_sentiment_cache_v1";
+const KEY = "market_sentiment_cache_v2";
 const TTL = 3 * 60 * 60 * 1000;
 const GREEN = "hsl(222,82%,67%)", RED = "hsl(330,72%,59%)", AMBER = "hsl(42,90%,58%)", GREY = "hsl(220,9%,55%)";
 
@@ -48,8 +49,8 @@ export function useMarketSentiment(refreshKey: number) {
         if (error) throw error;
         const v = res as SentimentPayload;
         if (!live) return;
-        setData(v); setState(v?.cot || v?.aaii ? "ok" : "fail");
-        if (v?.cot || v?.aaii) { try { localStorage.setItem(KEY, JSON.stringify({ at: Date.now(), v })); } catch { /* quota */ } }
+        setData(v); setState(v?.cot || v?.aaii || v?.tff ? "ok" : "fail");
+        if (v?.cot || v?.aaii || v?.tff) { try { localStorage.setItem(KEY, JSON.stringify({ at: Date.now(), v })); } catch { /* quota */ } }
       } catch {
         if (live) setState("fail");
       }
@@ -166,6 +167,44 @@ export function CotCard({ data, state }: { data: SentimentPayload | null; state:
       </p>
     </Card>
   );
+}
+
+export function FinancialFuturesCard({ data, state }: { data: SentimentPayload | null; state: "loading" | "ok" | "fail" }) {
+  const contracts = data?.tff ?? [];
+  const [selected, setSelected] = useState("ES");
+  const contract = contracts.find(c => c.key === selected) ?? contracts[0];
+  const latest = contract?.history.at(-1);
+  const fmt = (v: number) => (v > 0 ? "+" : "") + v.toFixed(1) + "%";
+  return <Card title="Who is positioned in index futures?" sub="CFTC Traders in Financial Futures · net positions as a share of open interest" evidence="weak">
+    {!latest || !contract ? <Unavailable what="CFTC financial futures data" state={state} /> : <>
+      <div role="group" aria-label="Futures contract" className="flex flex-wrap gap-1">
+        {contracts.map(item => <button key={item.key} type="button" aria-pressed={item.key === contract.key}
+          onClick={() => setSelected(item.key)} className={"rounded px-2 py-1 text-xs " + (item.key === contract.key ? "bg-primary/15 text-primary" : "bg-muted text-muted-foreground")}>
+          {item.name}
+        </button>)}
+      </div>
+      <p className="mt-2 text-xs text-muted-foreground">Report date · {latest.date}</p>
+      <dl className="mt-2 grid grid-cols-2 gap-2">
+        <div><dt className="text-xs text-muted-foreground">Asset managers</dt><dd className="font-mono text-base font-semibold text-primary">{fmt(latest.asset)}</dd></div>
+        <div><dt className="text-xs text-muted-foreground">Leveraged money</dt><dd className="font-mono text-base font-semibold text-amber-400">{fmt(latest.leveraged)}</dd></div>
+      </dl>
+      <details className="mt-3 text-xs">
+        <summary className="cursor-pointer text-muted-foreground">Weekly history ({contract.history.length})</summary>
+        <div className="mt-1 max-h-48 overflow-y-auto">
+          <table className="w-full text-xs">
+            <thead className="sticky top-0 bg-card text-muted-foreground"><tr>
+              <th scope="col" className="py-1 text-start">Report date</th><th scope="col" className="text-end">Asset managers</th><th scope="col" className="text-end">Leveraged money</th>
+            </tr></thead>
+            <tbody>{[...contract.history].reverse().map(point => <tr key={point.date} className="border-t border-border/70 font-mono">
+              <td className="py-1">{point.date}</td><td className="text-end">{fmt(point.asset)}</td><td className="text-end">{fmt(point.leveraged)}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>
+      </details>
+    </>}
+    <a href="https://publicreporting.cftc.gov/Commitments-of-Traders/TFF-Futures-Only/gpe5-46if" target="_blank" rel="noreferrer"
+      className="mt-2 inline-block text-xs text-primary hover:underline">CFTC source</a>
+  </Card>;
 }
 
 function MiniLine({ pts, color }: { pts: number[]; color: string }) {

@@ -1,7 +1,8 @@
 // Computes weighted contribution of top constituents to QQQ / SPY index move.
 // GET /?index=QQQ|SPY&timeframe=today|1w|1m|3m
-// Uses static top-50 weight tables (approximate, refresh periodically) and
-// fetches today's % change from Yahoo Finance for each symbol.
+// Static contribution weights are approximate. Breadth uses the current S&P membership when available.
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { isTradingDay, marketCloseMinutes, nyNow, prevTradingDay } from "../_shared/usMarketDates.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -640,12 +641,12 @@ interface QuoteResult {
   price: number | null;
 }
 
-async function fetchQuoteViaChart(symbol: string): Promise<QuoteResult> {
+async function fetchQuoteViaChart(symbol: string, session: string): Promise<QuoteResult> {
   // Use chart endpoint (no crumb required). Get last 5d to compute today's % change
   // = (regularMarketPrice - previousClose) / previousClose.
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=5d&interval=1d`;
   try {
-    const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "application/json" } });
+    const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "application/json" }, signal: AbortSignal.timeout(4500) });
     if (!res.ok) return { symbol, pctChange: null, price: null };
     const json = await res.json().catch(() => null);
     const r = json?.chart?.result?.[0];
@@ -659,15 +660,13 @@ async function fetchQuoteViaChart(symbol: string): Promise<QuoteResult> {
     const off = Number(meta?.gmtoffset ?? 0);
     const dayOf = (t: number) => Math.floor((t + off) / 86400);
     const mktDay = dayOf(Number(meta?.regularMarketTime ?? ts[ts.length - 1] ?? 0));
+    if (mktDay !== Date.parse(session) / 86_400_000) return { symbol, pctChange: null, price: null };
     let todayIdx = -1;
     for (let k = ts.length - 1; k >= 0; k--) if (dayOf(ts[k]) === mktDay) { todayIdx = k; break; }
-    if (todayIdx === -1) todayIdx = ts.length - 1;
-    let prevClose: number | null = null;
-    for (let k = todayIdx - 1; k >= 0; k--) if (typeof closes[k] === "number" && closes[k]! > 0) { prevClose = closes[k]!; break; }
-    if (prevClose === null) {
-      const p = Number(meta?.regularMarketPreviousClose ?? meta?.previousClose);
-      prevClose = Number.isFinite(p) && p > 0 ? p : null;
-    }
+    const previousDay = Date.parse(prevTradingDay(session)) / 86_400_000;
+    const previousIndex = ts.findIndex(t => dayOf(t) === previousDay);
+    const prevClose = previousIndex >= 0 ? closes[previousIndex] : null;
+    if (todayIdx < 0) return { symbol, pctChange: null, price: null };
     let pct: number | null = null;
     if (price !== null && prevClose && prevClose > 0) {
       pct = ((price - prevClose) / prevClose) * 100;
@@ -678,33 +677,46 @@ async function fetchQuoteViaChart(symbol: string): Promise<QuoteResult> {
   }
 }
 
-async function fetchQuotes(symbols: string[]): Promise<Map<string, QuoteResult>> {
+async function fetchQuotes(symbols: string[], session: string): Promise<Map<string, QuoteResult>> {
   const out = new Map<string, QuoteResult>();
-  // Parallelize in chunks of 15 to avoid hammering Yahoo
   const chunkSize = 50;
   for (let i = 0; i < symbols.length; i += chunkSize) {
     const chunk = symbols.slice(i, i + chunkSize);
-    const results = await Promise.all(chunk.map((s) => fetchQuoteViaChart(s)));
+    const results = await Promise.all(chunk.map((s) => fetchQuoteViaChart(s, session)));
     results.forEach((r) => out.set(r.symbol.toUpperCase(), r));
   }
   return out;
 }
 
-async function fetchHistoricalPct(symbol: string, days: number): Promise<number | null> {
+async function sessionQuotes(symbols: string[], session: string, previous: string, db: ReturnType<typeof createClient>) {
+  const { data, error } = await db.rpc("massive_session_subset", { session_dates:[session, previous], ticker_symbols:symbols });
+  const current = !error && data?.find((row: { session_date:string }) => row.session_date === session)?.bars;
+  const prior = !error && data?.find((row: { session_date:string }) => row.session_date === previous)?.bars;
+  const quotes = new Map<string, QuoteResult>();
+  if (!current || !prior) return quotes;
+  for (const symbol of symbols) {
+    const price = current[symbol]?.c, before = prior[symbol]?.c;
+    if (Number.isFinite(price) && Number.isFinite(before) && price > 0 && before > 0) {
+      quotes.set(symbol, { symbol, price, pctChange: (price / before - 1) * 100 });
+    }
+  }
+  return quotes;
+}
+
+async function fetchHistoricalPct(symbol: string, days: number, session: string, reference: string): Promise<number | null> {
   const range = days <= 7 ? "1mo" : days <= 21 ? "3mo" : "6mo";
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${range}&interval=1d`;
   try {
-    const res = await fetch(url, { headers: { "User-Agent": UA } });
+    const res = await fetch(url, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(4500) });
     if (!res.ok) return null;
     const json = await res.json().catch(() => null);
     const r = json?.chart?.result?.[0];
     const closes: (number | null)[] = r?.indicators?.quote?.[0]?.close ?? [];
-    const clean = closes.filter((c): c is number => typeof c === "number" && Number.isFinite(c) && c > 0);
-    if (clean.length < days + 1) return null;
-    const last = clean[clean.length - 1];
-    const ref = clean[clean.length - 1 - days];
-    if (!ref) return null;
-    return ((last - ref) / ref) * 100;
+    const timestamps: number[] = r?.timestamp ?? [];
+    const offset = Number(r?.meta?.gmtoffset ?? 0);
+    const closeOn = (date: string) => closes[timestamps.findIndex(t => Math.floor((t + offset) / 86400) === Date.parse(date) / 86_400_000)];
+    const last = closeOn(session), ref = closeOn(reference);
+    return last && ref && last > 0 && ref > 0 ? (last / ref - 1) * 100 : null;
   } catch {
     return null;
   }
@@ -721,35 +733,38 @@ Deno.serve(async (req) => {
     const weights = indexParam === "QQQ" ? QQQ_WEIGHTS : SPY_WEIGHTS;
     const indexSymbol = INDEX_SYMBOL[indexParam];
 
-    let perRow: Array<{ symbol: string; name: string; weight: number; pctChange: number | null }>;
-    let indexPct: number | null = null;
-    let indexPrice: number | null = null;
-
-    if (timeframe === "today") {
-      const symbols = [indexSymbol, ...weights.map((w) => w[0])];
-      const quotes = await fetchQuotes(symbols);
-      const idx = quotes.get(indexSymbol);
-      indexPct = idx?.pctChange ?? null;
-      indexPrice = idx?.price ?? null;
-      perRow = weights.map(([sym, name, weight]) => ({
-        symbol: sym, name, weight,
-        pctChange: quotes.get(sym)?.pctChange ?? null,
-      }));
-    } else {
-      const days = timeframe === "3m" ? 63 : timeframe === "1m" ? 21 : 5;
-      const symbols = [indexSymbol, ...weights.map((w) => w[0])];
-      const results: (number | null)[] = [];
-      for (let i = 0; i < symbols.length; i += 50) {
-        const part = await Promise.all(symbols.slice(i, i + 50).map((s) => fetchHistoricalPct(s, days).catch(() => null)));
-        results.push(...part);
-      }
-      const map = new Map<string, number | null>();
-      symbols.forEach((s, i) => map.set(s, results[i]));
-      indexPct = map.get(indexSymbol) ?? null;
-      perRow = weights.map(([sym, name, weight]) => ({
-        symbol: sym, name, weight, pctChange: map.get(sym) ?? null,
-      }));
+    const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    let members = weights.map(([symbol]) => symbol);
+    if (indexParam === "SPY") {
+      const { data } = await db.from("market_universe").select("symbol").eq("idx", "500").limit(600);
+      if (data && data.length >= 490) members = data.map(row => row.symbol);
     }
+    const symbols = [...new Set([indexSymbol, ...members, ...weights.map(([symbol]) => symbol)])];
+    const ny = nyNow();
+    const live = isTradingDay(ny.date) && ny.mins >= 570 && ny.mins < marketCloseMinutes(ny.date);
+    const session = isTradingDay(ny.date) && ny.mins >= 570 ? ny.date : prevTradingDay(ny.date);
+    const days = timeframe === "today" ? 1 : timeframe === "3m" ? 63 : timeframe === "1m" ? 21 : 5;
+    let reference = session;
+    for (let i = 0; i < days; i++) reference = prevTradingDay(reference);
+
+    const quotes = live ? new Map<string, QuoteResult>() : await sessionQuotes(symbols, session, reference, db);
+    const cachedQuotes = quotes.size;
+    const missing = symbols.filter(symbol => !quotes.has(symbol));
+    if (days === 1) {
+      for (const [symbol, quote] of await fetchQuotes(missing, session)) quotes.set(symbol, quote);
+    } else {
+      for (let i = 0; i < missing.length; i += 50) {
+        await Promise.all(missing.slice(i, i + 50).map(async symbol => {
+          const pctChange = await fetchHistoricalPct(symbol, days, session, reference);
+          quotes.set(symbol, { symbol, pctChange, price: null });
+        }));
+      }
+    }
+    const index = quotes.get(indexSymbol);
+    const indexPct = index?.pctChange ?? null;
+    const indexPrice = timeframe === "today" ? index?.price ?? null : null;
+    const perRow = weights.map(([symbol,name,weight]) => ({ symbol, name, weight, pctChange: quotes.get(symbol)?.pctChange ?? null }));
+    const moves = members.map(symbol => quotes.get(symbol)?.pctChange ?? null);
 
     // Compute weighted contribution (in % points) and cumulative
     const enriched = perRow.map((r) => ({
@@ -782,8 +797,8 @@ Deno.serve(async (req) => {
     const top5AbsContrib = rows.slice(0, 5).reduce((s, r) => s + Math.abs(r.weightedContribution ?? 0), 0);
     const top5ContributionPct = totalAbsContrib > 0 ? Math.round((top5AbsContrib / totalAbsContrib) * 1000) / 10 : null;
 
-    const advancers = enriched.filter((r) => (r.pctChange ?? 0) > 0).length;
-    const decliners = enriched.filter((r) => (r.pctChange ?? 0) < 0).length;
+    const advancers = moves.filter(move => (move ?? 0) > 0).length;
+    const decliners = moves.filter(move => (move ?? 0) < 0).length;
 
     return jsonResponse({
       index: indexParam,
@@ -793,7 +808,7 @@ Deno.serve(async (req) => {
       rows,
       top5ContributionPct,
       top10ContributionPct,
-      breadth: { advancers, decliners, total: enriched.length, known: enriched.filter((r) => r.pctChange !== null).length },
+      breadth: { advancers, decliners, total: moves.length, known: moves.filter(move => move !== null).length, session, reference, cachedQuotes },
       lastUpdated: new Date().toISOString(),
     });
   } catch (e) {

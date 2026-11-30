@@ -1,3 +1,5 @@
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
+import { cachedTradyticsCalendar } from "../_shared/tradytics.ts";
 // analyze-setup-catalysts
 // Given a list of symbols, returns per-symbol catalyst signals:
 //   - newsCount7d      (number of headlines last 7 days)
@@ -63,7 +65,7 @@ async function fetchJson(url: string, timeoutMs = 8000): Promise<any> {
   }
 }
 
-async function getSymbolSignals(symbol: string): Promise<{
+async function getSymbolSignals(symbol: string, supplementalDates: Map<string,string>): Promise<{
   row: CatalystRow;
   headlines: string[];
 }> {
@@ -71,7 +73,7 @@ async function getSymbolSignals(symbol: string): Promise<{
     symbol,
     newsCount7d: 0,
     upgradeSignal: 0,
-    earningsInDays: null,
+    earningsInDays: supplementalDates.has(symbol) ? Math.round((Date.parse(supplementalDates.get(symbol)!) - Date.parse(isoDateNDaysAgo(0))) / 86400_000) : null,
     sentiment: null,
     topHeadline: null,
   };
@@ -204,9 +206,16 @@ serve(async (req) => {
     const rows: CatalystRow[] = [];
     const headlinesBySymbol: Array<{ symbol: string; headlines: string[] }> = [];
 
+    const db = createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    const supplement = await cachedTradyticsCalendar(db,isoDateNDaysAgo(0),isoDateNDaysAhead(30)).catch(()=>[]);
+    const supplementalDates = new Map<string,string>();
+    for (const row of supplement) {
+      const known = supplementalDates.get(row.symbol);
+      if (!known || row.date < known) supplementalDates.set(row.symbol,row.date);
+    }
     for (let i = 0; i < symbols.length; i += CONCURRENCY) {
       const batch = symbols.slice(i, i + CONCURRENCY);
-      const out = await Promise.all(batch.map((s) => getSymbolSignals(s)));
+      const out = await Promise.all(batch.map((s) => getSymbolSignals(s,supplementalDates)));
       for (const { row, headlines } of out) {
         rows.push(row);
         headlinesBySymbol.push({ symbol: row.symbol, headlines });
