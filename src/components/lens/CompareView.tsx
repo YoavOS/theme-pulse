@@ -11,7 +11,10 @@ import { openChart } from "@/lib/chart";
 import { Hero, Panel, SectionHead, Watch, type Kpi } from "./LensUI";
 import { AutoTerms } from "./Term";
 import { useT } from "./TabHeroes";
-import { CHART } from "./QuarterlyChart";
+import { CHART, QuarterlyChart } from "./QuarterlyChart";
+import { useQuery } from "@tanstack/react-query";
+import { quarterConsensusOptions } from "@/lib/quarterConsensus";
+import type { StatementPeriod } from "../../../supabase/functions/_shared/financialStatements";
 
 /**
  * "vs Leader" — the stock next to the leader of its industry (the Industry Leaders panel's
@@ -114,8 +117,9 @@ export default function CompareView({ p }: { p: LensPayload }) {
         aside={{ title: t("Head to head", "ראש בראש"), subtitle: t("Counted only where both have the number", "נספר רק כשלשתיהן יש מספר"), items: kpis }}
         steps={[
           { label: t("01 · Scorecard", "01 · כרטיס ניקוד"), question: t("Who is ahead, measure by measure?", "מי מקדימה, מדד אחרי מדד?"), target: "cmp-score" },
-          { label: t("02 · Trends", "02 · מגמות"), question: t("Is the gap closing?", "האם הפער נסגר?"), target: "cmp-trends" },
-          { label: t("03 · Price race", "03 · מרוץ המחיר"), question: t("Which stock is winning lately?", "איזו מניה מנצחת לאחרונה?"), target: "cmp-race" },
+          { label: t("02 · Charts", "02 · גרפים"), question: t("The same charts, side by side", "אותם גרפים, זה לצד זה"), target: "cmp-charts" },
+          { label: t("03 · Trends", "03 · מגמות"), question: t("Is the gap closing?", "האם הפער נסגר?"), target: "cmp-trends" },
+          { label: t("04 · Price race", "04 · מרוץ המחיר"), question: t("Which stock is winning lately?", "איזו מניה מנצחת לאחרונה?"), target: "cmp-race" },
         ]}>
         {story.paras.map((s, i) => <p key={i} className={i === story.paras.length - 1 && story.paras.length > 2 ? "text-muted-foreground" : ""}><AutoTerms text={s} /></p>)}
       </Hero>
@@ -128,6 +132,10 @@ export default function CompareView({ p }: { p: LensPayload }) {
       <div className="grid gap-5 xl:grid-cols-2">
         {groups.map((g) => <ScoreGroup key={g.def.key} g={g} a={a} b={b} he={he} />)}
       </div>
+
+      <SectionHead id="cmp-charts" title={t("Each company's own charts, side by side", "הגרפים של כל חברה, זה לצד זה")}
+        subtitle={t(`The same quarterly charts as the Company story — ${a} on the left, ${b} on the right, one row per measure. Each chart keeps its own scale (the companies differ in size), so compare shapes and growth rates, not bar heights.`, `אותם גרפים רבעוניים כמו בסיפור החברה — ${a} מימין, ${b} משמאל, שורה לכל מדד. לכל גרף סקאלה משלו (החברות שונות בגודל), אז משווים צורה וקצב צמיחה, לא גובה עמודות.`)} />
+      <MetricPairs A={A.p} B={B.p} />
 
       <SectionHead id="cmp-trends" title={t("Quarter by quarter", "רבעון אחרי רבעון")} subtitle={t("The last eight quarters of each company, on a shared timeline — fiscal quarters may end on different dates.", "שמונת הרבעונים האחרונים של כל חברה על ציר זמן משותף — רבעונים פיסקליים יכולים להסתיים בתאריכים שונים.")} />
       <div className="grid gap-5 lg:grid-cols-3">
@@ -143,6 +151,45 @@ export default function CompareView({ p }: { p: LensPayload }) {
       <div className="grid gap-5 lg:grid-cols-3">
         {whatItTakes(A, B, he).map((x) => <Panel key={x.title} title={x.title}><p className="text-sm leading-relaxed"><AutoTerms text={x.text} /></p></Panel>)}
       </div>
+    </div>
+  );
+}
+
+// ── The companies' own charts, paired by measure ───────────────────────────────
+const PAIR_FIELDS: [keyof StatementPeriod, string, string][] = [
+  ["revenue", "Revenue", "הכנסות"], ["net", "Net profit", "רווח נקי"], ["operating", "Operating profit", "רווח מהפעילות"],
+  ["ocf", "Operating cash flow", "מזומן מפעילות"], ["dilutedEPS", "Diluted EPS", "רווח למניה"],
+  ["sbc", "Stock-based compensation", "תגמול במניות"], ["shares", "Diluted average shares", "מספר המניות בדילול"],
+];
+function MetricPairs({ A, B }: { A: LensPayload; B: LensPayload }) {
+  const { he, t } = useT();
+  const bank = A.financial || B.financial;
+  const fields = PAIR_FIELDS.filter(([f]) => !(bank && f === "operating"));
+  const [shown, setShown] = useState<(keyof StatementPeriod)[]>(["revenue", "net", bank ? "shares" : "ocf", "dilutedEPS"]);
+  const usd = (x: LensPayload) => (x.reportingCurrency ?? "USD") === "USD";
+  const ca = useQuery({ ...quarterConsensusOptions(A.symbol), enabled: usd(A) });
+  const cb = useQuery({ ...quarterConsensusOptions(B.symbol), enabled: usd(B) });
+  const toggle = (f: keyof StatementPeriod) => setShown((s) => (s.includes(f) ? s.filter((x) => x !== f) : fields.map(([k]) => k).filter((k) => k === f || s.includes(k))));
+  const side = (x: LensPayload, color: string) => <span className="inline-flex items-center gap-1.5 font-mono text-sm font-semibold"><span className="h-2.5 w-2.5 rounded-full" style={{ background: color }} />{x.symbol}<span className="truncate font-sans text-xs font-normal text-muted-foreground">{x.company ?? ""}</span></span>;
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap gap-1.5">
+        {fields.map(([f, en, h]) => <button key={f} onClick={() => toggle(f)} aria-pressed={shown.includes(f)}
+          className={`rounded-md border px-2.5 py-1 text-xs ${shown.includes(f) ? "border-primary/50 bg-primary/15 text-primary" : "border-border text-muted-foreground hover:text-foreground"}`}>{he ? h : en}</button>)}
+      </div>
+      <div className="hidden grid-cols-2 gap-4 md:grid">{side(A, COL_A)}{side(B, COL_B)}</div>
+      {fields.filter(([f]) => shown.includes(f)).map(([f, en, h]) => (
+        <div key={f} className="grid items-start gap-4 md:grid-cols-2">
+          {[[A, ca.data, COL_A], [B, cb.data, COL_B]].map(([x, reports, color]) => {
+            const P = x as LensPayload;
+            return <div key={P.symbol} className="min-w-0 border-s-2 ps-2" style={{ borderColor: color as string }}>
+              <QuarterlyChart periods={P.statements ?? []} field={f} label={`${P.symbol} · ${he ? h : en}`}
+                currency={P.reportingCurrency ?? "USD"} reports={usd(P) ? (reports as never) : undefined} />
+            </div>;
+          })}
+        </div>
+      ))}
+      {!shown.length && <p className="text-sm text-muted-foreground">{t("Pick a measure above.", "בוחרים מדד למעלה.")}</p>}
     </div>
   );
 }
