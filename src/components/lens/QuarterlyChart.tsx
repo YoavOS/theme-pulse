@@ -50,7 +50,12 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
     const baseline = surprise?.estimate == null && !listed ? quarterBaseline(field, quarter, all) : null;
     const forecast = surprise?.estimate ?? listed?.estimate ?? baseline?.estimate ?? null;
     const value = compact ? surprise?.actual ?? filedValue : filedValue ?? surprise?.actual ?? null;
+    // Estimates (and beat/miss) are for the provider's figure. For EPS that is usually the company's ADJUSTED
+    // number, which can be far from the filed (GAAP) amount the bar shows — then the two are drawn separately.
+    const adjusted = !compact && surprise?.actual != null && filedValue != null && value === filedValue
+      && Math.abs(surprise.actual - filedValue) > Math.max(Math.abs(filedValue) * 0.03, field === 'dilutedEPS' ? 0.01 : 0) ? surprise.actual : null;
     return {
+      adjusted,
       id: quarter.id, end: quarter.end ?? quarter.report?.date ?? '', fiscal: quarter.end != null,
       value, filedValue, priorEnd: prior?.end, priorValue, surprise, listed, baseline, forecast, index,
       crossover: signCrossover(filedValue, priorValue),
@@ -191,7 +196,8 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
           {outcomeLabel[detail.surprise.status]}{detail.surprise.percent == null ? '' : ' · ' + pct(detail.surprise.percent)}
         </span>
         {detail.surprise.estimate != null && <bdi className="font-medium text-foreground">{forecastLabel(detail)} {formatConsensus(detail.surprise.estimate)}</bdi>}
-        {detail.surprise.actual !== null && <bdi className="text-muted-foreground">{t('Reported', 'בפועל')} {formatConsensus(detail.surprise.actual)}</bdi>}
+        {detail.surprise.actual !== null && <bdi className="text-muted-foreground">{t('Reported', 'בפועל')} {formatConsensus(detail.surprise.actual)}{detail.adjusted != null && <> {t('(adjusted)', '(מתואם)')}</>}</bdi>}
+        {detail.adjusted != null && <bdi className="text-muted-foreground">· {t('Filed amount', 'הסכום בדוח')} {formatAmount(detail.filedValue)}</bdi>}
         {detail.surprise.source && <span className="text-muted-foreground">{detail.surprise.source}</span>}
       </div>}
       {detail.listed && <p className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs">
@@ -239,20 +245,24 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
         {rows.map((row, i) => <g key={row.id}>
           {bar(row.priorValue, x(i) - 15, chosen === i, true)}
           {row.forecast != null && <title>{forecastLabel(row)} {forecastText(row)} · {t('Reported','בפועל')} {formatConsensus(row.surprise?.actual ?? row.filedValue)}</title>}
-          {bar(row.value, x(i) + 2, chosen === i, false, row.surprise && row.surprise.status !== 'pending' && row.surprise.status !== 'reported' ? outcomeColor[row.surprise.status] : undefined)}
+          {bar(row.value, x(i) + 2, chosen === i, false, row.adjusted == null && row.surprise && row.surprise.status !== 'pending' && row.surprise.status !== 'reported' ? outcomeColor[row.surprise.status] : undefined)}
+          {row.adjusted != null && row.surprise && <rect x={x(i) + 16} y={Math.min(y(row.adjusted), y(0))} width="7" height={Math.max(1, Math.abs(y(row.adjusted) - y(0)))} rx="1.5"
+            fill={outcomeColor[row.surprise.status]} fillOpacity=".3" stroke={outcomeColor[row.surprise.status]} strokeWidth="1.5" opacity={chosen === i ? 1 : 0.8}>
+            <title>{t('Adjusted figure the company reported', 'הנתון המתואם שהחברה דיווחה')} {formatConsensus(row.adjusted)} · {t('filed amount', 'הסכום בדוח')} {formatAmount(row.filedValue)}</title>
+          </rect>}
           {row.value == null && bar(row.forecast, x(i) + 2, chosen === i, true, undefined, true)}
           {row.forecast != null && <g>
-            <line x1={x(i)-5} x2={x(i)+22} y1={y(row.forecast)} y2={y(row.forecast)}
+            <line x1={row.adjusted != null ? x(i)+13 : x(i)-5} x2={row.adjusted != null ? x(i)+26 : x(i)+22} y1={y(row.forecast)} y2={y(row.forecast)}
               stroke="hsl(var(--background))" strokeWidth="7" strokeLinecap="round" />
-            <line x1={x(i)-5} x2={x(i)+22} y1={y(row.forecast)} y2={y(row.forecast)}
+            <line x1={row.adjusted != null ? x(i)+13 : x(i)-5} x2={row.adjusted != null ? x(i)+26 : x(i)+22} y1={y(row.forecast)} y2={y(row.forecast)}
               stroke={row.baseline ? BASELINE_COLOR : row.listed?.guidance ? GUIDANCE_COLOR : ESTIMATE_COLOR} strokeWidth="3.5" strokeLinecap="round"
               strokeDasharray={row.baseline ? "2 5" : row.listed?.guidance ? "7 5" : undefined} />
           </g>}
-          {row.surprise?.actual != null && row.surprise.estimate != null && row.surprise.actual !== row.value &&
+          {row.adjusted == null && row.surprise?.actual != null && row.surprise.estimate != null && row.surprise.actual !== row.value &&
             <line x1={x(i)+16} x2={x(i)+23} y1={y(row.surprise.actual)} y2={y(row.surprise.actual)}
               stroke={outcomeColor[row.surprise.status]} strokeWidth="2.5" />}
           {row.surprise && row.surprise.status !== 'pending' && row.surprise.status !== 'reported' &&
-            <text x={x(i)+8} y={Math.min(y(row.value ?? 0), y(row.surprise.estimate ?? 0),y(0))-4} textAnchor="middle" fontSize="17" fontWeight="700" fill={outcomeColor[row.surprise.status]}>
+            <text x={row.adjusted != null ? x(i)+19 : x(i)+8} y={Math.min(y(row.value ?? 0), y(row.adjusted ?? 0), y(row.surprise.estimate ?? 0),y(0))-4} textAnchor="middle" fontSize="17" fontWeight="700" fill={outcomeColor[row.surprise.status]}>
               {row.surprise.status === 'beat' ? '↑' : row.surprise.status === 'miss' ? '↓' : '='}
             </text>}
           <text x={x(i)} y={hasCrossovers ? "281" : "258"} textAnchor="middle" {...textStyle}>{tick(row)}</text>
@@ -320,6 +330,8 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
       </div>
       {hasForecast && <div className="mb-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
         {hasConsensus && <span className="flex items-center gap-1.5"><span className="w-4 border-t-2 border-foreground" aria-hidden="true" />{t('Analyst estimate', 'צפי אנליסטים')}</span>}
+        {rows.some(row => row.adjusted != null) && <span className="flex items-center gap-1.5" title={t('Analysts estimate the company\'s adjusted figure, not the amount in the filing. Beat and miss compare the adjusted figure with the estimate.', 'האנליסטים מעריכים את הנתון המתואם של החברה, לא את הסכום שבדוח. "מעל/מתחת לצפי" משווה את הנתון המתואם לצפי.')}>
+          <span className="inline-block h-3 w-1.5 rounded-sm border" style={{borderColor:outcomeColor.beat, background:'hsl(158 65% 49% / .3)'}} aria-hidden="true" />{t('Adjusted figure (what the estimate is for)', 'נתון מתואם (לזה מתייחס הצפי)')}</span>}
         {hasGuidance && <span className="flex items-center gap-1.5"><span className="w-4 border-t-2 border-dashed" style={{borderColor:GUIDANCE_COLOR}} aria-hidden="true" />{guidanceLabel}</span>}
         {hasBaseline && <span className="flex items-center gap-1.5"><span className="w-4 border-t-2 border-dotted" style={{borderColor:BASELINE_COLOR}} aria-hidden="true" />{baselineLabel}</span>}
         {matched > 0 && <span>{leading ? (leading === 'beat' ? t('Usually beats', 'לרוב מעל הצפי') : leading === 'miss' ? t('Usually misses','לרוב מתחת לצפי') : t('Usually in line','לרוב בהתאם לצפי')) : matched < 3 ? t('Limited history','היסטוריה מוגבלת') : t('Mixed results','תוצאות מעורבות')}
