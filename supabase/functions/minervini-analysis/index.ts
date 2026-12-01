@@ -3,6 +3,7 @@ import { mergeReportPairs } from "../_shared/earningsCalendar.ts";
 import { companyFinancials } from "../_shared/companyFinancials.ts";
 import type { QuarterRow } from "../_shared/lensMetrics.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
+import { exhaustApi, isDailyLimit, paceApi, takeApi } from "../_shared/apiBudget.ts";
 import { fetchSecQuarters, type SecQuarter } from "../_shared/secFundamentals.ts";
 import { cashProfile, companyType, fundamentalFeatures, growthProfile, marginProfile, momentumProfile, qualityProfile, redFlags, turnaroundProfile, type FQ, type Profile as FProfile } from "../_shared/fundamentalProfiles.ts";
 import { measureEarnings, type DBar } from "../_shared/earningsFuel.ts";
@@ -15,6 +16,24 @@ const corsHeaders = {
 };
 const FINNHUB_KEY = Deno.env.get("FINNHUB_API_KEY");
 const FMP_KEY = Deno.env.get("FMP_API_KEY");
+
+/** Finnhub through the shared per-minute allowance (see _shared/apiBudget.ts). Scans wait their turn
+ *  and skip the call if none frees up; a screen you opened waits a few seconds at most, then asks anyway. */
+async function fhFetch(quality: DataQuality, url: string, timeoutMs?: number) {
+  const ok = await paceApi("finnhub", !!quality.background, quality.background ? 25_000 : 8_000);
+  if (!ok && quality.background) return new Response(null, { status: 429, statusText: "waiting for the shared Finnhub allowance" });
+  return fetch(url, timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : undefined);
+}
+/** FMP's free plan has 250 requests a day for the whole app: scans use at most 150 of them. */
+async function fmpAllowed(quality: DataQuality, label: string) {
+  if (await takeApi("fmp", !!quality.background)) return true;
+  quality.sourceStatus[label] = "skipped (today's FMP allowance is kept for the screens you open)";
+  return false;
+}
+async function fmpRefused(r: Response) {
+  const text = await r.text().catch(() => "");
+  if (isDailyLimit(r.status, text)) await exhaustApi("fmp");
+}
 const SB_URL = Deno.env.get("SUPABASE_URL")!;
 const SB_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
@@ -142,6 +161,8 @@ interface DataQuality {
   finnhubCalls: number;
   fmpCalls: number;
   dbCacheHit: boolean;
+  /** scans and the fill button: use the background share of the shared API allowance */
+  background?: boolean;
   coverage?: {
     quartersAvailable: number;
     quarterTarget: number;
@@ -368,7 +389,7 @@ async function fetchFinnhubMetric(symbol: string, quality: DataQuality) {
   if (!FINNHUB_KEY) return null;
   const hit = finnhubCache.get(symbol);
   if (hit && Date.now() - hit.ts < DB_CACHE_TTL) return hit.data;
-  const r = await fetch(`https://finnhub.io/api/v1/stock/metric?symbol=${encodeURIComponent(symbol)}&metric=all&token=${FINNHUB_KEY}`);
+  const r = await fhFetch(quality, `https://finnhub.io/api/v1/stock/metric?symbol=${encodeURIComponent(symbol)}&metric=all&token=${FINNHUB_KEY}`);
   quality.finnhubCalls++;
   if (!r.ok) return null;
   const data = await r.json().catch(() => null);
@@ -396,7 +417,7 @@ async function fetchFinnhubEarningsHistory(symbol: string, quality: DataQuality)
   try {
     const from = new Date(Date.now() - 3 * 365 * 86400_000).toISOString().slice(0, 10);
     const to = new Date(Date.now() + 100 * 86400_000).toISOString().slice(0, 10);
-    const r = await fetch(`https://finnhub.io/api/v1/calendar/earnings?symbol=${encodeURIComponent(symbol)}&from=${from}&to=${to}&token=${FINNHUB_KEY}`,{signal:AbortSignal.timeout(5500)});
+    const r = await fhFetch(quality, `https://finnhub.io/api/v1/calendar/earnings?symbol=${encodeURIComponent(symbol)}&from=${from}&to=${to}&token=${FINNHUB_KEY}`, 5500);
     quality.finnhubCalls++;
     if (!r.ok) { quality.sourceStatus["Finnhub earnings calendar"] = `HTTP ${r.status}`; await r.body?.cancel(); return { past: [], next: null }; }
     const j = await r.json().catch(() => null);
@@ -416,7 +437,7 @@ interface EarnRow { date: string; hour: string | null; epsActual: number | null;
 async function fetchFinnhubRecommendation(symbol: string, quality: DataQuality) {
   if (!FINNHUB_KEY) return [];
   try {
-    const r = await fetch(`https://finnhub.io/api/v1/stock/recommendation?symbol=${encodeURIComponent(symbol)}&token=${FINNHUB_KEY}`);
+    const r = await fhFetch(quality, `https://finnhub.io/api/v1/stock/recommendation?symbol=${encodeURIComponent(symbol)}&token=${FINNHUB_KEY}`);
     quality.finnhubCalls++;
     if (!r.ok) { quality.sourceStatus["Finnhub recommendations"] = `HTTP ${r.status}`; await r.body?.cancel(); return []; }
     const j = await r.json().catch(() => null);
@@ -430,7 +451,7 @@ async function fetchFinnhubRecommendation(symbol: string, quality: DataQuality) 
 async function fetchFinnhubEarnings(symbol: string, quality: DataQuality): Promise<{ period: string; actual: number | null; estimate: number | null; surprisePercent: number | null }[]> {
   if (!FINNHUB_KEY) return [];
   try {
-    const r = await fetch(`https://finnhub.io/api/v1/stock/earnings?symbol=${encodeURIComponent(symbol)}&token=${FINNHUB_KEY}`);
+    const r = await fhFetch(quality, `https://finnhub.io/api/v1/stock/earnings?symbol=${encodeURIComponent(symbol)}&token=${FINNHUB_KEY}`);
     quality.finnhubCalls++;
     if (!r.ok) { await r.body?.cancel(); return []; }
     const j = await r.json().catch(() => null);
@@ -597,7 +618,7 @@ async function fetchFinnhubStatements(symbol: string, freq: "quarterly" | "annua
   const count = freq === "quarterly" ? RAW_QUARTERS_FOR_YOY + 2 : 10;
   const url = `https://finnhub.io/api/v1/stock/financials-reported?symbol=${encodeURIComponent(symbol)}&freq=${freq}&count=${count}&token=${FINNHUB_KEY}`;
   try {
-    const r = await fetch(url);
+    const r = await fhFetch(quality, url);
     quality.finnhubCalls++;
     if (!r.ok) return [];
     const j = await r.json().catch(() => null);
@@ -628,10 +649,11 @@ async function fmpGet(path: string, quality: DataQuality, version: "v3" | "v4" =
   const sep = path.includes("?") ? "&" : "?";
   const url = `https://financialmodelingprep.com/api/${version}/${path}${sep}apikey=${FMP_KEY}`;
   try {
+    if (!(await fmpAllowed(quality, `FMP legacy ${path.split(/[/?]/)[0]}`))) return null;
     const r = await fetch(url);
     quality.fmpCalls++;
     quality.sourceStatus[`FMP legacy ${path.split(/[/?]/)[0]}`] = r.ok ? "ok" : `HTTP ${r.status}`;
-    if (!r.ok) { await r.body?.cancel(); return null; }
+    if (!r.ok) { await fmpRefused(r); return null; }
     const j = await r.json().catch(() => null);
     if (j && !(j as any).Error && !(j as any)["Error Message"]) {
       fmpCache.set(key, { ts: Date.now(), data: j });
@@ -651,10 +673,11 @@ async function fmpStable(endpoint: string, params: string, quality: DataQuality)
   const hit = fmpCache.get(key);
   if (hit && Date.now() - hit.ts < FMP_TTL) return hit.data;
   try {
+    if (!(await fmpAllowed(quality, `FMP ${endpoint}`))) return null;
     const r = await fetch(`https://financialmodelingprep.com/stable/${endpoint}?${params}&apikey=${FMP_KEY}`);
     quality.fmpCalls++;
     const status = r.status;
-    const j = r.ok ? await r.json().catch(() => null) : (await r.body?.cancel(), null);
+    const j = r.ok ? await r.json().catch(() => null) : (await fmpRefused(r), null);
     const ok = j && !(j as any).Error && !(j as any)["Error Message"] && (!Array.isArray(j) || j.length > 0);
     quality.sourceStatus[`FMP ${endpoint}`] = ok ? "ok" : `HTTP ${status}${j && (j as any)["Error Message"] ? ` (${String((j as any)["Error Message"]).slice(0, 60)})` : Array.isArray(j) ? " (empty)" : ""}`;
     if (ok) { fmpCache.set(key, { ts: Date.now(), data: j }); capMap(fmpCache, 600); return j; }
@@ -1575,8 +1598,8 @@ function scoreDerived(derived: any) {
     : derived.score >= 80 ? "strong Minervini fundamental profile" : derived.score >= 60 ? "mixed but investable fundamental profile" : "weak Minervini fundamental profile";
 }
 
-async function buildBundle(symbol: string, force: boolean) {
-  const quality: DataQuality = { sourceStatus: {}, sources: [], warnings: [], yahooCalls: 0, finnhubCalls: 0, fmpCalls: 0, dbCacheHit: false };
+async function buildBundle(symbol: string, force: boolean, background = false) {
+  const quality: DataQuality = { sourceStatus: {}, sources: [], warnings: [], yahooCalls: 0, finnhubCalls: 0, fmpCalls: 0, dbCacheHit: false, background };
   const sb = createClient(SB_URL, SB_KEY);
   const { stockFund, fundCache } = force ? { stockFund: null, fundCache: null } : await readCachedFundamentals(sb, symbol, quality);
 
@@ -2078,7 +2101,7 @@ Deno.serve(async (req) => {
       }
     }
 
-    const { profile, derived, quality } = await buildBundle(symbol, force);
+    const { profile, derived, quality } = await buildBundle(symbol, force, minimal);
     if (!derived.quarters.length && !derived.annual.length) return jsonResponse({ error: "No reliable fundamentals found for symbol" }, 502);
 
     if (minimal) {
@@ -2134,4 +2157,4 @@ Deno.serve(async (req) => {
     console.error("minervini-analysis error", e);
     return jsonResponse({ error: e instanceof Error ? e.message : String(e) }, 500);
   }
-});
+});

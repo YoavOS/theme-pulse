@@ -24,6 +24,7 @@ import AppErrorBoundary from "@/components/AppErrorBoundary";
 import { scheduleStorageCleanup } from "@/lib/storageHygiene";
 import { autoRunClassificationOncePerDay } from "@/lib/classification";
 import SleepOverlay from "@/components/SleepOverlay";
+import DataFillerButton from "@/components/DataFillerButton";
 import { StockOverlays } from "@/components/stock/StockOverlays";
 import { useTodayListNotifier } from "@/hooks/useTodayListNotifier";
 
@@ -52,6 +53,7 @@ const App = () => (
         <Sonner />
         <ClassificationAutoRunner />
         <SleepOverlay />
+        <DataFillerButton />
         <BrowserRouter>
           <StockOverlays />
           <AppErrorBoundary>

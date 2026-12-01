@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 import { corsHeaders } from "../_shared/cors.ts";
+import { exhaustApi } from "../_shared/apiBudget.ts";
 import { ALL_SUB_INDUSTRIES, classifyLabel, norm, resolveSubIndustry } from "../_shared/gicsTaxonomy.ts";
 import { hasAnyLlm, llmFetch } from "../_shared/llm.ts";
 
@@ -489,8 +490,12 @@ Deno.serve(async (req) => {
       }
       if (FINNHUB_KEY) await sleep(300); // gentle on Finnhub's 60/min
     }
-    if (fmp.left !== fmpStart) await setUsage(db, "fmp", fmpUsed + (fmpStart - fmp.left));
-    if (fmp.blocked) await setUsage(db, "fmp", FMP_DAILY_CAP);
+    // add to the shared count (other functions count FMP requests in the same row meanwhile)
+    if (fmp.left !== fmpStart) {
+      const { error } = await db.rpc("api_take", { p_source: "fmp", p_n: fmpStart - fmp.left, p_minute_cap: null, p_day_cap: null });
+      if (error) await setUsage(db, "fmp", fmpUsed + (fmpStart - fmp.left));
+    }
+    if (fmp.blocked) await exhaustApi("fmp");
 
     // Stage 2 + 3 only once the free sources are drained (keeps runs short and predictable)
     const morePending = list.length === BATCH;

@@ -1,5 +1,6 @@
 import { earningsSession } from "./earningsTiming.ts";
 import type { QuarterRow } from "./lensMetrics.ts";
+import { paceApi } from "./apiBudget.ts";
 
 const key = () => Deno.env.get("TRADYTICS_API_KEY")?.trim();
 export const hasTradytics = () => Boolean(key());
@@ -42,6 +43,8 @@ let blockedUntil = 0;
 export async function tradyticsData(endpoint: string, params: Record<string,string>, timeout = 3000) {
   const token = key();
   if (!token || Date.now() < blockedUntil) return null;
+  // 5 requests a minute for the whole app (shared with every other backend function)
+  if (!(await paceApi("tradytics", false, Math.min(timeout, 2500)))) return null;
   const url = new URL("https://tradytics.com/api/public/v1/" + endpoint);
   url.search = new URLSearchParams({...params,apiKey:token}).toString();
   const response = await fetch(url,{signal:AbortSignal.timeout(timeout),redirect:"error"}).catch(() => null);
