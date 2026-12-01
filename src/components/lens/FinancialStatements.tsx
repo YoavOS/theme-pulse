@@ -1,8 +1,8 @@
-import { QuarterlyTrends } from "./QuarterlyChart";
+import { QuarterlyChart, QuarterlyTrends } from "./QuarterlyChart";
+import { FinancialPreview, useFinancialPreview } from "./FinancialPreview";
 import { flowStepNote } from "@/lib/lens/wholePicture";
 import { flowAmount, flowSteps, IncomeFlowTrend, shareOfRevenue } from "./IncomeFlowTrend";
-import { useId, useState } from "react";
-import { createPortal } from "react-dom";
+import { useState } from "react";
 import { IncomeFlowWaterfall } from "./IncomeFlowWaterfall";
 import type { LensPayload } from "@/lib/lens/types";
 import { useLensLang } from "@/lib/lens/i18n";
@@ -23,8 +23,7 @@ export default function FinancialStatements({p,compact=false}:{p:LensPayload;com
  const periods=p.statements??[];
  const [periodId,setPeriodId]=useState(periods[0]?.id??"");
  const [per100,setPer100]=useState(false),[selectedStep,setStep]=useState(0);
- const [hover, setHover] = useState<{step:number; x:number; y:number; above:boolean} | null>(null);
- const tooltipId = useId();
+ const preview = useFinancialPreview<number>();
  const hasPeriod = periods.length > 0;
  const row=periods.find(x=>x.id===periodId)??periods[0]??emptyStatement;
  const restaurant = row.kind === "ttm" && !finite(row.restaurantCosts)
@@ -64,35 +63,35 @@ export default function FinancialStatements({p,compact=false}:{p:LensPayload;com
  const expenseLabels=[t("Research & development","מחקר ופיתוח"),t("Selling, general & administrative","מכירות, הנהלה וכלליות")];
  const flowLabels=[...labels,...lossLabels,...expenseLabels];
  const expenseValues=[row.rnd,row.sga];
+ const hasExpenseDetail = !bank && hasPeriod;
+ const expenseDetailLabel = t("Reported expense detail","פירוט הוצאות מדווחות");
  const expenseNotes=[
-   t("Reported R&D expense pays for developing products and technology. The chart compares dollars spent and the share of revenue over time.","הוצאות מו״פ מדווחות משמשות לפיתוח מוצרים וטכנולוגיה. התרשים משווה את הסכום ואת חלקו מההכנסות."),
+   t("Reported R&D spending on developing products and technology. Its classification follows the company’s filing.","הוצאות מו״פ מדווחות לפיתוח מוצרים וטכנולוגיה. הסיווג נקבע לפי דוח החברה."),
    t("Selling, general and administrative expenses cover sales, marketing and running the business. When both are reported separately, their amounts are added.","הוצאות מכירה, הנהלה וכלליות מכסות מכירות, שיווק וניהול. כאשר שני הסעיפים מדווחים בנפרד, הסכומים מחוברים."),
  ];
  // The same step said in this company's own words and dollars ("Making the chips … cost $54B, $29 of every $100").
  const specificKeys=["revenue","gross","operating","net","cost","opex","taxother"] as const;
  const specific=(i:number)=>i>=7 || (bank&&![0,3].includes(i))?null:flowStepNote(p,specificKeys[i],[...vals,...losses][i]??null,row.revenue??null,he);
  const flowValues=[...vals,...losses,...expenseValues];
- const showTooltip=(index:number, x:number, y:number)=>{
-   const gutter=12;
-   const halfWidth=Math.min(145, window.innerWidth/2-gutter);
-   setHover({step:index,x:Math.min(window.innerWidth-halfWidth-gutter,Math.max(halfWidth+gutter,x)),y,above:y>window.innerHeight/2});
+ function selectMetric(index:number, anchor:HTMLButtonElement|SVGGElement, focus=false) {
+   setStep(index);
+   preview.pin(index,anchor,focus);
+ }
+ const stepAction=(index:number, name:string)=>{
+   const trigger = preview.trigger<SVGGElement>(index);
+   return {
+     ...trigger, role:"button", tabIndex:0, "aria-label":name, "aria-pressed":step===index,
+     onClick:(event:React.MouseEvent<SVGGElement>)=>selectMetric(index,event.currentTarget),
+     onKeyDown:(event:React.KeyboardEvent<SVGGElement>)=>{
+       trigger.onKeyDown(event);
+       if(event.key==="Enter" || event.key===" "){event.preventDefault();selectMetric(index,event.currentTarget,true);}
+     },
+     className:"group cursor-pointer focus-visible:outline-none",
+   };
  };
- const stepAction=(index:number, name:string)=>({
-   role:"button", tabIndex:0, "aria-label":name, "aria-pressed":step===index,
-   "aria-describedby":hover?.step===index?tooltipId:undefined,
-   onClick:()=>{setStep(index);setHover(null);},
-   onMouseEnter:(event:React.MouseEvent<SVGGElement>)=>showTooltip(index,event.clientX,event.clientY),
-   onMouseLeave:()=>setHover(null),
-   onFocus:(event:React.FocusEvent<SVGGElement>)=>{
-     const rect=event.currentTarget.getBoundingClientRect();
-     showTooltip(index,rect.left+rect.width/2,rect.top+rect.height/2);
-   },
-   onBlur:()=>setHover(null),
-   onKeyDown:(event:React.KeyboardEvent<SVGGElement>)=>{
-     if(event.key==="Escape") setHover(null);
-     if(event.key==="Enter" || event.key===" "){event.preventDefault();setStep(index);setHover(null);}
-   },
-   className:"group cursor-pointer focus-visible:outline-none",
+ const buttonAction = (index:number) => ({
+   ...preview.trigger<HTMLButtonElement>(index), "aria-pressed":step===index,
+   onClick:(event:React.MouseEvent<HTMLButtonElement>)=>selectMetric(index,event.currentTarget,event.detail===0),
  });
  const bridgeNotes=bank?[
    t("Non-interest expenses: salaries, technology, branches and other running costs. Banks compare them with revenue as the efficiency ratio; lower is leaner.","הוצאות שאינן ריבית: שכר, טכנולוגיה, סניפים ועלויות שוטפות אחרות. בנקים משווים אותן להכנסות ביחס היעילות; נמוך יותר פירושו רזה יותר."),
@@ -103,41 +102,71 @@ export default function FinancialStatements({p,compact=false}:{p:LensPayload;com
    t("This is the difference between gross and operating profit. Expenses can rise in dollars while using a smaller share of revenue.","זהו ההפרש בין רווח גולמי לרווח תפעולי. הוצאות יכולות לעלות בדולרים ולצרוך חלק קטן יותר מההכנסות."),
    t("This is operating profit minus net profit. A positive value reduces profit; a negative value adds to it. It includes tax and other items.","זהו הרווח התפעולי פחות הרווח הנקי. ערך חיובי מפחית את הרווח וערך שלילי מגדיל אותו. הוא כולל מס וסעיפים נוספים.")
  ];
+ const previewStep = preview.active?.key;
+ const previewShare = previewStep === undefined ? null : ratio(flowValues[previewStep]);
+ const note = (index:number) => index < 4 ? explanations[index] : index < 7 ? bridgeNotes[index-4] : expenseNotes[index-7];
  return <section className="overflow-hidden rounded-2xl border border-border bg-card/40">
   <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border/70 p-5">
    <div><p className="text-xs font-medium uppercase tracking-wider text-primary">{t("Follow the money","בעקבות הכסף")}</p><h2 className="mt-1 text-xl font-semibold">{t("How revenue becomes profit","איך הכנסות הופכות לרווח")}</h2><p className="mt-1 text-sm text-muted-foreground">{p.symbol} · {!hasPeriod?t("No statement data available","אין נתוני דוחות זמינים"):row.kind==="ttm"?<AutoTerms text={t("12 months ending","12 חודשים עד")}/>:t("Quarter ending","רבעון שהסתיים ב־")} {hasPeriod&&<><bdi>{row.end}</bdi> · {currency}</>}</p></div>
    {hasPeriod&&<div className="flex flex-wrap items-center gap-2"><label className="text-xs">{t("Period","תקופה")}<select aria-label={t("Statement period","תקופת הדוח")} value={row.id} onChange={e=>setPeriodId(e.target.value)} className="ms-2 rounded-lg border border-border bg-background px-2 py-2 text-sm">{periods.map(x=><option key={x.id} value={x.id}>{x.kind==="ttm"?"TTM":"Q"} · {x.end}</option>)}</select></label><button className="rounded-lg border border-border px-3 py-2 text-sm" aria-pressed={per100} onClick={()=>setPer100(!per100)}>{per100?t("Show amounts","הצגת סכומים"):t("Per 100 of revenue","לכל 100 הכנסות")}</button></div>}
   </header>
   <div className="p-4 sm:p-5">
-   <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">{labels.map((label,i)=><button key={label} onClick={()=>setStep(i)} aria-pressed={step===i} className={`rounded-xl border p-3 text-start transition-colors ${step===i?"border-primary/70 bg-primary/10":"border-border hover:bg-muted/40"}`}><span className="text-xs text-muted-foreground">{i+1}. <AutoTerms text={label}/></span><span className="mt-1 block font-mono text-xl font-semibold" dir="ltr" style={{color:(vals[i]??0)<0?"hsl(var(--down))":colors[i]}}>{fmt(vals[i])}</span><span className="text-xs text-muted-foreground">{ratio(vals[i])===null?(finite(vals[i])?"—":t("Not available","לא זמין")):<AutoTerms text={`${ratio(vals[i])!.toFixed(1)}% ${t("of revenue","מההכנסות")}`}/>}</span></button>)}</div>
+   <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">{labels.map((label,i)=><button key={label} type="button" {...buttonAction(i)} className={`rounded-xl border p-3 text-start transition-colors ${step===i?"border-primary/70 bg-primary/10":"border-border hover:bg-muted/40"}`}><span className="text-xs text-muted-foreground">{i+1}. <AutoTerms text={label}/></span><span className="mt-1 block font-mono text-xl font-semibold" dir="ltr" style={{color:(vals[i]??0)<0?"hsl(var(--down))":colors[i]}}>{fmt(vals[i])}</span><span className="text-xs text-muted-foreground">{ratio(vals[i])===null?(finite(vals[i])?"—":t("Not available","לא זמין")):<AutoTerms text={`${ratio(vals[i])!.toFixed(1)}% ${t("of revenue","מההכנסות")}`}/>}</span></button>)}</div>
    {canFlow?<div className="mt-4 overflow-x-auto" tabIndex={0} aria-label={t("Income flow diagram; scroll horizontally on narrow screens","תרשים זרימת הרווח; ניתן לגלול אופקית במסך צר")}>
-    <svg viewBox="0 0 1020 450" className="min-w-[540px] w-full" role="group" aria-label={t("Interactive income flow","תרשים זרימת רווח אינטראקטיבי")} direction="ltr">
+    <svg viewBox={hasExpenseDetail ? "0 0 1020 543" : "0 0 1020 450"} className="min-w-[540px] w-full" role="group" aria-label={t("Interactive income flow","תרשים זרימת רווח אינטראקטיבי")} direction="ltr">
      {vals.slice(0,3).map((v,i)=>{const x=35+i*260,nx=x+260,scale=140/Math.max(...vals as number[]),keep=Math.min(v!,vals[i+1]!)*scale,loss=Math.abs(losses[i]!)*scale;
       const band=(sy:number,ty:number,h:number)=>`M ${x+12} ${sy} C ${x+110} ${sy}, ${nx-110} ${ty}, ${nx} ${ty} L ${nx} ${ty+h} C ${nx-110} ${ty+h}, ${x+110} ${sy+h}, ${x+12} ${sy+h} Z`;
       return <g key={i}><path d={band(70,70,keep)} fill={colors[i+1]} opacity={0.3}/>{loss>0&&<g {...stepAction(i+4,lossLabels[i])}><path className="group-hover:opacity-70 group-focus-visible:opacity-70" d={losses[i]!>=0?band(70+keep,290,loss):band(290,70+keep,loss)} fill={losses[i]!>=0?"hsl(var(--down))":"hsl(var(--up))"} opacity={step===i+4?0.6:0.3}/><rect x={losses[i]!>=0?nx:x+12} y={290} width={12} height={Math.max(loss,1)} rx={2} fill={losses[i]!>=0?"hsl(var(--down))":"hsl(var(--up))"}/><text x={losses[i]!>=0?nx-10:x+22} y={270} textAnchor={losses[i]!>=0?"end":"start"} fill="currentColor" fontSize={12}><AutoTerms svg text={losses[i]!>=0?lossLabels[i]:t("Other income / tax, net","הכנסה אחרת / מס, נטו")}/></text><text x={losses[i]!>=0?nx-10:x+22} y={286} textAnchor={losses[i]!>=0?"end":"start"} fill={losses[i]!>=0?"hsl(var(--down))":"hsl(var(--up))"} fontSize={13}>{fmt(Math.abs(losses[i]!))}</text></g>}</g>;})}
      {vals.map((v,i)=><g key={i} {...stepAction(i,labels[i])}><rect x={30+i*260} y={15} width={165} height={196} rx={6} fill="currentColor" className={step===i?"opacity-10":"opacity-0 group-hover:opacity-10 group-focus-visible:opacity-15"}/><rect x={35+i*260} y={70} width={12} height={Math.max(1,v!*140/Math.max(...vals as number[]))} rx={3} fill={colors[i]}/><text x={35+i*260} y={30} fill="currentColor" fontSize={13}><AutoTerms svg text={labels[i]}/></text><text x={35+i*260} y={50} fill={colors[i]} fontSize={16}>{fmt(v)}</text></g>)}
+     {hasExpenseDetail && <g>
+       {losses[1]! > 0 && <path d={"M 561 " + (290 + losses[1]! * 140 / Math.max(...vals as number[])) + " V 449 H 450 M 561 449 H 785 M 450 449 V 470 M 785 449 V 470"}
+         stroke="currentColor" fill="none" opacity=".38" strokeDasharray="4 4" />}
+       <text x="610" y="438" fill="currentColor" opacity=".8" fontSize="12">{expenseDetailLabel}</text>
+       {expenseLabels.map((label,i)=>{
+         const x=285+i*335, value=expenseValues[i];
+         return <g key={label} {...stepAction(i+7,label)}>
+           <rect x={x} y="470" width="325" height="57" rx="8" fill="hsl(var(--card))" stroke="hsl(var(--border))"/>
+           <rect x={x+2} y="472" width="321" height="53" rx="7" fill="hsl(var(--down))" className={step===i+7?"opacity-15":"opacity-0 group-hover:opacity-10 group-focus-visible:opacity-15"}/>
+           <text x={x+13} y="491" fill="currentColor" fontSize="14">{label}</text>
+           <text x={x+13} y="513" fill="hsl(var(--down))" fontSize="16">{fmt(value)}</text>
+         </g>;
+       })}
+     </g>}
     </svg>
    </div>:<IncomeFlowWaterfall values={flowValues.slice(0,7)} labels={flowLabels.slice(0,7)} format={fmt} selected={step} action={stepAction}
       title={t("Income flow with profit and loss around zero","זרימת הכנסות עם רווח והפסד סביב האפס")} zeroLabel="0" />}
    <p className="mt-2 text-xs text-muted-foreground">{<AutoTerms text={canFlow
-      ? t("Blue shows revenue, profit and net additions. Pink shows expenses. Hover or focus for details. Select a step to see its trend.","כחול מציין הכנסות, רווח ותוספות. ורוד מציין הוצאות. העבירו עכבר או התמקדו לפרטים, ובחרו שלב למגמה.")
-      : t("The zero line separates profit from loss. Hover or focus for details. Select a step to see its trend. A dash means the figure is unavailable.","קו האפס מפריד בין רווח להפסד. העבירו עכבר או התמקדו לפרטים, ובחרו שלב למגמה. מקף מציין נתון חסר.")}/>}</p>
-   {hover&&createPortal(<div id={tooltipId} role="tooltip" className="pointer-events-none fixed z-[100] w-[min(290px,calc(100vw-24px))] rounded-lg border border-border bg-popover p-3 text-sm text-popover-foreground shadow-lg"
-     dir={he?"rtl":"ltr"} style={{left:hover.x,top:hover.y,transform:hover.above?"translate(-50%, calc(-100% - 12px))":"translate(-50%, 12px)"}}>
-      <div className="flex items-baseline justify-between gap-2 font-semibold"><span>{flowLabels[hover.step]}</span><bdi>{money(flowValues[hover.step])}</bdi></div>
-      {ratio(flowValues[hover.step])!==null&&<p className="text-xs text-muted-foreground"><bdi>{ratio(flowValues[hover.step])!.toFixed(1)}%</bdi> {t("of revenue","מההכנסות")}</p>}
-      {specific(hover.step)&&<p className="mt-1 text-xs font-medium leading-relaxed">{specific(hover.step)}</p>}<p className="mt-1 text-xs leading-relaxed text-muted-foreground">{hover.step<4?explanations[hover.step]:bridgeNotes[hover.step-4]}</p>
-   </div>, document.body)}
+      ? t("Blue shows revenue, profit and net additions. Pink shows expenses. Hover or focus for quarterly history. Select a step for its share of revenue.","כחול מציין הכנסות, רווח ותוספות. ורוד מציין הוצאות. העבירו עכבר או התמקדו להיסטוריה רבעונית. בחרו שלב לחלק מההכנסות.")
+      : t("The zero line separates profit from loss. Hover or focus for quarterly history. Select a step for its share of revenue. A dash means the figure is unavailable.","קו האפס מפריד בין רווח להפסד. העבירו עכבר או התמקדו להיסטוריה רבעונית. בחרו שלב לחלק מההכנסות. מקף מציין נתון חסר.")}/>}</p>
+   {previewStep !== undefined && <FinancialPreview preview={preview} label={flowLabels[previewStep] + " " + t("quarterly history","היסטוריה רבעונית")}
+     closeLabel={t("Close quarterly history","סגירת היסטוריה רבעונית")} className="w-[min(495px,calc(100vw-24px))]"
+     heading={<>
+       <div className="flex flex-wrap items-baseline gap-x-2 text-sm font-semibold">
+         <span>{p.symbol} · {flowLabels[previewStep]}</span><bdi>{money(flowValues[previewStep])}</bdi>
+       </div>
+       <p className="mt-1 text-xs text-muted-foreground">{row.kind==="ttm" ? t("12 months ending","12 חודשים עד") : t("Quarter ended","רבעון שהסתיים ב־")} <bdi>{row.end}</bdi>
+         {previewShare !== null && <> · <bdi>{previewShare.toFixed(1)}%</bdi> {t("of revenue","מההכנסות")}</>}
+       </p>
+       <p className="mt-1 text-xs leading-relaxed text-muted-foreground"><AutoTerms text={specific(previewStep) ?? note(previewStep)}/></p>
+     </>}>
+     {flowPeriods.some(period=>period.kind==="quarter" && finite(flowAmount(period,flowSteps[previewStep])))
+       ? <QuarterlyChart key={row.id + ":" + previewStep} periods={flowPeriods} currency={currency}
+           field={previewStep < 4 ? flowSteps[previewStep] as "revenue"|"gross"|"operating"|"net" : undefined}
+           label={t("Quarterly history","היסטוריה רבעונית")} showEstimates={false}
+           initialPeriodId={row.kind==="quarter" ? row.id : undefined} compact
+           valueFor={period=>flowAmount(period,flowSteps[previewStep])}/>
+       : <p className="py-3 text-xs text-muted-foreground">{t("No comparable filed quarters for this metric.","אין רבעונים מדווחים להשוואה עבור מדד זה.")}</p>}
+   </FinancialPreview>}
    <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label={t("Expense trends","מגמות הוצאות")}>
-    {lossLabels.map((label,i)=><button key={label} type="button" aria-pressed={step===i+4} onClick={()=>setStep(i+4)}
+    {lossLabels.map((label,i)=><button key={label} type="button" {...buttonAction(i+4)}
       className={`rounded-lg border px-3 py-1.5 text-xs ${step===i+4?"border-primary/60 bg-primary/10 text-foreground":"border-border text-muted-foreground hover:bg-muted/40"}`}>
       {label}
     </button>)}
    </div>
-   {!bank&&hasPeriod&&<div className="mt-3 grid gap-2 sm:grid-cols-2" role="group" aria-label={t("Reported operating expense breakdown","פירוט הוצאות תפעול מדווחות")}>
+   {hasExpenseDetail&&!canFlow&&<div className="mt-3 grid gap-2 sm:grid-cols-2" role="group" aria-label={expenseDetailLabel}>
      {expenseLabels.map((label,i)=>{
        const value=expenseValues[i], share=ratio(value);
-       return <button key={label} type="button" aria-pressed={step===i+7} onClick={()=>setStep(i+7)}
+       return <button key={label} type="button" {...buttonAction(i+7)}
          className={`rounded-xl border p-3 text-start ${step===i+7?"border-primary/60 bg-primary/10":"border-border hover:bg-muted/40"}`}>
          <span className="text-xs font-medium">{label}</span>
          <span className="mt-1 block font-mono text-base text-[hsl(var(--down))]" dir="ltr">{fmt(value)}</span>
@@ -167,7 +196,7 @@ export default function FinancialStatements({p,compact=false}:{p:LensPayload;com
      </a>)}
    {row.sourceUrl && <a href={row.sourceUrl} target="_blank" rel="noreferrer" className="mt-3 block text-xs text-primary underline">{t("Open the SEC release for this quarter","פתיחת פרסום ה־SEC לרבעון זה")}</a>}
    {hasPeriod&&!row.sourceUrl&&<p className="mt-3 text-xs leading-relaxed text-muted-foreground">{<AutoTerms text={p.sec.sourceUrl ? t("Source: SEC Form 6-K quarterly releases. A 12-month view sums four consecutive quarters. Figures without verified inputs are blank.","מקור: פרסומים רבעוניים בטופס 6-K של ה־SEC. תצוגת 12 חודשים מסכמת ארבעה רבעונים רצופים. נתונים שלא אומתו נשארים ריקים.") : t("SEC structured filing data. Gross and operating expense bridges are calculated by subtraction. Tax & other is the net difference between operating and net profit; it is not tax alone. Segment revenue is unavailable in these figures.","מקור: דיווחים מובנים של ה־SEC. ההפרשים מחושבים בחיסור. מס ואחרות הם ההפרש הכולל בין הרווח התפעולי לנקי, ולא מס בלבד. פילוח הכנסות לפי מגזרים אינו זמין במקור זה ולא הושלם בהערכה.")}/>}</p>}
-   {!compact&&hasPeriod&&<><details className="mt-4 rounded-xl border border-border p-3"><summary className="cursor-pointer text-sm font-medium">{t("Statement details and reconciliation","פירוט הדוח והתאמת הסכומים")}</summary><table className="mt-3 w-full text-sm"><caption className="text-start text-xs text-muted-foreground">{t("Reported or derived from reported totals; — means unavailable.","נתונים מדווחים או מחושבים מסכומים מדווחים; — מציין מידע חסר.")}</caption><tbody>{(bank?[[t("Net interest income","הכנסות ריבית נטו"),row.nii],[t("Fees and other non-interest income","עמלות והכנסות אחרות שאינן ריבית"),row.nonii],[t("Revenue (net of interest expense)","הכנסות, נטו מהוצאות ריבית"),row.revenue],[t("Non-interest expenses","הוצאות שאינן ריבית"),row.nonIntExp??null],[t("Pre-provision profit","רווח לפני הפרשות"),fr.gross],[t("Credit-loss provisions","הפרשות להפסדי אשראי"),row.provision??null],[t("Profit before tax","רווח לפני מס"),fr.operating],[t("Income tax expense / benefit","הוצאת מס / הטבת מס"),row.tax],[t("Net profit","רווח נקי"),row.net]]:[[t("Revenue","הכנסות"),row.revenue],[t("Cost of revenue","עלות ההכנסות"),row.cost],[t("Gross profit","רווח גולמי"),row.gross],[t("Operating expenses (derived)","הוצאות תפעול, מחושב"),losses[1]],[t("R&D (included in operating expenses)","מו״פ, נכלל בהוצאות התפעול"),row.rnd],[t("Selling, general & administrative (included above)","מכירות, הנהלה וכלליות, נכלל לעיל"),row.sga],[t("Operating profit","רווח תפעולי"),row.operating],[t("Income tax expense / benefit","הוצאת מס / הטבת מס"),row.tax],[t("Other contribution (net − operating + tax)","תרומה אחרת (נקי פחות תפעולי ועוד מס)"),finite(row.net)&&finite(row.operating)&&finite(row.tax)?row.net-row.operating+row.tax:null],[t("Net profit","רווח נקי"),row.net]]).map(([label,v])=><tr key={String(label)} className="border-b border-border/40"><th scope="row" className="py-2 text-start font-normal"><AutoTerms text={String(label)}/></th><td className="text-end font-mono" dir="ltr">{fmt(v as number|null)}</td></tr>)}</tbody></table></details>
+   {!compact&&hasPeriod&&<><details className="mt-4 rounded-xl border border-border p-3"><summary className="cursor-pointer text-sm font-medium">{t("Statement details and reconciliation","פירוט הדוח והתאמת הסכומים")}</summary><table className="mt-3 w-full text-sm"><caption className="text-start text-xs text-muted-foreground">{t("Reported or derived from reported totals; — means unavailable.","נתונים מדווחים או מחושבים מסכומים מדווחים; — מציין מידע חסר.")}</caption><tbody>{(bank?[[t("Net interest income","הכנסות ריבית נטו"),row.nii],[t("Fees and other non-interest income","עמלות והכנסות אחרות שאינן ריבית"),row.nonii],[t("Revenue (net of interest expense)","הכנסות, נטו מהוצאות ריבית"),row.revenue],[t("Non-interest expenses","הוצאות שאינן ריבית"),row.nonIntExp??null],[t("Pre-provision profit","רווח לפני הפרשות"),fr.gross],[t("Credit-loss provisions","הפרשות להפסדי אשראי"),row.provision??null],[t("Profit before tax","רווח לפני מס"),fr.operating],[t("Income tax expense / benefit","הוצאת מס / הטבת מס"),row.tax],[t("Net profit","רווח נקי"),row.net]]:[[t("Revenue","הכנסות"),row.revenue],[t("Cost of revenue","עלות ההכנסות"),row.cost],[t("Gross profit","רווח גולמי"),row.gross],[t("Operating expenses (derived)","הוצאות תפעול, מחושב"),losses[1]],[t("Reported R&D","מו״פ מדווח"),row.rnd],[t("Reported selling, general & administrative","מכירות, הנהלה וכלליות, מדווח"),row.sga],[t("Operating profit","רווח תפעולי"),row.operating],[t("Income tax expense / benefit","הוצאת מס / הטבת מס"),row.tax],[t("Other contribution (net − operating + tax)","תרומה אחרת (נקי פחות תפעולי ועוד מס)"),finite(row.net)&&finite(row.operating)&&finite(row.tax)?row.net-row.operating+row.tax:null],[t("Net profit","רווח נקי"),row.net]]).map(([label,v])=><tr key={String(label)} className="border-b border-border/40"><th scope="row" className="py-2 text-start font-normal"><AutoTerms text={String(label)}/></th><td className="text-end font-mono" dir="ltr">{fmt(v as number|null)}</td></tr>)}</tbody></table></details>
    {!p.financial && <div id="st-cash" className="scroll-mt-4"><CashBridge row={row} he={he} money={money}/></div>}
    <div id="st-trends" className="mt-6 scroll-mt-4"><h3 className="text-base font-semibold">{t("The direction matters","גם המגמה חשובה")}</h3><p className="mb-3 text-xs text-muted-foreground">{<AutoTerms text={t("Quarterly values, oldest to newest. Gaps are missing data; quarter labels are fiscal period ends.","נתונים רבעוניים מהישן לחדש. פערים מציינים מידע חסר; התאריכים הם סופי תקופות הדיווח.")}/>}</p><QuarterlyTrends currency={currency} symbol={p.symbol} periods={periods} financial={p.financial}/></div></>}
   </div>

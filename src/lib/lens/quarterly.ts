@@ -22,12 +22,15 @@ export function comparisonQuarter(rows: StatementPeriod[], index: number, lag: 1
   const current = rows[index], prior = rows[index - lag];
   return current && prior && comparablePeriods(current.end, prior.end, lag) ? prior : null;
 }
-export function quarterGrowth(rows: StatementPeriod[], index: number, field: keyof StatementPeriod, lag: 1 | 4,
+type QuarterValue = keyof StatementPeriod | ((period: StatementPeriod) => number | null);
+export function quarterGrowth(rows: StatementPeriod[], index: number, field: QuarterValue, lag: 1 | 4,
   measure = percentageChange): number | null {
   const prior = comparisonQuarter(rows, index, lag);
-  return prior ? measure(rows[index][field] as number | null, prior[field] as number | null) : null;
+  if (!prior) return null;
+  const read = (row: StatementPeriod) => typeof field === "function" ? field(row) : row[field] as number | null;
+  return measure(read(rows[index]), read(prior));
 }
-export function growthAcceleration(rows: StatementPeriod[], index: number, field: keyof StatementPeriod, lag: 1 | 4,
+export function growthAcceleration(rows: StatementPeriod[], index: number, field: QuarterValue, lag: 1 | 4,
   measure = percentageChange): number | null {
   if (!comparisonQuarter(rows, index, 1)) return null;
   const current = quarterGrowth(rows, index, field, lag, measure);

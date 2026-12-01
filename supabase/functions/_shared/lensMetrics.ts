@@ -227,7 +227,7 @@ export function syntheticRating(coverage: number): { rating: string; spread: num
 // ── Metrics ──────────────────────────────────────────────────────────────────────────
 export interface MarketData { price: number | null; marketCap: number | null }
 
-export function consecutiveQuarters(qs: QuarterRow[]): boolean {
+export function consecutiveQuarters(qs: readonly {end:string}[]): boolean {
   return qs.slice(1).every((q, i) => {
     const days = (Date.parse(qs[i].end) - Date.parse(q.end)) / 86_400_000;
     return days >= 75 && days <= 105;
