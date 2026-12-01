@@ -6,6 +6,7 @@ import { Link } from "react-router-dom";
 import {
   ArrowLeft, RefreshCw, Loader2, TrendingUp, Sparkles,
   Filter as FilterIcon, Clock, ChevronLeft, ChevronRight, CircleAlert, Info, Download,
+  Sunrise, Sun, Moon, CircleDashed,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -118,6 +119,17 @@ const reportTimeBadge = (t: TodayRow["reportTime"]) => {
   return <span className="text-[10px] text-muted-foreground">—</span>;
 };
 
+// Report-time switch: same colours as the BMO / AMC badges.
+type TimeFilter = "all" | "BMO" | "DMH" | "AMC" | "TBA";
+const TIME_OPTIONS: { id: TimeFilter; label: string; short: string; title: string; Icon?: typeof Sun; on: string }[] = [
+  { id: "all", label: "All", short: "All", title: "All report times", on: "bg-primary/15 text-primary" },
+  { id: "BMO", label: "Before open", short: "BMO", title: "Before the market opens", Icon: Sunrise, on: "bg-[hsl(40,80%,55%)]/15 text-[hsl(40,90%,62%)]" },
+  { id: "DMH", label: "During session", short: "DMH", title: "During market hours", Icon: Sun, on: "bg-foreground/10 text-foreground" },
+  { id: "AMC", label: "After close", short: "AMC", title: "After the market closes", Icon: Moon, on: "bg-[hsl(280,70%,60%)]/15 text-[hsl(280,80%,74%)]" },
+  { id: "TBA", label: "Unannounced", short: "TBA", title: "Time not announced yet", Icon: CircleDashed, on: "bg-muted text-foreground" },
+];
+const matchesTime = (t: TodayRow["reportTime"], f: TimeFilter) => f === "all" || (f === "TBA" ? t == null : t === f);
+
 // ────────────────────────────────────────────────────────────────────
 // Page
 // ────────────────────────────────────────────────────────────────────
@@ -127,7 +139,7 @@ export default function Earnings() {
   // shared filters
   const [scope, setScope] = useState<Scope>("all");
   const [minMcap, setMinMcap] = useState<number>(0);
-  const [reportTimeFilter, setReportTimeFilter] = useState<"all" | "BMO" | "AMC" | "DMH">("all");
+  const [reportTimeFilter, setReportTimeFilter] = useState<TimeFilter>("all");
 
   // today
   const [today, setToday] = useState<TodayRow[]>([]);
@@ -253,8 +265,9 @@ export default function Earnings() {
   // Filtered today rows by reportTime
   const filteredToday = useMemo(() => {
     if (reportTimeFilter === "all") return today;
-    return today.filter(r => r.reportTime === reportTimeFilter);
+    return today.filter(r => matchesTime(r.reportTime, reportTimeFilter));
   }, [today, reportTimeFilter]);
+  const timeCounts = useMemo(() => Object.fromEntries(TIME_OPTIONS.map(o => [o.id, today.filter(r => matchesTime(r.reportTime, o.id)).length])) as Record<TimeFilter, number>, [today]);
 
   // ── Export helpers ──
   const exportSymbols = async (symbols: string[], fileLabel: string) => {
@@ -318,9 +331,23 @@ export default function Earnings() {
                 </button>}
               </div>
 
+              <div role="radiogroup" aria-label="Report time" className="flex h-8 items-center gap-0.5 rounded-md border border-border bg-muted/30 p-0.5 text-xs">
+                {TIME_OPTIONS.filter(o => o.id !== "TBA" || timeCounts.TBA > 0 || reportTimeFilter === "TBA").map(({ id, label, short, title, Icon, on }) => {
+                  const active = reportTimeFilter === id;
+                  return <button key={id} type="button" role="radio" aria-checked={active} title={`${title} · ${timeCounts[id]} ${timeCounts[id] === 1 ? "report" : "reports"}`}
+                    onClick={() => setReportTimeFilter(id)}
+                    className={"inline-flex h-full items-center gap-1 rounded px-2 font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary "
+                      + (active ? on + " shadow-sm" : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
+                    {Icon && <Icon size={13} aria-hidden />}
+                    <span className="hidden lg:inline">{label}</span><span className="lg:hidden">{Icon ? <span className="sr-only">{label}</span> : short}</span>
+                    {!todayLoading && <span className={"tabular-nums text-[10px] " + (active ? "opacity-90" : "opacity-60")}>{timeCounts[id]}</span>}
+                  </button>;
+                })}
+              </div>
+
               <Popover>
                 <PopoverTrigger asChild>
-                  <button type="button" className={toolbarButton + (scope !== "all" || minMcap !== 0 || reportTimeFilter !== "all" ? " border-primary/50 text-primary" : "")}>
+                  <button type="button" className={toolbarButton + (scope !== "all" || minMcap !== 0 ? " border-primary/50 text-primary" : "")}>
                     <FilterIcon size={13} /> Filters
                   </button>
                 </PopoverTrigger>
@@ -344,12 +371,6 @@ export default function Earnings() {
                       <option value={0}>No minimum</option>
                       {[500_000_000, 1_000_000_000, 2_000_000_000, 5_000_000_000, 10_000_000_000].map(cap =>
                         <option value={cap} key={cap}>{fmtMcap(cap)}</option>)}
-                    </select>
-                  </label>
-                  <label className="grid gap-1 text-xs text-muted-foreground">Report time
-                    <select value={reportTimeFilter} onChange={event => setReportTimeFilter(event.target.value as typeof reportTimeFilter)} className={filterSelect}>
-                      <option value="all">All times</option><option value="BMO">Before open</option>
-                      <option value="DMH">During session</option><option value="AMC">After close</option>
                     </select>
                   </label>
                   {calendarWindow === "today" && <button type="button" onClick={() => loadToday(true)} disabled={todayLoading}
