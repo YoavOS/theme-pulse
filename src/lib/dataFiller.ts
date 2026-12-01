@@ -7,7 +7,7 @@ import { supabase } from "@/integrations/supabase/client";
  * keep working. A step that fills nothing twice in a row is set aside until the next run.
  */
 export interface FillGaps {
-  universe: number; nextEarnings: number; nextEarningsReady: number; lastEarnings: number;
+  universe: number; nextEarnings: number; nextEarningsReady: number; lastEarnings: number; lastEarningsReady: number;
   industry: number; industryReady: number; stage: number; stageReady: number;
   longRecord: number; longRecordReady: number; noAnnualFilings: number;
   prices: number; pricesReady: number; marketSessions: number;
@@ -27,7 +27,7 @@ export interface FillState {
 /** Which count each step shrinks (to see whether it moved). "Ready" counts drop also when a company
  *  was checked and had nothing yet — it then waits a few days before being asked again. */
 export const TASK_GAP: Record<string, keyof FillGaps> = {
-  "earnings-bulk": "nextEarnings", "earnings-each": "nextEarningsReady", sessions: "marketSessions",
+  "earnings-bulk": "nextEarnings", "earnings-each": "nextEarningsReady", "last-sec": "lastEarningsReady", sessions: "marketSessions",
   prices: "pricesReady", industry: "industryReady", stages: "stageReady", "long-record": "longRecordReady",
 };
 
@@ -56,6 +56,7 @@ export function describeResult(id: string, r: Record<string, unknown> | null): s
   switch (id) {
     case "earnings-bulk": return `${n("weeks")} calendar weeks read · ${n("savedNext")} next and ${n("savedLast")} last report dates saved`;
     case "earnings-each": return `${n("checked")} companies checked · ${n("savedNext")} next dates saved${n("checked") ? "" : " (waiting for Finnhub allowance)"}`;
+    case "last-sec": return `${n("checked")} companies checked · ${n("savedLast")} last report dates saved`;
     case "sessions": return `${n("fetched")} market day(s) saved`;
     case "prices": return `${n("updated")} of ${n("asked")} stocks updated`;
     case "stages": return `${n("staged")} of ${n("asked")} stocks got a stage`;

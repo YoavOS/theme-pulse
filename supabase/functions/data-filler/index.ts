@@ -3,7 +3,8 @@ import { corsHeaders } from "../_shared/cors.ts";
 import { apiUsage, paceApi, takeApi } from "../_shared/apiBudget.ts";
 import { hasTradytics, tradyticsCalendar } from "../_shared/tradytics.ts";
 import { nyNow } from "../_shared/usMarketDates.ts";
-import { type DateCandidate, type Gaps, lastFinishedSession, mayTryAgain, pickLastDate, pickNextDate, planTasks, recentSessions } from "../_shared/fillLogic.ts";
+import { SEC_UA, secCik } from "../_shared/secFundamentals.ts";
+import { type DateCandidate, type Gaps, lastFinishedSession, lastFromSecFilings, mayTryAgain, pickLastDate, pickNextDate, planTasks, recentSessions } from "../_shared/fillLogic.ts";
 
 /**
  * data-filler — the "Fill missing data" button's backend. The app calls { action: "plan" }, runs the
@@ -104,12 +105,10 @@ async function plan(db: SupabaseClient, skip: string[]) {
   const provenBy = new Map(proven.map((r) => [r.symbol, r.status]));
   const barsBy = new Map(bars.map((r) => [r.symbol, r.last_d]));
   const attBy = (item: string) => new Map(att.filter((a) => a.item === item).map((a) => [a.symbol, a]));
-  const [aNext, aStage, aPrice] = [attBy("next"), attBy("stage"), attBy("prices")];
+  const [aNext, aStage, aPrice, aLast] = [attBy("next"), attBy("stage"), attBy("prices"), attBy("last-sec")];
   const ready = (m: Map<string, Attempt>) => (s: string) => mayTryAgain(m.get(s));
 
   const missingNext = symbols.filter((s) => needsNext(spBy.get(s), today));
-  // company-by-company lookups also cover a missing last report date (one request gives both)
-  const missingDates = symbols.filter((s) => { const r = spBy.get(s); return needsNext(r, today) || (!!r && !validDay(r.last_report)); });
   const missingIndustry = symbols.filter((s) => { const c = clsBy.get(s); return !c || !c.industry; });
   const missingStage = symbols.filter((s) => !stageSet.has(s));
   const behind = symbols.filter((s) => { const d = barsBy.get(s); return !d || d < session; });
@@ -117,8 +116,9 @@ async function plan(db: SupabaseClient, skip: string[]) {
   const gaps: Gaps = {
     universe: symbols.length,
     nextEarnings: missingNext.length,
-    nextEarningsReady: missingDates.filter(ready(aNext)).length,
+    nextEarningsReady: missingNext.filter(ready(aNext)).length,
     lastEarnings: symbols.filter((s) => { const r = spBy.get(s); return !!r && !validDay(r.last_report); }).length,
+    lastEarningsReady: symbols.filter((s) => { const r = spBy.get(s); return !!r && !validDay(r.last_report); }).filter(ready(aLast)).length,
     industry: missingIndustry.length,
     industryReady: missingIndustry.filter((s) => { const c = clsBy.get(s); return !c || c.status === "pending" || c.status === "needs_ai"; }).length,
     stage: missingStage.length,
@@ -212,7 +212,8 @@ async function earningsEach(db: SupabaseClient) {
   const today = nyNow().date;
   const [symbols, sp, prev] = await Promise.all([universe(db), fetchAll<Sp>(db, "superperformance_stocks", "symbol, next_report, last_report"), attempts(db, "next")]);
   const rows = new Map(sp.map((r) => [r.symbol, r]));
-  const todo = symbols.filter((s) => { const r = rows.get(s); return (needsNext(r, today) || (!!r && !validDay(r.last_report))) && mayTryAgain(prev.get(s)); });
+  // Finnhub's free plan gives future dates; past report dates come from SEC filings (last-sec)
+  const todo = symbols.filter((s) => needsNext(rows.get(s), today) && mayTryAgain(prev.get(s)));
   const found = new Map<string, { next: string | null; last: string | null }>(), ok: string[] = [], missed: string[] = [];
   let checked = 0;
   for (const s of todo) {
@@ -227,12 +228,40 @@ async function earningsEach(db: SupabaseClient) {
       [last, validDay(known) ? known : null].filter(Boolean).sort().at(-1) ?? null);
     found.set(s, { next, last });
     // done when nothing that was missing is still missing
-    const r = rows.get(s);
-    ((next || !needsNext(r, today)) && (last || validDay(r?.last_report)) ? ok : missed).push(s);
+    (next ? ok : missed).push(s);
   }
   const saved = await saveDates(db, rows, found, today);
   await recordAttempts(db, "next", ok, missed, prev);
   return { ok: true, checked, foundNext: ok.length, savedNext: saved.next, savedLast: saved.last, left: todo.length - checked, ms: Date.now() - started };
+}
+
+/** Last report dates from the SEC (free; about 4 requests a second, well under the SEC's 10). */
+async function lastFromSec(db: SupabaseClient) {
+  const started = Date.now(), deadline = started + STEP_MS;
+  const today = nyNow().date;
+  const [symbols, sp, prev] = await Promise.all([universe(db), fetchAll<Sp>(db, "superperformance_stocks", "symbol, next_report, last_report"), attempts(db, "last-sec")]);
+  const rows = new Map(sp.map((r) => [r.symbol, r]));
+  const todo = symbols.filter((s) => { const r = rows.get(s); return !!r && !validDay(r.last_report) && mayTryAgain(prev.get(s)); });
+  const found = new Map<string, { next: string | null; last: string | null }>(), ok: string[] = [], missed: string[] = [];
+  let checked = 0;
+  for (const s of todo) {
+    if (Date.now() > deadline - 6000) break;
+    const cik = await secCik(s).catch(() => null);
+    let last: string | null = null;
+    if (cik) {
+      const r = await fetch("https://data.sec.gov/submissions/CIK" + String(cik).padStart(10, "0") + ".json",
+        { headers: { "User-Agent": SEC_UA }, signal: AbortSignal.timeout(10_000) }).catch(() => null);
+      if (r?.status === 429 || r?.status === 403) { await r.body?.cancel(); break; } // SEC asks to slow down: continue next step
+      const j = r?.ok ? await r.json().catch(() => null) : (await r?.body?.cancel(), null);
+      last = lastFromSecFilings(today, j?.filings?.recent);
+    }
+    checked++;
+    if (last) { found.set(s, { next: null, last }); ok.push(s); } else missed.push(s);
+    await new Promise((res) => setTimeout(res, 250));
+  }
+  const saved = await saveDates(db, rows, found, today);
+  await recordAttempts(db, "last-sec", ok, missed, prev, "no 8-K earnings filing in 200 days");
+  return { ok: true, checked, savedLast: saved.last, left: todo.length - checked, ms: Date.now() - started };
 }
 
 async function sessions(db: SupabaseClient) {
@@ -289,6 +318,7 @@ Deno.serve(async (req) => {
     const symbols = (body.symbols ?? []).map((s) => String(s).toUpperCase());
     const result = action === "earnings-bulk" ? await earningsBulk(db)
       : action === "earnings-each" ? await earningsEach(db)
+      : action === "last-sec" ? await lastFromSec(db)
       : action === "sessions" ? await sessions(db)
       : action === "prices" ? await prices(db, symbols)
       : action === "stages" ? await stages(db, symbols) : null;

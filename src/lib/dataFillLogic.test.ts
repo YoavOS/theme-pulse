@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { lastFinishedSession, mayTryAgain, pickLastDate, pickNextDate, planTasks, recentSessions, type Gaps } from "../../supabase/functions/_shared/fillLogic";
+import { lastFinishedSession, lastFromSecFilings, mayTryAgain, pickLastDate, pickNextDate, planTasks, recentSessions, type Gaps } from "../../supabase/functions/_shared/fillLogic";
 import { describeResult, TASK_GAP } from "./dataFiller";
 
 const today = "2026-12-01";
@@ -19,6 +19,16 @@ describe("which earnings date to trust", () => {
   it("last report = newest past date that came with results", () => {
     expect(pickLastDate(today, [{ date: "2026-10-28", hasActual: true }, { date: "2026-11-20", hasActual: false }, { date: "2026-07-29", hasActual: true }])).toBe("2026-10-28");
     expect(pickLastDate(today, [{ date: "2026-12-05", hasActual: true }])).toBeNull();
+  });
+});
+
+describe("last report date from SEC filings", () => {
+  it("takes the newest 8-K with item 2.02 in the last 200 days", () => {
+    const recent = { form: ["8-K", "10-Q", "8-K", "8-K", "8-K"], filingDate: ["2026-11-20", "2026-11-05", "2026-10-28", "2026-07-29", "2025-01-30"],
+      items: ["5.02,9.01", "", "2.02,9.01", "2.02", "2.02"] };
+    expect(lastFromSecFilings(today, recent)).toBe("2026-10-28");
+    expect(lastFromSecFilings(today, { form: ["8-K"], filingDate: ["2025-01-30"], items: ["2.02"] })).toBeNull();
+    expect(lastFromSecFilings(today, undefined)).toBeNull();
   });
 });
 
@@ -48,15 +58,15 @@ describe("market sessions", () => {
 });
 
 describe("what to do next", () => {
-  const g: Gaps = { universe: 1616, nextEarnings: 770, nextEarningsReady: 700, lastEarnings: 600, industry: 68, industryReady: 64, stage: 74,
+  const g: Gaps = { universe: 1616, nextEarnings: 770, nextEarningsReady: 700, lastEarnings: 600, lastEarningsReady: 250, industry: 68, industryReady: 64, stage: 74,
     stageReady: ["A", "VEEV"], longRecord: 34, longRecordReady: 34, noAnnualFilings: 60, prices: 3, pricesReady: ["X"], marketSessions: ["2026-11-30"] };
   const all = { bulkFresh: false, skip: [], finnhub: true, tradytics: true, massive: true };
   it("reads the whole calendar first, then company by company, then the rest", () => {
-    expect(planTasks(g, all).map((t) => t.id)).toEqual(["earnings-bulk", "earnings-each", "sessions", "prices", "industry", "stages", "long-record"]);
+    expect(planTasks(g, all).map((t) => t.id)).toEqual(["earnings-bulk", "earnings-each", "last-sec", "sessions", "prices", "industry", "stages", "long-record"]);
   });
   it("skips what was just done or has no key, and stops when nothing is left", () => {
-    expect(planTasks(g, { ...all, bulkFresh: true, skip: ["industry"], massive: false }).map((t) => t.id)).toEqual(["earnings-each", "prices", "stages", "long-record"]);
-    const none: Gaps = { ...g, nextEarnings: 0, nextEarningsReady: 0, lastEarnings: 0, industryReady: 0, stageReady: [], longRecordReady: 0, pricesReady: [], marketSessions: [] };
+    expect(planTasks(g, { ...all, bulkFresh: true, skip: ["industry"], massive: false }).map((t) => t.id)).toEqual(["earnings-each", "last-sec", "prices", "stages", "long-record"]);
+    const none: Gaps = { ...g, nextEarnings: 0, nextEarningsReady: 0, lastEarnings: 0, lastEarningsReady: 0, industryReady: 0, stageReady: [], longRecordReady: 0, pricesReady: [], marketSessions: [] };
     expect(planTasks(none, all)).toEqual([]);
   });
   it("every step has a count to watch and a readable result", () => {
