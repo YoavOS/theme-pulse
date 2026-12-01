@@ -78,7 +78,7 @@ export function planTasks(g: Gaps, opts: { bulkFresh: boolean; skip: string[]; f
   if ((opts.finnhub || opts.tradytics) && !opts.bulkFresh && (g.nextEarnings || g.lastEarnings))
     add({ id: "earnings-bulk", fn: "data-filler", body: { action: "earnings-bulk" }, label: "Reading the whole earnings calendar", labelHe: "קוראים את כל לוח הדוחות" });
   if (opts.finnhub && g.nextEarningsReady)
-    add({ id: "earnings-each", fn: "data-filler", body: { action: "earnings-each" }, label: `Earnings dates, company by company (${g.nextEarningsReady} left)`, labelHe: `תאריכי דוחות, חברה אחר חברה (נותרו ${g.nextEarningsReady})` });
+    add({ id: "earnings-each", fn: "data-filler", body: { action: "earnings-each" }, label: `Earnings dates, company by company (${g.nextEarningsReady} to check)`, labelHe: `תאריכי דוחות, חברה אחר חברה (נותרו ${g.nextEarningsReady})` });
   if (opts.massive && g.marketSessions.length)
     add({ id: "sessions", fn: "data-filler", body: { action: "sessions" }, label: `Whole-market prices for ${g.marketSessions.length} day(s)`, labelHe: `מחירי כל השוק ל־${g.marketSessions.length} ימים` });
   if (g.pricesReady.length)
