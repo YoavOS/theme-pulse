@@ -130,6 +130,7 @@ async function plan(db: SupabaseClient, skip: string[]) {
   };
   const bulkFresh = !!bulk && Date.now() - Date.parse(bulk.updated_at) < 12 * 3600_000;
   const tasks = planTasks(gaps, { bulkFresh, skip, finnhub: !!FINNHUB_KEY, tradytics: hasTradytics(), massive: !!MASSIVE_KEY });
+  console.log("data-filler plan " + JSON.stringify({ gaps: { ...gaps, stageReady: gaps.stageReady.length, pricesReady: gaps.pricesReady.length, marketSessions: gaps.marketSessions.length }, bulkFresh, skip, tasks: tasks.map((t) => t.id) }));
   return {
     ok: true, today, lastSession: session, gaps: { ...gaps, stageReady: gaps.stageReady.length, pricesReady: gaps.pricesReady.length, marketSessions: gaps.marketSessions.length },
     usage: await apiUsage(), tasks, bulkAt: bulk?.updated_at ?? null,
