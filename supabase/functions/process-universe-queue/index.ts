@@ -1,4 +1,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
+import { statsFromBars, type SessionBar } from "../_shared/universeStats.ts";
+import { recentSessions } from "../_shared/fillLogic.ts";
+import { paceApi } from "../_shared/apiBudget.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -86,6 +89,27 @@ async function fetchYahooStats(symbol: string): Promise<YahooStats> {
     console.error(`Yahoo error ${symbol}:`, e);
     return { price: null, avgVolume10d: null, adrPct: null, source: "yahoo_error" };
   }
+}
+
+/**
+ * Stage 1 without downloads: the last 14 whole-market days saved from Massive (the Fill missing data
+ * button keeps them current). Only when every one of those days is saved; stocks Massive does not
+ * list (or lists under another spelling) go to Yahoo as before.
+ */
+async function massiveStats(supabase: any, symbols: string[]): Promise<Record<string, YahooStats>> {
+  const days = recentSessions(new Date(), 30).slice(0, 14);
+  const alt = (s: string) => s.replace(/-/g, ".");
+  const { data, error } = await supabase.rpc("massive_session_subset", { session_dates: days, ticker_symbols: [...new Set(symbols.flatMap((s) => [s, alt(s)]))] });
+  if (error || (data ?? []).length < days.length) return {};
+  const ordered = [...(data as { session_date: string; bars: Record<string, SessionBar> }[])].sort((a, b) => String(a.session_date).localeCompare(String(b.session_date)));
+  const out: Record<string, YahooStats> = {};
+  for (const s of symbols) {
+    const bars = ordered.flatMap((d) => { const b = d.bars?.[s] ?? d.bars?.[alt(s)]; return b ? [b] : []; });
+    if (bars.length < days.length - 1) continue; // gaps (halts, new listings): let Yahoo decide
+    const st = statsFromBars(bars);
+    if (st) out[s] = { ...st, source: "massive" };
+  }
+  return out;
 }
 
 async function fetchYahooBatch(symbols: string[]): Promise<Record<string, YahooStats>> {
@@ -190,6 +214,15 @@ Deno.serve(async (req) => {
       };
 
       const tickStart = Date.now();
+      // The current live list (name, industry, market cap) — reused for stocks that stay comfortably in it.
+      const liveBy = new Map<string, { company_name: string | null; sector: string | null; market_cap: number | null; qualified_at: string | null }>();
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await supabase.from("qualified_rs_universe").select("symbol, company_name, sector, market_cap, qualified_at").range(from, from + 999);
+        if (error || !data?.length) break;
+        for (const r of data as any[]) liveBy.set(String(r.symbol).toUpperCase(), r);
+        if (data.length < 1000) break;
+      }
+      let reused = 0;
       let totalProcessed = 0;
       let totalQualified = 0;
       let rateLimited = false;
@@ -200,8 +233,10 @@ Deno.serve(async (req) => {
         const claimedSymbols: string[] = (claimed ?? []).map((r: any) => r.symbol);
         if (claimedSymbols.length === 0) break;
 
-        // ---- Stage 1: Yahoo in parallel for the whole batch ----
-        const yahooMap = await fetchYahooBatch(claimedSymbols);
+        // ---- Stage 1: saved whole-market days first, Yahoo in parallel for the rest ----
+        const yahooMap = await massiveStats(supabase, claimedSymbols).catch(() => ({} as Record<string, YahooStats>));
+        const needYahoo = claimedSymbols.filter((s) => !yahooMap[s]);
+        if (needYahoo.length) Object.assign(yahooMap, await fetchYahooBatch(needYahoo));
 
         // Pre-filter on Yahoo data so we only spend Finnhub calls on candidates
         const skipUpdates: string[] = [];
@@ -231,14 +266,25 @@ Deno.serve(async (req) => {
               .update({ status: "pending" })
               .eq("status", "processing")
               .in("symbol", remaining);
-            return await finalize({ batch: totalProcessed, qualified: totalQualified, message: "deadline" });
+            return await finalize({ batch: totalProcessed, qualified: totalQualified, reusedProfiles: reused, message: "deadline" });
           }
           const y = yahooMap[sym];
           try {
-            const profRes = await fetch(`https://finnhub.io/api/v1/stock/profile2?symbol=${sym}&token=${FINNHUB_KEY}`);
-            if (profRes.status === 429) { rateLimited = true; break; }
-            const prof = await profRes.json();
-            await sleep(FINNHUB_DELAY_MS);
+            // Already in the live list with a market cap well above the minimum (checked in the last
+            // 30 days): reuse its name, industry and market cap instead of asking Finnhub again.
+            const known = liveBy.get(sym);
+            const reuse = known && known.market_cap != null && Number(known.market_cap) >= Math.max(1, FILTERS.MIN_MARKET_CAP_M) * 1.5
+              && known.qualified_at && Date.now() - Date.parse(known.qualified_at) < 30 * 86400_000;
+            let prof: any;
+            if (reuse) {
+              prof = { name: known!.company_name, finnhubIndustry: known!.sector, marketCapitalization: Number(known!.market_cap), exchange: "" };
+              reused++;
+            } else {
+              await paceApi("finnhub", false, 20_000); // shared allowance with the rest of the app
+              const profRes = await fetch(`https://finnhub.io/api/v1/stock/profile2?symbol=${sym}&token=${FINNHUB_KEY}`);
+              if (profRes.status === 429) { rateLimited = true; break; }
+              prof = await profRes.json();
+            }
 
             const exch = String(prof?.exchange ?? "").toUpperCase();
             const isOtc =
@@ -299,7 +345,7 @@ Deno.serve(async (req) => {
         }
       }
 
-      return await finalize({ batch: totalProcessed, qualified: totalQualified });
+      return await finalize({ batch: totalProcessed, qualified: totalQualified, reusedProfiles: reused });
     } finally {
       try { await supabase.rpc("release_universe_scan_lock"); } catch (_) {}
     }

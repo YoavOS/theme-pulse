@@ -2,6 +2,8 @@ import { cachedTradyticsCalendar } from "../_shared/tradytics.ts";
 import { mergeReportPairs } from "../_shared/earningsCalendar.ts";
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 import { corsHeaders } from "../_shared/cors.ts";
+import { localHistory, monthsBefore, toYBars, weeklyFromDaily } from "../_shared/localBars.ts";
+import { nyNow } from "../_shared/usMarketDates.ts";
 import { classifyStage, completedWeeks, lastWeekOpen, mergeWeeks, weekKey, type Stage, type WeeklyBar } from "../_shared/stageEngine.ts";
 import { detectBase, finalizeBase, type BaseFeatures, type DailyBar } from "../_shared/baseEngine.ts";
 import { logSignals, type BaseLogInfo } from "../_shared/signalLog.ts";
@@ -98,9 +100,23 @@ async function fetchDaily(symbol: string, range = "6mo"): Promise<DailyBar[] | n
 // Benchmark cached per warm instance (10 min).
 type Bench = { at: number; raw: WeeklyBar[]; bars: WeeklyBar[]; stage: Stage | null; substage: string | null; liveBars: WeeklyBar[]; liveStage: Stage | null };
 let benchCache: Bench | null = null;
-async function getBench(): Promise<Bench> {
+/** Weekly (5 years, built from the saved daily prices) and the last 6 months of daily bars, per stock.
+ *  Stocks without complete saved prices are left out; the scan downloads those from Yahoo as before. */
+async function savedPrices(db: SupabaseClient, symbols: string[]) {
+  const today = nyNow().date, dailyFrom = monthsBefore(today, 6);
+  const h = await localHistory(db, symbols, monthsBefore(today, 60), { deadline: Date.now() + 40_000 });
+  const weekly = new Map<string, WeeklyBar[]>(), daily = new Map<string, DailyBar[]>();
+  for (const [s, bars] of h.bars) {
+    weekly.set(s, weeklyFromDaily(bars));
+    daily.set(s, toYBars(bars.filter((b) => b.d >= dailyFrom)) as DailyBar[]);
+  }
+  return { weekly, daily };
+}
+
+async function getBench(db?: SupabaseClient): Promise<Bench> {
   if (benchCache && Date.now() - benchCache.at < 10 * 60_000) return benchCache;
-  const raw = await fetchWeekly(BENCH);
+  const saved = db ? (await savedPrices(db, [BENCH]).catch(() => null))?.weekly.get(BENCH) : undefined;
+  const raw = saved?.length ? saved : await fetchWeekly(BENCH);
   const bars = raw ? completedWeeks(raw) : [];
   const r = bars.length ? classifyStage(bars, null, null) : null;
   // The unfinished week (Mon–Fri), for the "this week so far" view.
@@ -295,7 +311,8 @@ Deno.serve(async (req) => {
 
     if (action === "chunk") {
       const symbols = [...new Set((body.symbols ?? []).map((s) => String(s).toUpperCase().trim()).filter(Boolean))].slice(0, MAX_CHUNK);
-      const bench = await getBench();
+      const bench = await getBench(db);
+      const saved = await savedPrices(db, symbols.filter((s) => s !== BENCH)).catch(() => ({ weekly: new Map<string, WeeklyBar[]>(), daily: new Map<string, DailyBar[]>() }));
       const rows: Record<string, unknown>[] = [];
       const baseRows: Record<string, unknown>[] = [];
       const failed: string[] = [];
@@ -333,12 +350,12 @@ Deno.serve(async (req) => {
       const worker = async () => {
         while (cursor < symbols.length) {
           const sym = symbols[cursor++];
-          const raw = sym === BENCH ? bench.bars : await fetchWeekly(sym);
+          const raw = sym === BENCH ? bench.bars : saved.weekly.get(sym) ?? await fetchWeekly(sym);
           let bars = raw ? (sym === BENCH ? raw : completedWeeks(raw)) : null;
           if (bars && sym !== BENCH && lastWeekOf(bars) > lastWeekOf(bench.bars) && !benchRefreshed) {
             benchRefreshed = true;
             benchCache = null;
-            const nb = await getBench();
+            const nb = await getBench(db);
             if (nb.bars.length) Object.assign(bench, nb);
           }
           if (bars && sym !== BENCH && bench.bars.length) {
@@ -347,7 +364,8 @@ Deno.serve(async (req) => {
           }
           const r = bars ? classifyStage(bars, sym === BENCH ? null : bench.bars, bench.stage) : null;
           if (!r) { failed.push(sym); continue; }
-          // Daily bars: Full Scan cache first, otherwise one daily call (never fatal).
+          // Daily bars: saved prices, then the Full Scan cache, otherwise one daily call (never fatal).
+          if (saved.daily.has(sym)) dailyBy.set(sym, saved.daily.get(sym)!);
           if (sym !== BENCH && !dailyBy.has(sym)) {
             try { const d = await fetchDaily(sym); if (d?.length) dailyBy.set(sym, d); } catch { /* ignore */ }
           }
@@ -428,7 +446,7 @@ Deno.serve(async (req) => {
         const { error } = await db.from("stock_bases").delete().in("symbol", noBase);
         if (error && !isMissingTable(error)) console.warn("stock_bases cleanup failed", error.message);
       }
-      return json({ ok: true, processed: rows.length, bases: basesStored, failed, market: { stage: bench.stage, substage: bench.substage } });
+      return json({ ok: true, processed: rows.length, bases: basesStored, failed, fromSavedPrices: saved.weekly.size, market: { stage: bench.stage, substage: bench.substage } });
     }
 
     if (action === "market_symbols") {

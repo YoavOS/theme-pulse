@@ -1,5 +1,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 import { corsHeaders } from "../_shared/cors.ts";
+import { localHistory, monthsBefore, toYBars } from "../_shared/localBars.ts";
+import { nyNow } from "../_shared/usMarketDates.ts";
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
 const CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -284,8 +286,16 @@ Deno.serve(async (req) => {
           ? ["2y", "5y"] as const
           : ["5y"] as const;
 
+    // The saved daily prices first (complete through the latest session) — no download. Same history
+    // length the cache path prefers (1 year for short settings: a longer warm-up steadies the EMA).
+    const months = preferredRange === "5y" ? 60 : preferredRange === "2y" ? 24 : 12;
+    const saved = await localHistory(sb, symbols, monthsBefore(nyNow().date, months), { deadline: startedAt + 40_000 }).catch(() => null);
+    for (const [s, bars] of saved?.bars ?? []) {
+      if (bars.length >= minBarsNeeded) rows.set(s, computeRow(s, toYBars(bars), minGainPct, minPeriod, emaLength, timeframe, "cache", gainStart));
+    }
+
     for (const period of periods) {
-      const missing = symbols.filter((s) => !cacheHits.has(s));
+      const missing = symbols.filter((s) => !cacheHits.has(s) && !rows.has(s));
       if (missing.length === 0) break;
       for (let i = 0; i < missing.length; i += 500) {
         const slice = missing.slice(i, i + 500);
@@ -307,7 +317,7 @@ Deno.serve(async (req) => {
 
     for (const symbol of symbols) {
       const cached = cacheHits.get(symbol);
-      if (cached?.length) rows.set(symbol, computeRow(symbol, cached, minGainPct, minPeriod, emaLength, timeframe, "cache", gainStart));
+      if (cached?.length && !rows.has(symbol)) rows.set(symbol, computeRow(symbol, cached, minGainPct, minPeriod, emaLength, timeframe, "cache", gainStart));
     }
 
     const missing = symbols.filter((symbol) => !rows.has(symbol));
@@ -370,6 +380,7 @@ Deno.serve(async (req) => {
       timeframe,
       gainStart,
       cacheHits: cacheHits.size,
+      savedPrices: saved?.bars.size ?? 0,
       fetched,
       partial: allRows.some((row) => row.error === "not_processed"),
       rows: qualifyingRows,

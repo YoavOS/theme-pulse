@@ -1,5 +1,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
-import { getHistoricalData, HistoricalResult, YahooPeriod } from "../_shared/yahooHistory.ts";
+import { buildResultFromOhlc, getHistoricalData, HistoricalResult, YahooPeriod } from "../_shared/yahooHistory.ts";
+import { localHistory, monthsBefore, nyDate, toYBars } from "../_shared/localBars.ts";
+import { nyNow } from "../_shared/usMarketDates.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -7,7 +9,8 @@ const corsHeaders = {
 };
 
 const PERIODS: YahooPeriod[] = ["5d", "1mo", "3mo", "6mo"];
-const BATCH_PER_INVOCATION = 15;
+// Saved prices make a batch cheap, so one call handles 100 stocks (was 15 with 4 Yahoo downloads each).
+const BATCH_PER_INVOCATION = 100;
 const HISTORY_BATCH_SIZE = 5;
 
 function toNumberOrNull(value: unknown): number | null {
@@ -36,13 +39,13 @@ function derive1dReturn(history: HistoricalResult | undefined): number | null {
  */
 function computeRsNewHigh(
   stockBars: { ts: number; close: number | null }[],
-  spyByTs: Map<number, number>,
+  spyByDay: Map<string, number>,
   windowBars: number,
 ): { hit: boolean; daysAgo: number | null } {
   const aligned: { close: number; rs: number }[] = [];
   for (const b of stockBars) {
     if (b.close === null || b.close <= 0) continue;
-    const sp = spyByTs.get(b.ts);
+    const sp = spyByDay.get(nyDate(b.ts));
     if (!sp || sp <= 0) continue;
     aligned.push({ close: b.close, rs: b.close / sp });
   }
@@ -96,39 +99,23 @@ Deno.serve(async (req) => {
     const symbols = universe.map((u) => u.symbol);
     const historySymbols = [...symbols, "SPY"];
 
-    await supabase
-      .from("yahoo_history_cache")
-      .delete()
-      .in("symbol", historySymbols)
-      .in("period", PERIODS);
-
+    // One 6-month daily series per stock; the 1-week, 1-month and 3-month returns are slices of it
+    // (exactly how the Yahoo helper derives them). Saved prices first, Yahoo only for the rest.
     const historyBySymbol = new Map<string, Record<YahooPeriod, HistoricalResult>>();
-    for (const sym of historySymbols) {
-      historyBySymbol.set(sym, {} as Record<YahooPeriod, HistoricalResult>);
-    }
-
-    for (let i = 0; i < historySymbols.length; i += HISTORY_BATCH_SIZE) {
-      const slice = historySymbols.slice(i, i + HISTORY_BATCH_SIZE);
-      const periodResults = await Promise.all(
-        PERIODS.map((period) =>
-          Promise.all(
-            slice.map(async (sym) => ({
-              sym,
-              period,
-              result: await getHistoricalData(supabase, sym, period, {
-                skipCache: true,
-                skipEod: true,
-              }),
-            })),
-          ),
-        ),
-      );
-
-      for (const periodGroup of periodResults) {
-        for (const { sym, period, result } of periodGroup) {
-          historyBySymbol.get(sym)![period] = result;
-        }
-      }
+    const setAll = (sym: string, six: HistoricalResult) => {
+      const rec = {} as Record<YahooPeriod, HistoricalResult>;
+      for (const p of PERIODS) rec[p] = p === "6mo" ? six : buildResultFromOhlc(sym, p, six.ohlc, six.source, six.fetchedAt);
+      historyBySymbol.set(sym, rec);
+    };
+    // Yahoo's 6-month range starts on the first trading day on or after the same date 6 months ago.
+    const start = monthsBefore(nyNow().date, 6);
+    const local = await localHistory(supabase, historySymbols, start, { deadline: Date.now() + 60_000 });
+    const now = new Date().toISOString();
+    for (const [sym, bars] of local.bars) setAll(sym, buildResultFromOhlc(sym, "6mo", toYBars(bars), "eod", now));
+    for (let i = 0; i < local.missing.length; i += HISTORY_BATCH_SIZE) {
+      const slice = local.missing.slice(i, i + HISTORY_BATCH_SIZE);
+      const results = await Promise.all(slice.map((sym) => getHistoricalData(supabase, sym, "6mo", { skipCache: true, skipEod: true })));
+      slice.forEach((sym, k) => setAll(sym, results[k]));
     }
 
     const history5d = Object.fromEntries(historySymbols.map((sym) => [sym, historyBySymbol.get(sym)?.["5d"]])) as Record<string, HistoricalResult | undefined>;
@@ -144,10 +131,10 @@ Deno.serve(async (req) => {
       "6mo": history6m.SPY?.returnPct ?? null,
     };
 
-    // SPY closes indexed by ts for RS-line construction (6mo == full series).
-    const spyByTs = new Map<number, number>();
+    // SPY closes by New York date for RS-line construction (6mo == full series).
+    const spyByDay = new Map<string, number>();
     for (const b of history6m.SPY?.ohlc ?? []) {
-      if (b.close !== null && b.close > 0) spyByTs.set(b.ts, b.close);
+      if (b.close !== null && b.close > 0) spyByDay.set(nyDate(b.ts), b.close);
     }
 
 
@@ -188,8 +175,8 @@ Deno.serve(async (req) => {
 
       // RS New High Before Price — derived from existing 6mo OHLC, no extra storage.
       const stockBars6m = semiAnnualHistory?.ohlc ?? [];
-      const nh20 = computeRsNewHigh(stockBars6m, spyByTs, 20);
-      const nh6m = computeRsNewHigh(stockBars6m, spyByTs, 9999);
+      const nh20 = computeRsNewHigh(stockBars6m, spyByDay, 20);
+      const nh6m = computeRsNewHigh(stockBars6m, spyByDay, 9999);
 
       updates.push({
         symbol: sym,
@@ -223,6 +210,8 @@ Deno.serve(async (req) => {
         total: count ?? 0,
         next_offset: done ? null : nextOffset,
         batch_size: universe.length,
+        from_saved_prices: local.bars.size,
+        from_yahoo: local.missing.length,
       }),
       { headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );

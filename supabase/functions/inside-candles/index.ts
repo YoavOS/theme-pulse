@@ -12,6 +12,8 @@
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 import { corsHeaders } from "../_shared/cors.ts";
+import { localHistory, monthsBefore, toYBars } from "../_shared/localBars.ts";
+import { nyNow } from "../_shared/usMarketDates.ts";
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
 const CACHE_MAX_AGE_MS = 12 * 60 * 60 * 1000; // 12h — inside-candle state can change intraday
@@ -144,10 +146,14 @@ Deno.serve(async (req) => {
     const rows = new Map<string, Row>();
     const cacheHits = new Map<string, OHLCBar[]>();
 
+    // The saved daily prices first (complete through the latest session) — no download.
+    const saved = await localHistory(sb, symbols, monthsBefore(nyNow().date, 6), { deadline: startedAt + 40_000 }).catch(() => null);
+    for (const [s, bars] of saved?.bars ?? []) rows.set(s, computeFlags(s, toYBars(bars), "cache"));
+
     // Read cached OHLC in chunks — 3mo is enough for daily/weekly/monthly inside bars,
     // then fall back to richer 6mo/1y rows if already warmed by other scans.
     for (const period of ["3mo", "6mo", "1y"] as const) {
-      const missing = symbols.filter(s => !cacheHits.has(s));
+      const missing = symbols.filter(s => !cacheHits.has(s) && !rows.has(s));
       if (missing.length === 0) break;
       for (let i = 0; i < missing.length; i += 500) {
         const slice = missing.slice(i, i + 500);
@@ -164,7 +170,7 @@ Deno.serve(async (req) => {
     }
     for (const s of symbols) {
       const c = cacheHits.get(s);
-      if (c?.length) rows.set(s, computeFlags(s, c, "cache"));
+      if (c?.length && !rows.has(s)) rows.set(s, computeFlags(s, c, "cache"));
     }
 
     // Fetch missing from Yahoo (throttled, deadline-aware).
@@ -195,6 +201,7 @@ Deno.serve(async (req) => {
     return json({
       total: symbols.length,
       cacheHits: cacheHits.size,
+      savedPrices: saved?.bars.size ?? 0,
       fetched,
       partial: resultRows.some(r => r.error === "not_processed"),
       rows: resultRows,

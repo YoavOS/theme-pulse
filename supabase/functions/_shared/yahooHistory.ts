@@ -58,10 +58,11 @@ function periodCutoffSeconds(period: YahooPeriod): number {
 // We always persist a single "6mo" row per symbol and derive 1d/5d/1mo/3mo/ytd
 // from it. "1y" still gets its own row because it needs a longer history.
 function storagePeriodFor(p: YahooPeriod): YahooPeriod {
-  return p === "1y" ? "1y" : "6mo";
+  // Year-to-date needs the 1-year history: late in the year the 6-month window starts after January 1.
+  return p === "1y" || p === "ytd" ? "1y" : "6mo";
 }
 
-function buildResultFromOhlc(symbol: string, period: YahooPeriod, ohlc: OHLCBar[], source: HistoricalResult["source"], fetchedAt: string): HistoricalResult {
+export function buildResultFromOhlc(symbol: string, period: YahooPeriod, ohlc: OHLCBar[], source: HistoricalResult["source"], fetchedAt: string): HistoricalResult {
   if (period === storagePeriodFor(period)) {
     // Full window — no slicing.
     const start = ohlc.find(b => b.close !== null)?.close ?? null;
