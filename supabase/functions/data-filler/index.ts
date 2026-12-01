@@ -281,12 +281,16 @@ Deno.serve(async (req) => {
     const action = body.action ?? "plan";
     const skip = Array.isArray(body.skip) ? body.skip.map(String) : [];
     if (action === "plan") return json(await plan(db, skip));
-    if (action === "earnings-bulk") return json(await earningsBulk(db));
-    if (action === "earnings-each") return json(await earningsEach(db));
-    if (action === "sessions") return json(await sessions(db));
-    if (action === "prices") return json(await prices(db, (body.symbols ?? []).map((s) => String(s).toUpperCase())));
-    if (action === "stages") return json(await stages(db, (body.symbols ?? []).map((s) => String(s).toUpperCase())));
-    return json({ ok: false, error: "unknown action" }, 400);
+    const symbols = (body.symbols ?? []).map((s) => String(s).toUpperCase());
+    const result = action === "earnings-bulk" ? await earningsBulk(db)
+      : action === "earnings-each" ? await earningsEach(db)
+      : action === "sessions" ? await sessions(db)
+      : action === "prices" ? await prices(db, symbols)
+      : action === "stages" ? await stages(db, symbols) : null;
+    if (!result) return json({ ok: false, error: "unknown action" }, 400);
+    // one line per step in the backend log (local/logs/backend-*.log), to check a run afterwards
+    console.log("data-filler " + action + " " + JSON.stringify({ ...result, ran: undefined }));
+    return json(result);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     console.error("data-filler", msg);
