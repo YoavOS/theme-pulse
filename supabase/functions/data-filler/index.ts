@@ -108,6 +108,8 @@ async function plan(db: SupabaseClient, skip: string[]) {
   const ready = (m: Map<string, Attempt>) => (s: string) => mayTryAgain(m.get(s));
 
   const missingNext = symbols.filter((s) => needsNext(spBy.get(s), today));
+  // company-by-company lookups also cover a missing last report date (one request gives both)
+  const missingDates = symbols.filter((s) => { const r = spBy.get(s); return needsNext(r, today) || (!!r && !validDay(r.last_report)); });
   const missingIndustry = symbols.filter((s) => { const c = clsBy.get(s); return !c || !c.industry; });
   const missingStage = symbols.filter((s) => !stageSet.has(s));
   const behind = symbols.filter((s) => { const d = barsBy.get(s); return !d || d < session; });
@@ -115,7 +117,7 @@ async function plan(db: SupabaseClient, skip: string[]) {
   const gaps: Gaps = {
     universe: symbols.length,
     nextEarnings: missingNext.length,
-    nextEarningsReady: missingNext.filter(ready(aNext)).length,
+    nextEarningsReady: missingDates.filter(ready(aNext)).length,
     lastEarnings: symbols.filter((s) => { const r = spBy.get(s); return !!r && !validDay(r.last_report); }).length,
     industry: missingIndustry.length,
     industryReady: missingIndustry.filter((s) => { const c = clsBy.get(s); return !c || c.status === "pending" || c.status === "needs_ai"; }).length,
@@ -210,7 +212,7 @@ async function earningsEach(db: SupabaseClient) {
   const today = nyNow().date;
   const [symbols, sp, prev] = await Promise.all([universe(db), fetchAll<Sp>(db, "superperformance_stocks", "symbol, next_report, last_report"), attempts(db, "next")]);
   const rows = new Map(sp.map((r) => [r.symbol, r]));
-  const todo = symbols.filter((s) => needsNext(rows.get(s), today) && mayTryAgain(prev.get(s)));
+  const todo = symbols.filter((s) => { const r = rows.get(s); return (needsNext(r, today) || (!!r && !validDay(r.last_report))) && mayTryAgain(prev.get(s)); });
   const found = new Map<string, { next: string | null; last: string | null }>(), ok: string[] = [], missed: string[] = [];
   let checked = 0;
   for (const s of todo) {
@@ -224,7 +226,9 @@ async function earningsEach(db: SupabaseClient) {
     const next = pickNextDate(today, mine.filter((e) => e.date >= today).map((e) => ({ date: e.date, source: "Finnhub" as const })),
       [last, validDay(known) ? known : null].filter(Boolean).sort().at(-1) ?? null);
     found.set(s, { next, last });
-    (next ? ok : missed).push(s);
+    // done when nothing that was missing is still missing
+    const r = rows.get(s);
+    ((next || !needsNext(r, today)) && (last || validDay(r?.last_report)) ? ok : missed).push(s);
   }
   const saved = await saveDates(db, rows, found, today);
   await recordAttempts(db, "next", ok, missed, prev);

@@ -75,7 +75,7 @@ export default function DataFillerButton() {
 
           {g && (
             <table className="mt-3 w-full text-[12px]">
-              <thead><tr className="text-[10.5px] uppercase tracking-wide text-muted-foreground"><th className="pb-1 text-start font-medium">What</th><th className="pb-1 text-end font-medium">Missing</th><th className="pb-1 text-end font-medium">Filled now</th></tr></thead>
+              <thead><tr className="text-[10.5px] uppercase tracking-wide text-muted-foreground"><th className="pb-1 text-start font-medium">What</th><th className="pb-1 text-end font-medium">Missing</th><th className="pb-1 text-end font-medium">This run</th></tr></thead>
               <tbody>
                 {ROWS.map((r) => (
                   <tr key={r.key} className="border-t border-border/50" title={r.hint}>
