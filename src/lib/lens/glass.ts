@@ -1,4 +1,4 @@
-import type { LensPayload, Metric } from "@/lib/lens/types";
+import { STAGE_SHORT, type LensPayload, type Metric } from "@/lib/lens/types";
 import { isNumber } from "@/lib/lens/quarterly";
 import { valuationFacts } from "@/lib/lens/tabStories";
 
@@ -152,7 +152,7 @@ export function glass(p: LensPayload, he = false): Glass {
   const stage = p.lifeCycle?.stage;
   if (stage) {
     const young = /start|young|high_growth/.test(stage), old = /decline|mature_stable/.test(stage);
-    add({ key: "stage", weight: 0, lean: "balanced", title: t("Its age", "הגיל שלה"), figure: stage.replace(/_/g, " "), compare: null,
+    add({ key: "stage", weight: 0, lean: "balanced", title: t("Its age", "הגיל שלה"), figure: he ? ({ startup: "סטארט־אפ", young_growth: "צמיחה צעירה", high_growth: "צמיחה גבוהה", mature_growth: "צמיחה בוגרת", mature_stable: "בוגרת ויציבה", decline: "דעיכה" } as Record<string, string>)[stage] ?? stage : STAGE_SHORT[stage] ?? stage, compare: null,
       full: young ? t("Young companies have the longest runway: most of their value is still ahead.", "לחברות צעירות יש את המסלול הארוך ביותר: רוב הערך שלהן עדיין לפניהן.")
         : old ? t("Mature companies throw off cash and can return it to owners — steady beats exciting.", "חברות בוגרות מייצרות מזומן ויכולות להחזיר אותו לבעלים — יציב עדיף על מרגש.")
         : t("In the middle of the life cycle, growth and profits can both be strong at once.", "באמצע מחזור החיים, צמיחה ורווחיות יכולות להיות חזקות בבת אחת."),

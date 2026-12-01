@@ -4,6 +4,9 @@ import { glass, type GlassFact, type Lean } from "@/lib/lens/glass";
 import { Panel, SectionHead } from "./LensUI";
 import { AutoTerms } from "./Term";
 import { useT } from "./TabHeroes";
+import { factChart, type FactChart } from "@/lib/lens/glassSeries";
+import { FactChartView } from "./GlassCharts";
+import { useProvenOne } from "@/hooks/useProvenStrength";
 
 const FULL = "hsl(199 85% 62%)", EMPTY = "hsl(30 90% 60%)";
 const VOTE_KEY = (s: string) => `glass-votes:${s}`;
@@ -31,8 +34,8 @@ function Glass({ level, mine, size = 150 }: { level: number; mine?: number | nul
 
 const leanTone: Record<Lean, string> = { full: FULL, empty: EMPTY, balanced: "hsl(var(--muted-foreground))" };
 
-function FactCard({ f, vote, onVote }: { f: GlassFact; vote: Lean | null; onVote: (v: Lean | null) => void }) {
-  const { t } = useT();
+function FactCard({ f, vote, onVote, chart }: { f: GlassFact; vote: Lean | null; onVote: (v: Lean | null) => void; chart: FactChart | null }) {
+  const { t, he } = useT();
   const leanLabel = { full: t("Leans half full", "נוטה לחצי מלאה"), empty: t("Leans half empty", "נוטה לחצי ריקה"), balanced: f.weight ? t("Balanced", "מאוזן") : t("Context", "הקשר") }[f.lean];
   const side = (which: "full" | "empty") => {
     const on = vote === which, c = which === "full" ? FULL : EMPTY;
@@ -56,7 +59,10 @@ function FactCard({ f, vote, onVote }: { f: GlassFact; vote: Lean | null; onVote
         {f.compare && <span className="text-xs text-muted-foreground"><AutoTerms text={f.compare} /></span>}
         <span className="ms-auto rounded-full border px-2 py-0.5 text-[11px]" style={{ color: leanTone[f.lean], borderColor: leanTone[f.lean] }} title={f.why}>{leanLabel}</span>
       </div>
-      <div className="grid gap-2 md:grid-cols-2">{side("full")}{side("empty")}</div>
+      <div className={chart ? "grid gap-3 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]" : ""}>
+        {chart && <FactChartView c={chart} he={he} />}
+        <div className={`grid gap-2 ${chart ? "content-start" : "md:grid-cols-2"}`}>{side("full")}{side("empty")}</div>
+      </div>
       <p className="mt-2 text-xs text-muted-foreground"><span className="font-semibold text-foreground/80">{t("What would settle it: ", "מה יכריע: ")}</span><AutoTerms text={f.settle} /></p>
     </section>
   );
@@ -66,6 +72,10 @@ function FactCard({ f, vote, onVote }: { f: GlassFact; vote: Lean | null; onVote
 export default function GlassView({ p }: { p: LensPayload }) {
   const { he, t } = useT();
   const g = useMemo(() => glass(p, he), [p, he]);
+  // ten years of returns, margins and capital turnover (the same record as the Company story's track record)
+  const proven = useProvenOne(p.symbol);
+  const years = proven.row?.series ?? null, hurdle = proven.row?.hurdle ?? null;
+  const charts = useMemo(() => Object.fromEntries(g.facts.map((f) => [f.key, factChart(p, f.key, years, hurdle, he)])), [g, p, years, hurdle, he]);
   const [votes, setVotes] = useState<Record<string, Lean>>({});
   useEffect(() => { try { setVotes(JSON.parse(localStorage.getItem(VOTE_KEY(p.symbol)) ?? "{}")); } catch { setVotes({}); } }, [p.symbol]);
   const vote = (key: string, v: Lean | null) => setVotes((cur) => {
@@ -107,8 +117,8 @@ export default function GlassView({ p }: { p: LensPayload }) {
           `בחרת נגד המספרים ב: ${disagree.map((f) => f.title).join(", ")}. זה לגיטימי — אבל שם הסיפור שלך צריך הכי הרבה ראיות.`)} /></p>}
       </section>
 
-      <SectionHead title={t("Fact by fact", "עובדה אחרי עובדה")} subtitle={t("Each fact with both readings. The badge shows which way the number leans (hover it for the rule); click the reading you find more convincing to fill your own glass.", "כל עובדה עם שתי הקריאות. התג מראה לאן המספר נוטה (מעבירים עליו את העכבר לכלל); לוחצים על הקריאה המשכנעת יותר כדי למלא את הכוס שלך.")} />
-      <div className="space-y-3">{g.facts.map((f) => <FactCard key={f.key} f={f} vote={votes[f.key] ?? null} onVote={(v) => vote(f.key, v)} />)}</div>
+      <SectionHead title={t("Fact by fact", "עובדה אחרי עובדה")} subtitle={t("Each fact with its history on the left and both readings beside it. The badge shows which way the number leans (hover it for the rule); click the reading you find more convincing to fill your own glass.", "כל עובדה עם ההיסטוריה שלה ושתי הקריאות לידה. התג מראה לאן המספר נוטה (מעבירים עליו את העכבר לכלל); לוחצים על הקריאה המשכנעת יותר כדי למלא את הכוס שלך.")} />
+      <div className="space-y-3">{g.facts.map((f) => <FactCard key={f.key} f={f} chart={charts[f.key] ?? null} vote={votes[f.key] ?? null} onVote={(v) => vote(f.key, v)} />)}</div>
 
       <SectionHead title={t("Test the optimist's story: possible, plausible, probable", "בוחנים את הסיפור האופטימי: אפשרי, סביר, צפוי")} subtitle={t("Damodaran's three questions for any story — the higher the bar, the more evidence it needs.", "שלוש השאלות של דמודרן לכל סיפור — ככל שהרף גבוה יותר, נדרשות יותר ראיות.")} />
       <div className="grid gap-4 md:grid-cols-3">
