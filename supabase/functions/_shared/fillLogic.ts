@@ -24,6 +24,20 @@ export function pickNextDate(today: string, candidates: DateCandidate[], lastRep
   return ok[0]?.date ?? null;
 }
 
+/** Last report date from SEC filings: the newest 8-K with item 2.02 ("Results of Operations") in the
+ *  last 200 days. Companies file it the day they publish results, so its filing date is the report date. */
+export function lastFromSecFilings(today: string, recent: { form?: string[]; filingDate?: string[]; items?: string[] } | undefined): string | null {
+  if (!recent?.form) return null;
+  let best: string | null = null;
+  recent.form.forEach((form, i) => {
+    const filed = recent.filingDate?.[i] ?? "";
+    if (form !== "8-K" || !/(?:^|,\s*)2\.02(?:,|$)/.test(recent.items?.[i] ?? "") || !/^\d{4}-\d{2}-\d{2}$/.test(filed)) return;
+    if (filed > today || filed < addDays(today, -200)) return;
+    if (!best || filed > best) best = filed;
+  });
+  return best;
+}
+
 /** Last report date: the newest past date that came with actual results. */
 export function pickLastDate(today: string, rows: { date: string; hasActual: boolean }[]): string | null {
   return rows.filter((r) => r.hasActual && /^\d{4}-\d{2}-\d{2}$/.test(r.date) && r.date <= today && r.date >= addDays(today, -200))
@@ -59,7 +73,7 @@ export function recentSessions(now = new Date(), days = 45) {
 export interface Gaps {
   universe: number;
   nextEarnings: number; nextEarningsReady: number;
-  lastEarnings: number;
+  lastEarnings: number; lastEarningsReady: number;
   industry: number; industryReady: number;
   stage: number; stageReady: string[];
   longRecord: number; longRecordReady: number; noAnnualFilings: number;
@@ -79,6 +93,8 @@ export function planTasks(g: Gaps, opts: { bulkFresh: boolean; skip: string[]; f
     add({ id: "earnings-bulk", fn: "data-filler", body: { action: "earnings-bulk" }, label: "Reading the whole earnings calendar", labelHe: "קוראים את כל לוח הדוחות" });
   if (opts.finnhub && g.nextEarningsReady)
     add({ id: "earnings-each", fn: "data-filler", body: { action: "earnings-each" }, label: `Earnings dates, company by company (${g.nextEarningsReady} to check)`, labelHe: `תאריכי דוחות, חברה אחר חברה (נותרו ${g.nextEarningsReady})` });
+  if (g.lastEarningsReady)
+    add({ id: "last-sec", fn: "data-filler", body: { action: "last-sec" }, label: `Last report dates from SEC earnings filings (${g.lastEarningsReady} to check)`, labelHe: `תאריכי הדוח האחרון מדיווחי SEC (${g.lastEarningsReady} לבדיקה)` });
   if (opts.massive && g.marketSessions.length)
     add({ id: "sessions", fn: "data-filler", body: { action: "sessions" }, label: `Whole-market prices for ${g.marketSessions.length} day(s)`, labelHe: `מחירי כל השוק ל־${g.marketSessions.length} ימים` });
   if (g.pricesReady.length)
