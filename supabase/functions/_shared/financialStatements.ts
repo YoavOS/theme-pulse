@@ -11,31 +11,76 @@ export interface StatementPeriod {
   nii?: number | null; nonii?: number | null; nonIntExp?: number | null; provision?: number | null; pretax?: number | null;
 }
 const fields = { revenue:"revenue", cost:"costOfRevenue", gross:"grossProfit", restaurantCosts:"restaurantCosts", operating:"operatingIncome", net:"netIncome", tax:"tax", rnd:"rnd", sga:"sga", ocf:"ocf", capex:"capex", sbc:"sbc", nii:"netInterestIncome", nonii:"noninterestIncome", nonIntExp:"noninterestExpense", provision:"provision", pretax:"pretax" } as const;
+const amount = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+
+function withTrailingStatement(quarters: StatementPeriod[]): StatementPeriod[] {
+  const recent = quarters.slice(0,4);
+  if (recent.length < 4 || !consecutiveQuarters(recent)) return quarters;
+  const first = recent[0];
+  const trailing = { id:"ttm:" + first.end, end:first.end, kind:"ttm", shares:first.shares } as StatementPeriod;
+  for (const key of Object.keys(fields) as (keyof typeof fields)[]) {
+    const values = recent.map(row=>row[key]);
+    trailing[key] = values.every(amount) ? values.reduce((sum, value)=>sum+value,0) : null;
+  }
+  return [trailing,...quarters];
+}
+
 export function statements(h: CompanyHistory): StatementPeriod[] {
-  const build = (qs: QuarterRow[], kind: "ttm" | "quarter"): StatementPeriod => {
-    const row: any = { id: kind + ":" + qs[0].end, end: qs[0].end, kind, shares: qs[0].shares };
-    if (kind === "quarter") {
-      row.dilutedEPS = qs[0].dilutedEPS ?? null;
-      row.sourceUrl = qs[0].sourceUrl;
-      row.filed = qs[0].filed;
-      const sources = qs[0].fieldSources;
-      if (sources && Object.keys(sources).length) row.fieldSources = Object.fromEntries(Object.entries(fields)
-        .filter(([,field])=>sources[field]).map(([key,field])=>[key,sources[field]]));
+  const quarters = h.quarters.map(q => {
+    const row = {
+      id:"quarter:"+q.end, end:q.end, kind:"quarter", filed:q.filed, sourceUrl:q.sourceUrl,
+      shares:q.shares, dilutedEPS:q.dilutedEPS ?? null,
+    } as StatementPeriod;
+    if (q.fieldSources) row.fieldSources = Object.fromEntries(Object.entries(fields)
+      .filter(([,field])=>q.fieldSources?.[field]).map(([key,field])=>[key,q.fieldSources![field]]));
+    for (const [key, field] of Object.entries(fields) as [keyof typeof fields, keyof QuarterRow["flow"]][]) {
+      const value = q.flow[field];
+      row[key] = amount(value) ? value : null;
     }
-    for (const [key, field] of Object.entries(fields)) {
-      const xs = qs.map(q => q.flow[field as keyof QuarterRow["flow"]]);
-      row[key] = xs.every(x => typeof x === "number" && Number.isFinite(x)) ? (xs as number[]).reduce((a,b)=>a+b,0) : null;
-    }
-    // Accounting identity; retain unknown when neither side is reported.
     if (row.cost === null && row.revenue !== null && row.gross !== null) row.cost = row.revenue-row.gross;
     return row;
+  });
+  return withTrailingStatement(quarters);
+}
+
+export function mergeStatementRelease(periods: StatementPeriod[], release: NonNullable<EarningsRelease["quarter"]>, source: { url:string; filed:string }): StatementPeriod[] {
+  const quarters = periods.filter(row=>row.kind==="quarter");
+  const index = quarters.findIndex(row=>row.end===release.end);
+  if (index < 0 && release.end <= (quarters[0]?.end ?? "")) return periods;
+
+  const reported = {
+    revenue:release.revenue, net:release.netIncome, operating:release.operatingIncome,
+    cost:release.cost, gross:release.gross, rnd:release.rnd, sga:release.sga, tax:release.tax,
+    dilutedEPS:release.dilutedEPS, ocf:release.ocf, capex:release.capex, sbc:release.sbc,
   };
-  const out = h.quarters.map(q=>build([q],"quarter"));
-  if (h.quarters.length >= 4) {
-    const qs=h.quarters.slice(0,4);
-    if(consecutiveQuarters(qs)) out.unshift(build(qs,"ttm"));
+  const existing = quarters[index];
+  // Releases may present a different revenue or profit basis. Keep filing data
+  // whole and only supplement it when the comparable income totals agree.
+  const comparable = (filing:number|null, value:number) => filing === null ||
+    Math.abs(filing-value) <= Math.max(1000, Math.min(500_000, Math.abs(filing)*0.005));
+  if (existing && (!comparable(existing.revenue,release.revenue) || !comparable(existing.net,release.netIncome))) return periods;
+
+  const row: StatementPeriod = existing ? {...existing} : {
+    ...Object.fromEntries(Object.keys(fields).map(key=>[key,null])),
+    id:"quarter:"+release.end, end:release.end, kind:"quarter", filed:source.filed, sourceUrl:source.url, shares:null,
+  } as StatementPeriod;
+  const sources = {...row.fieldSources};
+  let changed = false;
+  for (const key of Object.keys(reported) as (keyof typeof reported)[]) {
+    const value = reported[key];
+    if (row[key] != null || !amount(value)) continue;
+    row[key] = value;
+    const isCashDerived = (key === "ocf" || key === "capex" || key === "sbc") && release.cashDerived?.includes(key);
+    sources[key] = {...source,provider:isCashDerived ? "SEC release and earlier filings" : "SEC earnings release"};
+    changed = true;
   }
-  return out;
+  if (!changed) return periods;
+  row.fieldSources = sources;
+  if (row.cost === null && amount(row.revenue) && amount(row.gross)) row.cost = row.revenue-row.gross;
+  if (row.gross === null && amount(row.revenue) && amount(row.cost)) row.gross = row.revenue-row.cost;
+  if (index >= 0) quarters[index] = row;
+  else quarters.unshift(row);
+  return withTrailingStatement(quarters);
 }
 
 // An issuer often reports cash only year to date. Subtract completed quarters

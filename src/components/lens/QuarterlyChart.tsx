@@ -17,37 +17,44 @@ const count = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFract
 const signed = (v: number) => (v > 0 ? '+' : '') + v.toFixed(1);
 const pct = (v: number | null) => v === null ? '—' : signed(v) + '%';
 
-export function QuarterlyChart({ periods, field, label, currency = 'USD', reports = [], activeReport, compact = false, onExplain }: {
+export function QuarterlyChart({ periods, field, label, currency = 'USD', reports = [], activeReport, compact = false, onExplain, valueFor, showEstimates = true, initialPeriodId }: {
   reports?: QuarterReport[];
   activeReport?: QuarterReport;
   compact?: boolean;
   onExplain?: (ctx: Omit<EarningsAnalysisContext, "symbol">) => void;
   periods: StatementPeriod[];
   currency?: string;
-  field: keyof StatementPeriod;
+  field?: keyof StatementPeriod;
+  valueFor?: (period: StatementPeriod) => number | null;
+  showEstimates?: boolean;
+  initialPeriodId?: string;
   label: string;
 }) {
   const he = useLensLang() === 'he';
   const t = (en: string, hebrew: string) => he ? hebrew : en;
   const [lag, setLag] = useState<1 | 4>(1);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(initialPeriodId ?? null);
   const [hover, setHover] = useState<number | null>(null);
   const all = periods.filter(row => row.kind === 'quarter').sort((a, b) => a.end.localeCompare(b.end));
   const history = chartQuarters(periods, reports, activeReport);
-  const offset = Math.max(0, history.length - (compact ? 6 : 8));
+  const limit = compact ? 6 : 8;
+  const latestStart = Math.max(0, history.length - limit);
+  const initialIndex = history.findIndex(row => row.id === initialPeriodId);
+  const offset = initialIndex < 0 ? latestStart : Math.min(latestStart, Math.max(0, initialIndex - limit + 2));
   const read = (row: StatementPeriod | null) => {
-    const value = row?.[field];
+    const value = row ? valueFor ? valueFor(row) : field ? row[field] : null : null;
     return isNumber(value) ? value : null;
   };
   const profitField = field === 'net' || field === 'operating' || field === 'gross' || field === 'dilutedEPS';
   const lossColor = 'hsl(195, 80%, 64%)';
-  const rows = history.slice(offset).map(quarter => {
+  const estimateField = showEstimates ? field : undefined;
+  const rows = history.slice(offset, offset + limit).map(quarter => {
     const index = all.findIndex(row => row.id === quarter.id);
     const prior = index >= 0 ? comparisonQuarter(all, index, lag) : null;
     const filedValue = read(quarter.period), priorValue = read(prior);
-    const surprise = quarterSurprise(field, quarter.report);
-    const listed = surprise?.estimate == null ? listedQuarterEstimate(field, quarter) : null;
-    const baseline = surprise?.estimate == null && !listed ? quarterBaseline(field, quarter, all) : null;
+    const surprise = estimateField ? quarterSurprise(estimateField, quarter.report) : null;
+    const listed = estimateField && surprise?.estimate == null ? listedQuarterEstimate(estimateField, quarter) : null;
+    const baseline = estimateField && surprise?.estimate == null && !listed ? quarterBaseline(estimateField, quarter, all) : null;
     const forecast = surprise?.estimate ?? listed?.estimate ?? baseline?.estimate ?? null;
     const value = compact ? surprise?.actual ?? filedValue : filedValue ?? surprise?.actual ?? null;
     // Estimates (and beat/miss) are for the provider's figure. For EPS that is usually the company's ADJUSTED
@@ -59,7 +66,7 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
       id: quarter.id, end: quarter.end ?? quarter.report?.date ?? '', fiscal: quarter.end != null,
       value, filedValue, priorEnd: prior?.end, priorValue, surprise, listed, baseline, forecast, index,
       crossover: signCrossover(filedValue, priorValue),
-      rate: index < 0 ? null : quarterGrowth(all, index, field, lag),
+      rate: index < 0 ? null : quarterGrowth(all, index, read, lag),
       lossRate: profitField ? lossChange(filedValue, priorValue) : null,
     };
   });
@@ -67,7 +74,7 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
   const chosen = selectedIndex < 0 ? rows.length - 1 : selectedIndex;
   const detail = rows[chosen];
   const showingLoss = isNumber(detail?.lossRate);
-  const acceleration = detail && detail.index >= 0 ? growthAcceleration(all, detail.index, field, lag, showingLoss ? lossChange : undefined) : null;
+  const acceleration = detail && detail.index >= 0 ? growthAcceleration(all, detail.index, read, lag, showingLoss ? lossChange : undefined) : null;
   const shares = field === 'shares';
   const money = new Intl.NumberFormat('en-US', {style:'currency',currency,notation:'compact',maximumFractionDigits:1});
   const formatAmount = (value: number | null) => field === 'dilutedEPS' && value !== null
@@ -97,7 +104,7 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
   };
   const counts = {beat:0, miss:0, inline:0};
   for (const quarter of history) {
-    const outcome = quarterSurprise(field, quarter.report)?.status;
+    const outcome = estimateField ? quarterSurprise(estimateField, quarter.report)?.status : undefined;
     if (outcome === 'beat' || outcome === 'miss' || outcome === 'inline') counts[outcome]++;
   }
   const matched = counts.beat + counts.miss + counts.inline;
@@ -210,7 +217,7 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
         <bdi className="font-semibold" style={{color:BASELINE_COLOR}}>{baselineLabel} {formatConsensus(detail.forecast)}</bdi>
         {baselineOutcome(detail) && <span className="text-muted-foreground">{baselineOutcome(detail)}</span>}
       </p>}
-      {detail.forecast == null && <p className="mt-1 text-xs text-muted-foreground">{t('Estimate unavailable', 'אין תחזית זמינה')}</p>}
+      {showEstimates && detail.forecast == null && <p className="mt-1 text-xs text-muted-foreground">{t('Estimate unavailable', 'אין תחזית זמינה')}</p>}
       {!compact && <><p className="mt-1 text-xs text-muted-foreground">
         <Term id={lag === 1 ? 'qoq' : 'yoy'}>{baseLabel}</Term>{' · '}<bdi>{detail.priorEnd ?? '—'}</bdi>{' · '}<bdi>{formatAmount(detail.priorValue)}</bdi>
       </p>

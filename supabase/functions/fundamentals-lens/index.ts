@@ -17,7 +17,7 @@ import { cachedEarnings, rememberEarnings } from "../_shared/earningsFacts.ts";
 
 import { companyFinancials, companyClassification } from "../_shared/companyFinancials.ts";
 import { readEarningsRelease, reportingWindow } from "../_shared/earningsRelease.ts";
-import { statements, releaseQuarterCash } from "../_shared/financialStatements.ts";
+import { mergeStatementRelease, releaseQuarterCash } from "../_shared/financialStatements.ts";
 import { lensConnection } from "../_shared/lensConnections.ts";
 import { lensMarketFallback, positive } from "../_shared/lensMarket.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
@@ -189,32 +189,9 @@ async function buildLens(sb: Sb, symbol: string, refresh = false): Promise<LensP
     symbol, company: uRow?.company_name ?? fRow?.company_name ?? shared.company, classification, financial,
     history, market: { price, marketCap, asOf: fresh.cap !== null ? fresh.capDate : capDate ?? null }, secStatus, peers, bench,
   });
-  // An earnings release can precede the structured filing. Show its verified
-  // quarter in Statements while keeping complete filing-based trailing metrics.
-  const release = earningsRelease?.quarter ? releaseQuarterCash(earningsRelease.quarter,history,earningsRelease.filed) : null;
-  const cashSources = release?.cashDerived?.length && earningsRelease
-    ? Object.fromEntries(release.cashDerived.map(field=>[field,{provider:"SEC release and earlier filings",url:earningsRelease.url,filed:earningsRelease.filed}]))
-    : undefined;
-  if (release && earningsRelease && release.end > (history.quarters[0]?.end ?? "")) {
-    const [latest] = statements({ ...history, quarters: [{
-      end: release.end, filed: earningsRelease.filed, sourceUrl: earningsRelease.url, fieldSources:cashSources,
-      shares: null, dilutedEPS: release.dilutedEPS, inst: {}, fallback: [],
-      flow: { revenue: release.revenue, netIncome: release.netIncome, operatingIncome: release.operatingIncome,
-        costOfRevenue: release.cost, grossProfit: release.gross ?? (release.cost == null ? null : release.revenue - release.cost),
-        rnd: release.rnd, sga: release.sga, tax: release.tax, ocf: release.ocf, capex: release.capex, sbc: release.sbc },
-    }] });
-    payload.statements = [latest, ...payload.statements];
-  } else if (release && earningsRelease) {
-    payload.statements = payload.statements.map(row => {
-      if (row.kind !== "quarter" || row.end !== release.end) return row;
-      const rnd = row.rnd ?? release.rnd ?? null, sga = row.sga ?? release.sga ?? null;
-      const dilutedEPS = row.dilutedEPS ?? release.dilutedEPS ?? null;
-      const ocf = row.ocf ?? release.ocf ?? null, capex = row.capex ?? release.capex ?? null, sbc = row.sbc ?? release.sbc ?? null;
-      if (rnd === row.rnd && sga === row.sga && dilutedEPS === row.dilutedEPS && ocf === row.ocf && capex === row.capex && sbc === row.sbc) return row;
-      const filledCash = (["ocf","capex","sbc"] as const).filter(field=>row[field] == null && cashSources?.[field]);
-      const fieldSources = filledCash.length ? {...row.fieldSources,...Object.fromEntries(filledCash.map(field=>[field,cashSources![field]]))} : row.fieldSources;
-      return {...row, rnd, sga, dilutedEPS, ocf, capex, sbc, fieldSources, sourceUrl:row.sourceUrl ?? earningsRelease.url};
-    });
+  if (earningsRelease?.quarter) {
+    const release = releaseQuarterCash(earningsRelease.quarter,history,earningsRelease.filed);
+    payload.statements = mergeStatementRelease(payload.statements,release,earningsRelease);
   }
   payload.connection = lensConnection(history.quarters);
   payload.businessContext = {

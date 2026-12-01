@@ -143,7 +143,7 @@ export function parseReleaseQuarter(html: string, asOf: string | null, filed: st
       cost: cost == null ? undefined : expenseSign * cost,
       gross: find(/^gross (?:profit|income)$/i)?.[0],
       rnd: expense(/^research (?:and|&) development(?: (?:expenses?|costs?))?$/i),
-      sga: expense(/^selling,? general,? (?:and|&) administrative(?: expenses?)?$/i)
+      sga: expense(/^(?:selling|sales),? general,? (?:and|&) administrative(?: expenses?)?$/i)
         ?? (selling !== undefined && admin !== undefined ? selling + admin : undefined),
       tax: expense(/^(?:provision for income taxes|income tax expense|\(benefit\) provision for income taxes|income tax benefit)$/i),
     };
@@ -259,6 +259,16 @@ export function findEarningsFiling(cik: string | number, recent: RecentFilings, 
   return { filed, url: base + document };
 }
 
+export function earningsReleaseExhibit(html: string) {
+  const candidates = new Set<string>();
+  for (const match of html.matchAll(/<tr\b[^>]*>[\s\S]*?<\/tr>/gi)) {
+    const [number, description] = tableRows(match[0])[0] ?? [];
+    if (!/^(?:99|99\.1|99\.01)$/.test(number ?? "") || !/(?:press|earnings|news) release/i.test(description ?? "")) continue;
+    for (const link of match[0].matchAll(/<a\b[^>]*\bhref=["']([\w.-]+\.html?)["']/gi)) candidates.add(link[1]);
+  }
+  return candidates.size === 1 ? [...candidates][0] : null;
+}
+
 export async function readEarningsRelease(source: { filed: string; url: string }, asOf: string): Promise<EarningsRelease> {
   const filing = { ...source, quarter: null };
   const read = async (url: string) => {
@@ -269,13 +279,9 @@ export async function readEarningsRelease(source: { filed: string; url: string }
   };
   try {
     const html = await read(filing.url);
-    const link = tableRows(html).find(row => /^(?:99|99\.1|99\.01)$/.test(row[0] ?? "")
-      && /(?:press|earnings|news) release/i.test(row[1] ?? ""));
-    if (!link) return filing;
-    const exhibit = Array.from(html.matchAll(/<a\b[^>]*\bhref=["']([\w.-]+\.html?)["'][^>]*>([\s\S]*?)<\/a>/gi))
-      .find(match => [link[0], link[1]].includes(plain(match[2])));
+    const exhibit = earningsReleaseExhibit(html);
     if (!exhibit) return filing;
-    const url = new URL(exhibit[1], source.url).href;
+    const url = new URL(exhibit, source.url).href;
     const document = await read(url);
     return { filed: source.filed, url, quarter: parseReleaseQuarter(document, asOf, source.filed), reportDate:releaseDateline(document) };
   } catch {
@@ -286,9 +292,9 @@ export async function readEarningsRelease(source: { filed: string; url: string }
 
 export function releaseDateline(html: string): string | null {
   const opening = htmlToText(html.slice(0,15_000)).replace(/\s+/g," ").trim().slice(0,900);
-  const dateline = opening.match(/(?:[—–-]\s*(?:\((?:BUSINESS WIRE|GLOBE NEWSWIRE|PR NEWSWIRE)\)\s*[—–-]\s*)?|\(\s*)([A-Z][a-z]{2,8}\.?\s+\d{1,2},\s+20\d{2})\s*\)?\s*(?:[—–-]|\()/i);
-  const wire = opening.match(/\b([A-Z][a-z]{2,8}\.?\s+\d{1,2},\s+20\d{2})\s*(?:\/(?:PRNewswire|GLOBE NEWSWIRE)\/|\((?:GLOBE NEWSWIRE|BUSINESS WIRE)\))\s*[—–-]/i);
-  const issuerDate = opening.match(/\b[A-Z][A-Za-z .,'-]+(?:,| \/)\s*([A-Z][a-z]{2,8}\.? \d{1,2}, 20\d{2})\s*[—–-]+\s*.{0,200}\b(?:reports?|announced|issues?)\b/i);
+  const dateline = opening.match(/(?:[—–―-]\s*(?:\((?:BUSINESS WIRE|GLOBE NEWSWIRE|PR NEWSWIRE)\)\s*[—–―-]\s*)?|\(\s*)([A-Z][a-z]{2,8}\.?\s+\d{1,2},\s+20\d{2})\s*\)?\s*(?:[—–―-]|\()/i);
+  const wire = opening.match(/\b([A-Z][a-z]{2,8}\.?\s+\d{1,2},\s+20\d{2})\s*(?:\/(?:PRNewswire|GLOBE NEWSWIRE)\/|\((?:GLOBE NEWSWIRE|BUSINESS WIRE)\))\s*[—–―-]/i);
+  const issuerDate = opening.match(/\b[A-Z][A-Za-z .,'-]+(?:,| \/)\s*([A-Z][a-z]{2,8}\.? \d{1,2}, 20\d{2})\s*[—–―-]+\s*.{0,200}\b(?:reports?|announced|issues?)\b/i);
   const date = dateline?.[1] ?? wire?.[1] ?? issuerDate?.[1];
   const time = date ? Date.parse(date.replace(/\./g, "") + " UTC") : NaN;
   return Number.isFinite(time) ? new Date(time).toISOString().slice(0,10) : null;
