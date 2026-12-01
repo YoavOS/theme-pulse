@@ -6,6 +6,9 @@ const corsHeaders = {
 
 import { createClient, SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 import { getHistoricalData } from "../_shared/yahooHistory.ts";
+import { localHistory, monthsBefore, toYBars } from "../_shared/localBars.ts";
+import { nyNow } from "../_shared/usMarketDates.ts";
+import { perfFromBars, type Perf, type PerfBar } from "../_shared/scanPerf.ts";
 
 const FINNHUB_KEY = Deno.env.get("FINNHUB_API_KEY") || "";
 const TICKERS_PER_CHUNK = 100; // tickers per edge function invocation (Yahoo-first → safe to parallelize)
@@ -17,120 +20,45 @@ function delay(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-function calcPct(start: number, end: number): number {
-  if (start === 0) return 0;
-  return Math.round(((end - start) / start) * 10000) / 100;
-}
-
-// Find the close price N days ago in an OHLC array (closest bar at or before cutoff).
-function closeNDaysAgo(ohlc: { ts: number; close: number | null }[], daysAgo: number): number | null {
-  const cutoff = Math.floor(Date.now() / 1000) - daysAgo * 86400;
-  // Walk backward to find the last bar with ts <= cutoff
-  for (let i = ohlc.length - 1; i >= 0; i--) {
-    if (ohlc[i].ts <= cutoff && ohlc[i].close !== null) return ohlc[i].close as number;
-  }
-  return null;
-}
-
-async function fetchYahooQuote(symbol: string): Promise<{ price: number; prevClose: number } | null> {
-  try {
-    // range=5d gives us several daily closes so we can derive the true
-    // previous-trading-day close from the chart itself.
-    // meta.chartPreviousClose is the close BEFORE the chart window starts
-    // (i.e. ~5 trading days ago for range=5d) — DO NOT use that for 1D perf.
-    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=5d&interval=1d`;
-    const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0", "Accept": "application/json" } });
-    if (!res.ok) return null;
-    const j = await res.json();
-    const r = j?.chart?.result?.[0];
-    const meta = r?.meta;
-    if (!meta) return null;
-    const price = Number(meta.regularMarketPrice);
-
-    // Prefer the actual previous trading-day close from the chart bars.
-    const closes: (number | null)[] = r?.indicators?.quote?.[0]?.close ?? [];
-    const ts: number[] = r?.timestamp ?? [];
-    let prevClose = NaN;
-    // Walk from the end, skipping the current/most-recent bar that matches today's price.
-    for (let i = closes.length - 1; i >= 0; i--) {
-      const c = closes[i];
-      if (c == null) continue;
-      // skip the bar representing the current session
-      if (Number.isFinite(price) && Math.abs(c - price) < 0.0001 && i === closes.length - 1) continue;
-      prevClose = Number(c);
-      break;
-    }
-    // Fallbacks: regularMarketPreviousClose / previousClose are the true prior close.
-    if (!Number.isFinite(prevClose) || !prevClose) {
-      prevClose = Number(meta.regularMarketPreviousClose ?? meta.previousClose);
-    }
-    if (!price || !prevClose || !Number.isFinite(prevClose)) return null;
-    return { price, prevClose };
-  } catch { return null; }
-}
-
 async function fetchTickerData(
   sb: SupabaseClient,
-  symbol: string
-): Promise<{
-  perf_1d: number; perf_1w: number; perf_1m: number; perf_3m: number; perf_ytd: number; price: number; error?: string;
-}> {
-  const result = { perf_1d: 0, perf_1w: 0, perf_1m: 0, perf_3m: 0, perf_ytd: 0, price: 0 };
+  symbol: string,
+  saved?: PerfBar[],
+): Promise<Perf> {
+  // 1. Saved daily prices (with today's bar while the market is open) — no download.
+  const fromSaved = saved ? perfFromBars(saved) : null;
+  if (fromSaved) return fromSaved;
 
-  // 1. Live quote — Yahoo first, Finnhub fallback.
-  const yq = await fetchYahooQuote(symbol);
-  if (yq) {
-    result.price = yq.price;
-    result.perf_1d = Math.round(((yq.price - yq.prevClose) / yq.prevClose) * 10000) / 100;
-  } else {
-    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-      try {
-        const res = await fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(symbol)}&token=${FINNHUB_KEY}`);
-        if (res.status === 429) {
-          if (attempt < MAX_RETRIES) { await delay(RETRY_DELAY_MS); continue; }
-          return { ...result, error: "rate_limited_quote" };
-        }
-        if (!res.ok) return { ...result, error: `http_${res.status}` };
-        const data = await res.json();
-        if (!data || (data.c === 0 && data.pc === 0)) return { ...result, error: "no_data" };
-        result.perf_1d = Math.round((data.dp ?? ((data.c - data.pc) / data.pc) * 100) * 100) / 100;
-        result.price = data.c;
-        break;
-      } catch (e) {
-        if (attempt >= MAX_RETRIES) return { ...result, error: String(e) };
-        await delay(5000);
-      }
-    }
-  }
-
-  // 2. Historical (1W/1M/3M/YTD) via Yahoo (cache → Yahoo).
+  // 2. One Yahoo request: a year of daily bars (its last bar is the live price during the session).
   try {
-    const hist = await getHistoricalData(sb, symbol, "ytd", {
-      todayPrice: result.price,
-      skipCache: true,
-      skipEod: true,
-    });
-    if (hist.ohlc && hist.ohlc.length > 1) {
-      const ohlc = hist.ohlc;
-      const lastClose = (ohlc[ohlc.length - 1].close as number) ?? result.price;
-      const firstClose = ohlc[0].close as number;
-      if (firstClose) result.perf_ytd = calcPct(firstClose, lastClose);
-      const c3m = closeNDaysAgo(ohlc, 90);
-      if (c3m) result.perf_3m = calcPct(c3m, lastClose);
-      const c1m = closeNDaysAgo(ohlc, 30);
-      if (c1m) result.perf_1m = calcPct(c1m, lastClose);
-      const c1w = closeNDaysAgo(ohlc, 7);
-      if (c1w) result.perf_1w = calcPct(c1w, lastClose);
-    } else if (hist.returnPct !== null) {
-      result.perf_ytd = hist.returnPct;
-    } else {
-      console.log(`No historical data for ${symbol} (source=${hist.source})`);
-    }
+    const hist = await getHistoricalData(sb, symbol, "1y", { skipCache: true, skipEod: true });
+    const p = perfFromBars(hist.ohlc);
+    if (p) return p;
   } catch (e) {
     console.log(`Historical fetch failed for ${symbol}: ${e}`);
   }
 
-  return result;
+  // 3. Finnhub quote: price and 1-day change only.
+  const result: Perf = { perf_1d: 0, perf_1w: 0, perf_1m: 0, perf_3m: 0, perf_ytd: 0, price: 0 };
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    try {
+      const res = await fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(symbol)}&token=${FINNHUB_KEY}`);
+      if (res.status === 429) {
+        if (attempt < MAX_RETRIES) { await delay(RETRY_DELAY_MS); continue; }
+        return { ...result, error: "rate_limited_quote" };
+      }
+      if (!res.ok) return { ...result, error: `http_${res.status}` };
+      const data = await res.json();
+      if (!data || (data.c === 0 && data.pc === 0)) return { ...result, error: "no_data" };
+      result.perf_1d = Math.round((data.dp ?? ((data.c - data.pc) / data.pc) * 100) * 100) / 100;
+      result.price = data.c;
+      return result;
+    } catch (e) {
+      if (attempt >= MAX_RETRIES) return { ...result, error: String(e) };
+      await delay(5000);
+    }
+  }
+  return { ...result, error: "no_data" };
 }
 
 Deno.serve(async (req) => {
@@ -260,8 +188,11 @@ Deno.serve(async (req) => {
       const inFlight: Promise<void>[] = [];
       let cursor = 0;
 
+      // Saved daily prices for the whole chunk in one read (a year, for 3-month and year-to-date returns).
+      const saved = await localHistory(sb, pendingSymbols, monthsBefore(nyNow().date, 13), { deadline: Date.now() + 40_000 }).catch(() => null);
       const runOne = async (symbol: string) => {
-        const data = await fetchTickerData(sb, symbol);
+        const bars = saved?.bars.get(String(symbol).toUpperCase());
+        const data = await fetchTickerData(sb, symbol, bars ? toYBars(bars) : undefined);
         const isFailed = !!data.error;
         await sb.from("ticker_performance").update({
           status: isFailed ? "failed" : "done",
@@ -303,6 +234,7 @@ Deno.serve(async (req) => {
         processed,
         failed,
         remaining: remainingCount || 0,
+        fromSavedPrices: saved?.bars.size ?? 0,
         results,
       }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }

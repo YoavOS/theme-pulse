@@ -1,5 +1,9 @@
 // Computes 9D, 21D (daily) and 9W (weekly) EMA distances from current price.
 // Returns one row per symbol with all three distance percentages.
+// The saved daily prices (daily_bars) are used when complete; Yahoo only for the rest.
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
+import { localHistory, monthsBefore, nyOpenTs } from "../_shared/localBars.ts";
+import { nyNow } from "../_shared/usMarketDates.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -124,10 +128,18 @@ Deno.serve(async (req) => {
     let idx = 0;
     let processed = 0;
 
+    type Daily = { timestamps: number[]; closes: number[]; last: number | null };
+    const savedData = new Map<string, Daily>();
+    const SB_URL = Deno.env.get("SUPABASE_URL"), SB_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    if (SB_URL && SB_KEY) {
+      const saved = await localHistory(createClient(SB_URL, SB_KEY), symbols, monthsBefore(nyNow().date, 6), { deadline: startedAt + 40_000 }).catch(() => null);
+      for (const [s, bars] of saved?.bars ?? []) savedData.set(s, { timestamps: bars.map((b) => nyOpenTs(b.d)), closes: bars.map((b) => b.c), last: bars.at(-1)?.c ?? null });
+    }
+
     async function worker() {
       while (idx < symbols.length && Date.now() - startedAt < DEADLINE_MS) {
         const symbol = symbols[idx++];
-        const data = await fetchDaily(symbol);
+        const data = savedData.get(symbol) ?? await fetchDaily(symbol);
         if (!data || data.closes.length < 9) {
           rows.set(symbol, {
             symbol,
@@ -184,6 +196,7 @@ Deno.serve(async (req) => {
     return jsonResponse({
       total: symbols.length,
       processed,
+      savedPrices: savedData.size,
       partial: out.some((r) => r.error === "not_processed"),
       rows: out,
     });

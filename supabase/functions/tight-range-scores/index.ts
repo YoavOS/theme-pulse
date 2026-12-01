@@ -1,4 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
+import { localHistory, monthsBefore, toYBars } from "../_shared/localBars.ts";
+import { nyNow } from "../_shared/usMarketDates.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -141,8 +143,12 @@ Deno.serve(async (req) => {
 
     const rows = new Map<string, ScoreRow>();
     const cacheMap = new Map<string, OHLCBar[]>();
-    for (let i = 0; i < symbols.length; i += 500) {
-      const slice = symbols.slice(i, i + 500);
+    // The saved daily prices first (complete through the latest session) — no download.
+    const saved = await localHistory(supabase, symbols, monthsBefore(nyNow().date, period === "6mo" ? 6 : 3), { deadline: startedAt + 40_000 }).catch(() => null);
+    for (const [s, bars] of saved?.bars ?? []) rows.set(s, calcScore(s, toYBars(bars), shortDays, longDays, "cache"));
+    const unsaved = symbols.filter((s) => !rows.has(s));
+    for (let i = 0; i < unsaved.length; i += 500) {
+      const slice = unsaved.slice(i, i + 500);
       const { data } = await supabase
         .from("yahoo_history_cache")
         .select("symbol, ohlc, data_points, fetched_at")
@@ -156,7 +162,7 @@ Deno.serve(async (req) => {
 
     // Reuse the 1-year history the 52-week-high scan already stored (it covers this period),
     // instead of downloading and storing a second, shorter copy of the same bars.
-    const need = symbols.filter((s) => !cacheMap.has(s));
+    const need = unsaved.filter((s) => !cacheMap.has(s));
     const sinceTs = Math.floor(Date.now() / 1000) - (period === "6mo" ? 183 : 92) * 86400;
     for (let i = 0; i < need.length; i += 500) {
       const slice = need.slice(i, i + 500);
@@ -175,7 +181,7 @@ Deno.serve(async (req) => {
 
     for (const symbol of symbols) {
       const cached = cacheMap.get(symbol);
-      if (cached?.length) rows.set(symbol, calcScore(symbol, cached, shortDays, longDays, "cache"));
+      if (cached?.length && !rows.has(symbol)) rows.set(symbol, calcScore(symbol, cached, shortDays, longDays, "cache"));
     }
 
     const missing = symbols.filter((symbol) => !rows.has(symbol));
@@ -228,6 +234,7 @@ Deno.serve(async (req) => {
       total: symbols.length,
       scored: resultRows.filter((r) => r.score !== null).length,
       cacheHits: cacheMap.size,
+      savedPrices: saved?.bars.size ?? 0,
       fetched,
       partial: resultRows.some((r) => r.error === "not_processed"),
       rows: resultRows,

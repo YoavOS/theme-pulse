@@ -12,6 +12,8 @@
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 import { corsHeaders } from "../_shared/cors.ts";
+import { localHistory, monthsBefore, toYBars } from "../_shared/localBars.ts";
+import { nyNow } from "../_shared/usMarketDates.ts";
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
 const CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days — oldest row still usable as a stale fallback
@@ -269,6 +271,10 @@ Deno.serve(async (req) => {
 
     const rows = new Map<string, Row>();
 
+    // Step 0: the saved daily prices (complete through the latest session) — no download at all.
+    const saved = await localHistory(sb, symbols, monthsBefore(nyNow().date, 12), { deadline: startedAt + 40_000 }).catch(() => null);
+    for (const [s, bars] of saved?.bars ?? []) rows.set(s, computeFromOhlc(s, toYBars(bars), "cache", coil));
+
     // Step 1: read cached 1y rows in chunks; split into fresh and stale (refetch first).
     const cacheHits = new Map<string, OHLCBar[]>();
     const staleHits = new Map<string, OHLCBar[]>();
@@ -290,7 +296,7 @@ Deno.serve(async (req) => {
     }
     for (const s of symbols) {
       const c = cacheHits.get(s);
-      if (c?.length) rows.set(s, computeFromOhlc(s, c, "cache", coil));
+      if (c?.length && !rows.has(s)) rows.set(s, computeFromOhlc(s, c, "cache", coil));
     }
 
     // Step 2: fetch from Yahoo (throttled, deadline-aware) — symbols with no history first,
@@ -338,6 +344,7 @@ Deno.serve(async (req) => {
       total: symbols.length,
       coil,
       cacheHits: cacheHits.size,
+      savedPrices: saved?.bars.size ?? 0,
       stale: resultRows.filter(r => (r as Row).stale).length,
       fetched,
       computed: resultRows.filter(r => r.high52w !== null).length,
