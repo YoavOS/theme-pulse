@@ -308,7 +308,7 @@ export default function RsAlpha() {
   // Days-ago cutoff for the chosen window (see hlWindowDays).
   const nh52wWindowDays = useMemo(() => hlWindowDays(hlRange), [hlRange]);
 
-  const { highsMap: nh52wMap, loading: nh52wLoading } = useFiftyTwoWeekHighs(
+  const { highsMap: nh52wMap, loading: nh52wLoading, status: nh52wStatus } = useFiftyTwoWeekHighs(
     useMemo(() => stocks.map(s => s.symbol), [stocks]),
     stocks.length > 0 && (nh52wOn || hlOpen),
   );
@@ -1662,7 +1662,7 @@ export default function RsAlpha() {
           <SheetContent side={isPhone ? "bottom" : "right"} className={`p-0 [&>button]:hidden ${isPhone ? "h-[88vh] rounded-t-2xl" : "w-full sm:max-w-[480px]"}`}>
             <SheetTitle className="sr-only">52-week highs and lows</SheetTitle>
             <HighsLowsPanel docked
-              stocks={hlStocks} loading={nh52wLoading} range={hlRange} onRange={setHlRange} mode={hlMode} onMode={setHlMode}
+              stocks={hlStocks} loading={nh52wLoading} status={`${nh52wStatus} · shown map: ${nh52wMap.size} · panel stocks: ${hlStocks.length}`} range={hlRange} onRange={setHlRange} mode={hlMode} onMode={setHlMode}
               filterOn={nh52wOn} onFilter={setNh52wOn} tableMatches={sortedStocks.length} onHide={() => setHlSheet(false)}
             />
           </SheetContent>
@@ -1673,7 +1673,7 @@ export default function RsAlpha() {
       <aside className={`sticky top-0 z-40 h-screen shrink-0 border-l border-border bg-background ${hlOpen ? "w-[440px] 2xl:w-[500px]" : "w-14"}`} aria-label="52-week highs and lows">
         {hlOpen
           ? <HighsLowsPanel docked
-              stocks={hlStocks} loading={nh52wLoading} range={hlRange} onRange={setHlRange} mode={hlMode} onMode={setHlMode}
+              stocks={hlStocks} loading={nh52wLoading} status={`${nh52wStatus} · shown map: ${nh52wMap.size} · panel stocks: ${hlStocks.length}`} range={hlRange} onRange={setHlRange} mode={hlMode} onMode={setHlMode}
               filterOn={nh52wOn} onFilter={setNh52wOn} tableMatches={sortedStocks.length} onHide={() => setHlOpen(false)}
             />
           : <HighsLowsRail highs={hlTotals.highs} lows={hlTotals.lows} range={hlRange} onOpen={() => setHlOpen(true)} />}

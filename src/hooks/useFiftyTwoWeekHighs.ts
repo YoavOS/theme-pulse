@@ -79,11 +79,13 @@ export function useFiftyTwoWeekHighs(symbols: string[], enabled = true) {
   // replacing it (replacing left the panel showing only part of the list, or nothing).
   const merged = useRef<Map<string, FiftyTwoWeekHigh>>(new Map());
   const running = useRef(0);
+  // Plain-words trace of the last load, shown in the panel when it has nothing to show.
+  const [status, setStatus] = useState("not started");
 
   const symKey = symbols.join("|");
 
   const load = useCallback(async () => {
-    if (!enabled || symbols.length === 0) return;
+    if (!enabled || symbols.length === 0) { setStatus(`waiting (on: ${enabled}, stocks: ${symbols.length})`); return; }
     const store = readStore();
     const now = Date.now();
     const fresh = merged.current;
@@ -98,6 +100,8 @@ export function useFiftyTwoWeekHighs(symbols: string[], enabled = true) {
       }
     }
     setMap(new Map(fresh));
+    const trace = [`${symbols.length} stocks`, `${fresh.size} from browser storage`, `${need.length} to load`];
+    setStatus(trace.join(" · "));
     const valid = need.filter(s => /^[A-Z][A-Z0-9.-]{0,9}$/.test(String(s ?? "").toUpperCase().trim()));
     need.length = 0; need.push(...valid);
     if (need.length === 0) return;
@@ -113,7 +117,7 @@ export function useFiftyTwoWeekHighs(symbols: string[], enabled = true) {
       for (let i = 0; i < need.length; i += 500) {
         const { data, error } = await supabase.rpc("fifty_two_week_stats" as never, { syms: need.slice(i, i + 500) } as never)
           .abortSignal(AbortSignal.timeout(45_000));
-        if (error) break; // older database without the function: everything goes to the fallback below
+        if (error) { trace.push(`database: ${error.message}`); break; } // older database without the function: everything goes to the fallback below
         const at = Date.now();
         for (const r of (data ?? []) as DbRow[]) {
           const sym = String(r.symbol).toUpperCase();
@@ -126,6 +130,8 @@ export function useFiftyTwoWeekHighs(symbols: string[], enabled = true) {
           fromDb.set(sym, { hi, lo: r.low52w ?? null, close, fresh: !!r.fresh });
         }
       }
+      trace.push(`database rows: ${fromDb.size}`);
+      setStatus(trace.join(" · "));
       setMap(new Map(fresh));
 
       // 2) The backend function (saved prices plus the latest day from Yahoo) only where it adds something:
@@ -160,10 +166,14 @@ export function useFiftyTwoWeekHighs(symbols: string[], enabled = true) {
         }
         setMap(new Map(fresh));
       }
+      trace.push(`backend asked: ${viaYahoo.length}, failed: ${failed}`);
+      setStatus(trace.join(" · "));
       if (failed) console.warn(`[52w] ${failed} symbols could not be refreshed from Yahoo; using the last daily close for them`);
       writeStore(store2);
     } catch (e) {
       console.warn("[52w] load failed", e); // fail soft: keep what is shown
+      trace.push(`error: ${e instanceof Error ? e.message : String(e)}`);
+      setStatus(trace.join(" · "));
     } finally {
       need.forEach(s => inflight.current.delete(s));
       setMap(new Map(fresh));
@@ -194,5 +204,5 @@ export function useFiftyTwoWeekHighs(symbols: string[], enabled = true) {
     return { known, hitToday, hit7d, hit30d, hit90d, hit180d };
   }, [map]);
 
-  return { highsMap: map, loading, stats, reload: load };
+  return { highsMap: map, loading, stats, reload: load, status };
 }
