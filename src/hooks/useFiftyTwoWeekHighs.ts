@@ -13,7 +13,8 @@ export interface FiftyTwoWeekHigh {
 // localStorage cache, keyed per symbol so partial universes reuse hits.
 // v3 keeps the bar timestamps, so "days ago" is recomputed whenever it is read
 // (v2 froze it at fetch time: a high "today" still read "today" the next day).
-const LS_KEY = "rs-52w-highs-v3";
+// v4: v3 could hold empty rows that kept the panel blank; start clean.
+const LS_KEY = "rs-52w-highs-v4";
 const LS_TTL_MS = 4 * 60 * 60 * 1000;      // fresh rows
 const LS_TTL_WEAK_MS = 20 * 60 * 1000;     // rows built from stale history, or with no data
 
@@ -33,7 +34,8 @@ type Store = Record<string, StoredEntry>;
 function readStore(): Store {
   if (typeof window === "undefined") return {};
   try {
-    localStorage.removeItem("rs-52w-highs-v2"); // old format, can be large
+    localStorage.removeItem("rs-52w-highs-v2"); // old formats, can be large
+    localStorage.removeItem("rs-52w-highs-v3");
     const raw = localStorage.getItem(LS_KEY);
     if (!raw) return {};
     return JSON.parse(raw) as Store;
@@ -73,6 +75,10 @@ export function useFiftyTwoWeekHighs(symbols: string[], enabled = true) {
   const [map, setMap] = useState<Map<string, FiftyTwoWeekHigh>>(new Map());
   const [loading, setLoading] = useState(false);
   const inflight = useRef<Set<string>>(new Set());
+  // One shared map for every load: a load that starts while another is running adds to it instead of
+  // replacing it (replacing left the panel showing only part of the list, or nothing).
+  const merged = useRef<Map<string, FiftyTwoWeekHigh>>(new Map());
+  const running = useRef(0);
 
   const symKey = symbols.join("|");
 
@@ -80,22 +86,24 @@ export function useFiftyTwoWeekHighs(symbols: string[], enabled = true) {
     if (!enabled || symbols.length === 0) return;
     const store = readStore();
     const now = Date.now();
-    const fresh = new Map<string, FiftyTwoWeekHigh>();
+    const fresh = merged.current;
     const need: string[] = [];
     for (const s of symbols) {
       const hit = store[s];
-      if (hit && now - hit.at < (hit.weak ? LS_TTL_WEAK_MS : LS_TTL_MS)) {
+      // An empty row is never trusted from storage: ask again.
+      if (hit && hit.high52w != null && now - hit.at < (hit.weak ? LS_TTL_WEAK_MS : LS_TTL_MS)) {
         fresh.set(s, fromStore(hit));
       } else if (!inflight.current.has(s)) {
         need.push(s);
       }
     }
-    setMap(fresh);
+    setMap(new Map(fresh));
     const valid = need.filter(s => /^[A-Z][A-Z0-9.-]{0,9}$/.test(String(s ?? "").toUpperCase().trim()));
     need.length = 0; need.push(...valid);
     if (need.length === 0) return;
 
     need.forEach(s => inflight.current.add(s));
+    running.current++;
     setLoading(true);
     const store2 = readStore();
     const put = (sym: string, e: StoredEntry) => { fresh.set(sym, fromStore(e)); store2[sym] = e; };
@@ -103,7 +111,8 @@ export function useFiftyTwoWeekHighs(symbols: string[], enabled = true) {
       // 1) Final daily bars from the PC's own price table — one quick database call per 500 symbols.
       const fromDb = new Map<string, { hi: number | null; lo: number | null; close: number | null; fresh: boolean }>();
       for (let i = 0; i < need.length; i += 500) {
-        const { data, error } = await supabase.rpc("fifty_two_week_stats" as never, { syms: need.slice(i, i + 500) } as never);
+        const { data, error } = await supabase.rpc("fifty_two_week_stats" as never, { syms: need.slice(i, i + 500) } as never)
+          .abortSignal(AbortSignal.timeout(45_000));
         if (error) break; // older database without the function: everything goes to the fallback below
         const at = Date.now();
         for (const r of (data ?? []) as DbRow[]) {
@@ -119,20 +128,24 @@ export function useFiftyTwoWeekHighs(symbols: string[], enabled = true) {
       }
       setMap(new Map(fresh));
 
-      // 2) Yahoo, through the backend function, only where it adds something: stocks missing or behind
-      //    in the price table, and — while the market is open — stocks within 5% of a high or low, so
-      //    "Today" catches highs made during the session. Small batches; a failed batch doesn't stop the rest.
+      // 2) The backend function (saved prices plus the latest day from Yahoo) only where it adds something:
+      //    stocks missing from the price table, and stocks within 5% of a high or low while the market is
+      //    open or before the nightly price update — the only ones the newest day can change.
+      //    Small batches; a failed batch doesn't stop the rest.
       const open = nyMarketOpen();
       const viaYahoo = need.filter((s) => {
         const d = fromDb.get(s);
-        if (!d || !d.fresh) return true;
-        if (!open || !d.close) return false;
+        if (!d) return true;
+        if ((!open && d.fresh) || !d.close) return false;
         return (d.hi != null && d.close >= d.hi * 0.95) || (d.lo != null && d.close <= d.lo * 1.05);
       });
       let failed = 0;
       for (let i = 0; i < viaYahoo.length; i += 100) {
         const slice = viaYahoo.slice(i, i + 100);
-        const { data, error } = await supabase.functions.invoke("fifty-two-week-highs", { body: { symbols: slice } }).catch((e) => ({ data: null, error: e }));
+        const { data, error } = await Promise.race([
+          supabase.functions.invoke("fifty-two-week-highs", { body: { symbols: slice } }),
+          new Promise<{ data: null; error: Error }>((r) => setTimeout(() => r({ data: null, error: new Error("timeout") }), 90_000)),
+        ]).catch((e) => ({ data: null, error: e }));
         if (error) { failed += slice.length; continue; }
         const rows = (data as { rows?: Array<{ symbol: string; lastHighTs?: number | null; lastLowTs?: number | null; stale?: boolean; error?: string } & FiftyTwoWeekHigh> })?.rows ?? [];
         const at = Date.now();
@@ -149,15 +162,22 @@ export function useFiftyTwoWeekHighs(symbols: string[], enabled = true) {
       }
       if (failed) console.warn(`[52w] ${failed} symbols could not be refreshed from Yahoo; using the last daily close for them`);
       writeStore(store2);
-    } catch {
-      // fail soft
+    } catch (e) {
+      console.warn("[52w] load failed", e); // fail soft: keep what is shown
     } finally {
       need.forEach(s => inflight.current.delete(s));
-      setLoading(false);
+      setMap(new Map(fresh));
+      if (--running.current === 0) setLoading(false);
     }
   }, [symbols, symKey, enabled]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [symKey, enabled]);
+  // Re-check every 15 minutes while shown (expired or empty rows are asked again; the rest come from storage).
+  useEffect(() => {
+    if (!enabled) return;
+    const t = window.setInterval(() => { void load(); }, 15 * 60_000);
+    return () => window.clearInterval(t);
+  }, [load, enabled]);
 
   const stats = useMemo(() => {
     let known = 0, hitToday = 0, hit7d = 0, hit30d = 0, hit90d = 0, hit180d = 0;
