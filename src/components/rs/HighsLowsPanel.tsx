@@ -69,11 +69,9 @@ function useWidth<T extends HTMLElement>() {
   return [ref, w] as const;
 }
 
-export default function HighsLowsPanel({ stocks, loading, range, onRange, mode, onMode, filterOn, onFilter, tableMatches, onHide, docked = false, status }: {
+export default function HighsLowsPanel({ stocks, loading, range, onRange, mode, onMode, filterOn, onFilter, tableMatches, onHide, docked = false }: {
   stocks: HlStock[];
   loading: boolean;
-  /** what the last load did, shown when there is nothing to show */
-  status?: string;
   range: HlWindow;
   onRange: (w: HlWindow) => void;
   mode: GroupMode;
@@ -214,10 +212,7 @@ export default function HighsLowsPanel({ stocks, loading, range, onRange, mode, 
         </div>
 
         {!known.length ? (
-          <div className="py-6 text-center text-xs text-muted-foreground">
-            <p>{loading ? "Loading 52-week data…" : "No 52-week data yet."}</p>
-            {status && <p className="mx-auto mt-2 max-w-sm text-[10.5px] leading-snug opacity-80">{status}</p>}
-          </div>
+          <p className="py-6 text-center text-xs text-muted-foreground">{loading ? "Loading 52-week data…" : "No 52-week data yet."}</p>
         ) : tab === "groups" ? (
           <>
             {/* spotlight cards */}
