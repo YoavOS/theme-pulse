@@ -3,7 +3,7 @@ import { corsHeaders } from "../_shared/cors.ts";
 import { eq, ms, smartKeys, td } from "../_shared/smartSources.ts";
 import {
   parseAnalysts, parseBrief, parseClusters, parseDarkDaily, parseDarkLevels, parseEvents, parseFlowLeaders, parseFundList, parseGamma,
-  parseInsiders, parseOwners, parseScreener, parseSectorFlows, parseShorts, parseSqueeze, parseUnusual, parseVolatility,
+  parseFamousFunds, parseInsiders, parseIpos, parseMovers, parseOwners, parseScreener, parseSectorFlows, parseShorts, parseSqueeze, parseUnusual, parseVolatility,
 } from "../_shared/smartParse.ts";
 import { nyNow } from "../_shared/usMarketDates.ts";
 import { lastFinishedSession } from "../_shared/fillLogic.ts";
@@ -89,7 +89,8 @@ async function stock(db: SupabaseClient, sym: string, fetchParts: Part[]) {
 
 // ---------------- whole-market lists ----------------
 type ListKey = "funds-top-buys" | "funds-new-positions" | "funds-most-new-holders" | "funds-sector-flows" | "insider-clusters" | "squeeze"
-  | "flow-bullish" | "flow-bearish" | "flow-sectors" | "options-unusual" | "darkpool-daily" | "gamma-spy" | "gamma-qqq" | "breadth" | "themes" | "short-volume";
+  | "flow-bullish" | "flow-bearish" | "flow-sectors" | "options-unusual" | "darkpool-daily" | "gamma-spy" | "gamma-qqq" | "breadth" | "themes" | "short-volume"
+  | "ipos" | "funds-famous" | "movers";
 /** How to fetch each list; when each is due lives in _shared/smartSchedule.ts. */
 const LISTS: { key: ListKey; get: () => Promise<{ data: unknown; asOf: string | null } | null> }[] = [
   { key: "funds-top-buys", get: async () => { const j = await eq("/13f/market-activity?bucket=top-buys&limit=100", true); return j && { data: parseFundList(j), asOf: j.reportDate ?? null }; } },
@@ -112,6 +113,10 @@ const LISTS: { key: ListKey; get: () => Promise<{ data: unknown; asOf: string | 
     return rows.length ? { data: { rows }, asOf: j.meta?.date ?? null } : null;
   } },
   { key: "short-volume", get: async () => shortVolume() },
+  // IPOs listed in the last 14 months (lock-ups end about 6 months after listing)
+  { key: "ipos", get: async () => { const j = await ms(`/vX/reference/ipos?listing_date.gte=${dayAgo(425)}&order=desc&sort=listing_date&limit=1000`, true); const rows = j ? parseIpos(j) : []; return rows.length ? { data: { rows }, asOf: nyNow().date } : null; } },
+  { key: "funds-famous", get: async () => { const j = await td("disclosures/funds", { limit: 50 }, true); const rows = j ? parseFamousFunds(j) : []; return rows.length ? { data: { rows }, asOf: j.meta?.as_of_date ?? null } : null; } },
+  { key: "movers", get: async () => { const j = await td("insights/movers", { limit: 50 }, true); const rows = j ? parseMovers(j) : []; return rows.length ? { data: { rows }, asOf: String(j.meta?.as_of ?? "").slice(0, 10) || nyNow().date } : null; } },
 ];
 
 /** Whole-market short-volume ratio for the last session (Massive, one request), plus the per-stock ratios. */

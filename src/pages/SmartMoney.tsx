@@ -4,7 +4,8 @@ import { ArrowDownRight, ArrowLeft, ArrowUpRight, Eye, Landmark, Loader2, Refres
 import { supabase } from "@/integrations/supabase/client";
 import { useSponsorship } from "@/hooks/useSponsorship";
 import { openStockSheet } from "@/lib/chart";
-import { rsRatings } from "@/lib/industryLeaders";
+import { FundTracker, IpoLab, Movers, SqueezeWatch } from "@/components/smart/SmartSections";
+import { loadRs } from "@/lib/smartRs";
 import { backedLeaders, marketLines, sectorBars, signalsBySymbol, type RsInfo, type Signal, type SmartLists } from "@/lib/smartMoney";
 
 /**
@@ -26,19 +27,10 @@ function ToneIcon({ t }: { t: "up" | "down" | "watch" | "flat" }) {
   return <span className="w-[13px] shrink-0 text-center text-muted-foreground">–</span>;
 }
 
-async function loadRs(): Promise<Map<string, RsInfo>> {
-  const rows: { symbol: string; company_name: string | null; sector: string | null; rs_overall: number | null }[] = [];
-  for (let from = 0; ; from += 1000) {
-    const { data, error } = await supabase.from("qualified_rs_universe").select("symbol, company_name, sector, rs_overall").range(from, from + 999);
-    if (error || !data?.length) break;
-    rows.push(...(data as typeof rows));
-    if (data.length < 1000) break;
-  }
-  const rating = rsRatings(rows.map((r) => ({ symbol: r.symbol, sector: r.sector, rsOverall: r.rs_overall })));
-  return new Map(rows.map((r) => [r.symbol.toUpperCase(), { rating: rating.get(r.symbol.toUpperCase()) ?? null, company: r.company_name, industry: r.sector }]));
-}
 
 type Tab = "funds" | "insiders" | "options" | "darkpool" | "squeeze";
+type Page = "overview" | "funds" | "squeeze" | "ipo" | "movers";
+const PAGES: [Page, string][] = [["overview", "Overview"], ["funds", "Fund tracker"], ["squeeze", "Squeeze watch"], ["ipo", "IPO lab"], ["movers", "Today's movers"]];
 
 export default function SmartMoney() {
   const [lists, setLists] = useState<SmartLists | null>(null);
@@ -48,6 +40,8 @@ export default function SmartMoney() {
   const [minRs, setMinRs] = useState<number>(() => { try { return Number(localStorage.getItem("smart-min-rs")) || 80; } catch { return 80; } });
   const [two, setTwo] = useState(false);
   const [tab, setTab] = useState<Tab>("funds");
+  const [page, setPageS] = useState<Page>(() => { try { const v = new URLSearchParams(window.location.search).get("view") ?? localStorage.getItem("smart-page"); return (PAGES.some(([k]) => k === v) ? v : "overview") as Page; } catch { return "overview"; } });
+  const setPage = (v: Page) => { setPageS(v); try { localStorage.setItem("smart-page", v); } catch { /* ignore */ } };
   const sponsors = useSponsorship(true);
 
   const load = async () => {
@@ -98,6 +92,9 @@ export default function SmartMoney() {
             </button>
           </div>
         </div>
+        <nav className="mx-auto mt-2 flex max-w-7xl gap-1 overflow-x-auto" aria-label="Smart Money pages">
+          {PAGES.map(([k, l]) => <button key={k} onClick={() => setPage(k)} aria-current={page === k ? "page" : undefined} className={`whitespace-nowrap rounded-md px-3 py-1.5 text-[12.5px] ${page === k ? "bg-primary/15 font-semibold text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}>{l}</button>)}
+        </nav>
       </header>
 
       <main className="mx-auto max-w-7xl space-y-5 px-4 py-4">
@@ -105,6 +102,12 @@ export default function SmartMoney() {
         {state === "setup" && <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm">This page needs one restart of Theme Pulse (Stop, then Start) to install its tables.</p>}
         {state === "error" && <p className="text-sm text-muted-foreground">Couldn't reach the smart-money data right now.</p>}
         {empty && <p className="rounded-lg border border-border p-4 text-sm text-muted-foreground">No lists saved yet. Press <b>Refresh</b> (or run Fill missing data) to fetch them — about 16 requests across Equibles, Tradytics and Massive.</p>}
+
+        {lists && !empty && page === "funds" && <FundTracker l={lists} rs={rs} Sym={Sym} />}
+        {lists && !empty && page === "squeeze" && <SqueezeWatch l={lists} rs={rs} Sym={Sym} />}
+        {lists && !empty && page === "ipo" && <IpoLab l={lists} rs={rs} Sym={Sym} />}
+        {lists && !empty && page === "movers" && <Movers l={lists} rs={rs} Sym={Sym} />}
+        {page === "overview" && <>
 
         {market.length > 0 && (
           <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -203,6 +206,7 @@ export default function SmartMoney() {
             <div className="p-4"><Lists tab={tab} l={lists} Sym={Sym} /></div>
           </section>
         )}
+        </>}
       </main>
     </div>
   );

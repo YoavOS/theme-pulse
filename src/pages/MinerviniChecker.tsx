@@ -120,6 +120,7 @@ function verdictClasses(verdict: string) {
 
 import { ProfileRadar, QuarterTrends, ScoreStack, SurpriseBars } from "@/components/minervini/MinerviniVisuals";
 import { ChartButton } from "@/components/chart/ChartButton";
+import { DemandSupplyCard } from "@/components/minervini/DemandSupplyCard";
 
 function VerdictBadge({ verdict, score, label, tone }: { verdict: string; score: number; label?: string; tone?: string }) {
   return (
@@ -460,6 +461,7 @@ export default function MinerviniChecker() {
                 <TabsTrigger value="overview" className="text-xs">Overview</TabsTrigger>
                 <TabsTrigger value="earnings" className="text-xs">Earnings &amp; revenue</TabsTrigger>
                 <TabsTrigger value="history" className="text-xs">Long history</TabsTrigger>
+                <TabsTrigger value="demand" className="text-xs">Demand &amp; supply (I · S)</TabsTrigger>
                 <TabsTrigger value="checklist" className="text-xs">Minervini checklist{multi.reports.minervini ? ` · ${multi.reports.minervini.overallScore}` : ""}</TabsTrigger>
                 <TabsTrigger value="data" className="text-xs">Data{multi.dataQuality?.warnings?.length ? ` · ${multi.dataQuality.warnings.length} note${multi.dataQuality.warnings.length === 1 ? "" : "s"}` : ""}</TabsTrigger>
               </TabsList>
@@ -475,6 +477,10 @@ export default function MinerviniChecker() {
                 {multi.series && multi.series.quarters.length > 0 && <QuarterTable s={multi.series} />}
                 {multi.series && <SurpriseBars eps={multi.series.surprises} rev={multi.series.revSurprises} />}
                 {multi.series && <ExtrasCard s={multi.series} />}
+              </TabsContent>
+
+              <TabsContent value="demand" className="mt-4 space-y-6">
+                <DemandSupplyCard symbol={header.symbol} yearShares={[...(multi.series?.history?.years ?? [])].sort((a, b) => a.end.localeCompare(b.end)).map((y) => y.shares)} />
               </TabsContent>
 
               <TabsContent value="history" className="mt-4 space-y-6">

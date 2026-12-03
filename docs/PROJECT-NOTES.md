@@ -127,3 +127,11 @@ Calendar and Table share one lazy preview. Hover the logo or ticker for six quar
 - Drawing settings (Dec 3): src/components/chart/DrawingSettings.tsx — floating toolbar and TradingView-style settings window for chart drawings. Backup: local/drawing-settings-backup-20261203.
 
 - Closed trades — real result (Dec 3): Edit (closed trade), Close and Close position dialogs take the broker's result in $ or %; the price paid is worked out from it (amount invested and sale price stay). engine.ts entryForResult / entryScaleForResult. Backup: local/result-fix-backup-20261203.
+
+## Smart money, step 5 (Dec 4 2026)
+- Smart Money tab pages: Fund tracker (Tradytics disclosures/funds), Squeeze watch (Equibles squeeze ∩ RS + short_interest history), IPO lab (Massive IPOs, lock-up ≈ 180 days), Today's movers (Tradytics insights/movers). New lists ipos / funds-famous / movers in smartSchedule. Components: src/components/smart/SmartSections.tsx; logic in src/lib/smartMoney.ts; RS loader src/lib/smartRs.ts.
+- Stock panel and Portfolio position panel: Timeline (src/components/stock/StockTimeline.tsx, src/lib/stockTimeline.ts).
+- Minervini checker: tab "Demand & supply (I · S)" (src/components/minervini/DemandSupplyCard.tsx, src/lib/demandSupply.ts).
+- Market Flag: Smart money section (src/components/market/SmartMoneyMarket.tsx). Dashboard: Smart money today card (src/components/dashboard/SmartMoneyToday.tsx).
+- Portfolio alerts from insiders, short interest, funds and 8-K (src/lib/portfolio/smartAlerts.ts, wired in usePortfolio).
+- Backup: local/smart-m5-backup-20261204.

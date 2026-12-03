@@ -44,6 +44,7 @@ import { useThemeSearch } from "@/hooks/useThemeSearch";
 import { useThemeNews } from "@/hooks/useThemeNews";
 import { useFundamentals } from "@/hooks/useFundamentals";
 import NewsPanel from "@/components/NewsPanel";
+import { SmartMoneyToday } from "@/components/dashboard/SmartMoneyToday";
 import { useUniverseSectors } from "@/hooks/useUniverseSectors";
 import ClassificationCoverage from "@/components/dashboard/ClassificationCoverage";
 import { buildGroupedThemes, buildUniverseGroups } from "@/lib/groupThemes";
@@ -882,6 +883,8 @@ export default function Index() {
         )}
 
         <DashboardConcentrationPanel themes={baseThemes} />
+
+        <SmartMoneyToday />
 
         <IndexBreadthStrip timeframe={activeTimeframe} />
       </main>

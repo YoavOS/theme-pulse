@@ -9,6 +9,7 @@ import { BottomLine, Fold, HowItWorks, SectionHead } from "@/components/Explaine
 import { AaiiCard, CotCard, FinancialFuturesCard, McClellanCard, useMarketSentiment } from "@/components/market/SentimentPanels";
 import { MacroVintagePanel } from "@/components/market/MacroVintagePanel";
 import { NaaimPanel, type NaaimData } from "@/components/market/NaaimPanel";
+import { SmartMoneyMarket } from "@/components/market/SmartMoneyMarket";
 import { useStockStages } from "@/hooks/useStockStages";
 import {
   HISTORY, HISTORY_ALL, PLAYBOOK, REFERENCES, STRENGTH_STYLE, TYPE_INFO, nextFomc, overlays, volTargetExposure,
@@ -249,6 +250,8 @@ export default function MarketFlag() {
               </section>
 
             </div>
+
+            <SmartMoneyMarket />
 
             {/* Sentiment & positioning */}
             <section>

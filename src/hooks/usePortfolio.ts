@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import { smartAlerts } from "@/lib/portfolio/smartAlerts";
+import type { SmartStock } from "@/lib/whoIsBehind";
 import {
   alertsFor, buildHoldings, closedStats, closedTrades, marketOpen, nextEarnings, pastReports, sortAlerts, summarize, technicals,
   type Bars, type Context, type EarnRow, type NewsItem, type PositionRow, type Quote,
@@ -98,7 +100,25 @@ export function usePortfolio() {
   const plans = useMemo(() => Object.fromEntries(holdings.map((h) => [h.symbol, nextEarnings(live.earnings[h.symbol]?.rows)])), [holdings, live.earnings]);
   const reports = useMemo(() => Object.fromEntries(holdings.map((h) => [h.symbol, pastReports(live.earnings[h.symbol]?.rows, bars[h.symbol] ?? null)])), [holdings, live.earnings, bars]);
   const news = useMemo(() => Object.fromEntries(holdings.map((h) => [h.symbol, live.news[h.symbol]?.items ?? []])), [holdings, live.news]);
-  const alerts = useMemo(() => sortAlerts(holdings.flatMap((h) => alertsFor(h, tech[h.symbol], plans[h.symbol], news[h.symbol], settings.warnSessions))), [holdings, tech, plans, news, settings.warnSessions]);
+  // who's behind each holding (funds, insiders, short interest, announcements) — saved on the server, refreshed only when old
+  const [smart, setSmart] = useState<Record<string, SmartStock>>({});
+  const openSyms = useMemo(() => [...new Set(holdings.map((h) => h.symbol))].sort().join(","), [holdings]);
+  useEffect(() => {
+    if (!openSyms) return;
+    let live = true;
+    void (async () => {
+      for (const sym of openSyms.split(",")) {
+        const { data } = await supabase.functions.invoke("smart-money", { body: { action: "stock", symbol: sym, parts: ["owners", "insiders", "shorts", "events"] } }).catch(() => ({ data: null }));
+        if (!live) return;
+        if (data?.ok) setSmart((m) => ({ ...m, [sym]: data as SmartStock }));
+      }
+    })();
+    return () => { live = false; };
+  }, [openSyms]);
+  const alerts = useMemo(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    return sortAlerts(holdings.flatMap((h) => [...alertsFor(h, tech[h.symbol], plans[h.symbol], news[h.symbol], settings.warnSessions), ...smartAlerts(h.symbol, smart[h.symbol] ?? null, today)]));
+  }, [holdings, tech, plans, news, settings.warnSessions, smart]);
   const summary = useMemo(() => summarize(holdings, ctx, plans, settings.accountSize, settings.warnSessions, settings.groupBy), [holdings, ctx, plans, settings]);
   const closed = useMemo(() => closedTrades(rows), [rows]);
   const closedSummary = useMemo(() => closedStats(closed), [closed]);

@@ -11,6 +11,7 @@ import { bellText, type Alert, type ClosedTrade, type Context, type EarningsPlan
 import type { PortfolioData } from "@/hooks/usePortfolio";
 import { StockChart, type Level, type Marker } from "@/components/chart/StockChart";
 import { WhoIsBehind, WhoStats } from "@/components/stock/WhoIsBehind";
+import { StockTimeline } from "@/components/stock/StockTimeline";
 import { highlight, loadSeen, newsId, newsTone, saveSeen, type SpanKind } from "@/lib/portfolio/newsTone";
 
 // ── formatting ────────────────────────────────────────────────────────────────
@@ -488,6 +489,7 @@ export function PositionSheet({ symbol, p, onClose, onEdit, onSell, onDelete, on
             </section>
 
             <WhoIsBehind symbol={symbol} price={h.price} onDarkLevels={onDark} />
+            <StockTimeline symbol={symbol} reports={reports} bars={bars ?? null} />
 
             <section>
               <h3 className="mb-2 text-sm font-semibold">Your buys <span className="font-normal text-muted-foreground">— edit, sell part of one, or delete one entered by mistake</span></h3>

@@ -253,7 +253,7 @@ export function closedStats(t: ClosedTrade[]) {
 
 // ── Alerts ────────────────────────────────────────────────────────────────────
 
-export type AlertKind = "earnings" | "stop" | "below50" | "below21" | "extended" | "noStop" | "target" | "rsHigh" | "news" | "noData";
+export type AlertKind = "earnings" | "stop" | "below50" | "below21" | "extended" | "noStop" | "target" | "rsHigh" | "news" | "noData" | "smart";
 export interface Alert { symbol: string; kind: AlertKind; level: "high" | "medium" | "low" | "good"; text: string }
 
 const fmtDay = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
