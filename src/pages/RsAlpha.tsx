@@ -1,7 +1,7 @@
 import { lazyPage } from "@/lib/lazyPage";
 import { useState, useMemo, useEffect, useCallback, useRef, Suspense, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { ArrowLeft, RefreshCw, Loader2, Info, ChevronDown, ChevronUp, ArrowUpDown, Filter, Hammer, Pause, Play, RotateCcw, Copy, Download, Settings2, PieChart as PieChartIcon, Database, BarChart3, Trophy, Crown, TrendingUp } from "lucide-react";
+import { ArrowLeft, RefreshCw, Loader2, Info, ChevronDown, ChevronUp, ArrowUpDown, Filter, Hammer, Pause, Play, RotateCcw, Download, Settings2, PieChart as PieChartIcon, Database, BarChart3, Trophy, Crown, TrendingUp } from "lucide-react";
 import { toast } from "sonner";
 import { useRsAlpha, RsStock, RS_FILTER_THRESHOLDS } from "@/hooks/useRsAlpha";
 import { useFundamentalsScan } from "@/hooks/useFundamentalsScan";
@@ -44,9 +44,6 @@ import {
   GrowthFiltersState,
   passesAllActiveFilters,
   anyActive,
-  passesGrowth,
-  passesHighGrowth,
-  passesONeil,
 } from "@/lib/growthFilters";
 import { moveBox, toneBox } from "@/lib/moveTint";
 import { ChartButton } from "@/components/chart/ChartButton";
@@ -61,7 +58,6 @@ const Clean21EmaScanModal = lazyPage(() => import("@/components/rs/Clean21EmaSca
 const SuperperformanceScanModal = lazyPage(() => import("@/components/rs/SuperperformanceScanModal"));
 const LeadersShortlistModal = lazyPage(() => import("@/components/rs/LeadersShortlistModal"));
 const IndustryLeadersModal = lazyPage(() => import("@/components/rs/IndustryLeadersModal"));
-const SetupAnalyzerModal = lazyPage(() => import("@/components/rs/SetupAnalyzerModal"));
 const SectorDistributionModal = lazyPage(() => import("@/components/rs/SectorDistributionModal"));
 const ThemeDistributionModal = lazyPage(() => import("@/components/rs/ThemeDistributionModal"));
 const FundamentalsCoverageModal = lazyPage(() => import("@/components/rs/FundamentalsCoverageModal"));
@@ -74,22 +70,12 @@ function DeferredDialog({ open, children }: { open: boolean; children: ReactNode
   return open || visited ? <Suspense fallback={open ? <div role="status" className="fixed bottom-4 right-4 z-50 rounded-lg border border-border bg-popover p-3 text-sm shadow-lg">Opening scanner…</div> : null}>{children}</Suspense> : null;
 }
 
-// Strongest-first: Rocket (High Growth) > Fire (Growth) > Diamond (O'Neil).
-function growthBadge(f: ReturnType<typeof useStockFundamentalsMap>["map"] extends Map<string, infer T> ? T | undefined : never): { emoji: string; label: string } | null {
-  if (!f) return null;
-  if (passesHighGrowth(f)) return { emoji: "🚀", label: "High Growth" };
-  if (passesGrowth(f)) return { emoji: "🔥", label: "Growth Stock" };
-  if (passesONeil(f)) return { emoji: "💎", label: "O'Neil Growth" };
-  return null;
-}
-
 type TabId = "overall" | "1d" | "1w" | "1m" | "3m" | "6m";
 type SortField = "rank" | "symbol" | "company" | "rs" | "rating" | "stockReturn" | "spyReturn" | "price" | "coil" | "ema9d" | "ema21d" | "ema9w" | "rsNh" | "nh52w";
 type RsNhFilter = "off" | "20d" | "6m" | "any";
 type SortDir = "asc" | "desc";
 
 const RS_WEIGHTS_KEY = "rs-overall-weights-v2";
-const GROWTH_FILTERS_KEY = "rs-growth-filters-v1";
 const COIL_SETTINGS_KEY = "rs-coil-settings-v1";
 
 interface TightRangeScore {
@@ -213,7 +199,6 @@ export default function RsAlpha() {
   const [addSingleStockOpen, setAddSingleStockOpen] = useState(false);
   const [clean21EmaOpen, setClean21EmaOpen] = useState(false);
   const [analyzerOpen, setAnalyzerOpen] = useState(false);
-  const [setupAnalyzerOpen, setSetupAnalyzerOpen] = useState(false);
   const [sectorDistOpen, setSectorDistOpen] = useState(false);
   const [themeDistOpen, setThemeDistOpen] = useState(false);
   const [coverageOpen, setCoverageOpen] = useState(false);
@@ -223,25 +208,8 @@ export default function RsAlpha() {
   const [industryLeadersOpen, setIndustryLeadersOpen] = useState(false);
   const [superperfFilterOn, setSuperperfFilterOn] = useState(false);
   const { sets: superperfSets, fundamentalQualifiers: superperfSet } = useSuperperformance();
-  const [hideOtc, setHideOtc] = useState<boolean>(() => {
-    const saved = typeof window !== "undefined" ? localStorage.getItem("rs-hide-otc") : null;
-    return saved === null ? true : saved === "true";
-  });
-  const [growthFilters, setGrowthFilters] = useState<GrowthFiltersState>(() => {
-    if (typeof window === "undefined") return { ...DEFAULT_GROWTH_FILTERS };
-    try {
-      const raw = localStorage.getItem(GROWTH_FILTERS_KEY);
-      if (!raw) return { ...DEFAULT_GROWTH_FILTERS };
-      const parsed = JSON.parse(raw);
-      return {
-        growth: !!parsed.growth,
-        highGrowth: !!parsed.highGrowth,
-        oneil: !!parsed.oneil,
-      };
-    } catch {
-      return { ...DEFAULT_GROWTH_FILTERS };
-    }
-  });
+  const hideOtc = true; // OTC / pink-sheet tickers are always hidden
+  const growthFilters: GrowthFiltersState = DEFAULT_GROWTH_FILTERS; // growth filters removed from the page
   const [weights, setWeights] = useState<RsWeights>(() => {
     if (typeof window === "undefined") return { ...DEFAULT_RS_WEIGHTS };
     try {
@@ -316,9 +284,7 @@ export default function RsAlpha() {
   );
 
   useEffect(() => { setShowAll(false); }, [activeTab]);
-  useEffect(() => { localStorage.setItem("rs-hide-otc", String(hideOtc)); }, [hideOtc]);
   useEffect(() => { localStorage.setItem(RS_WEIGHTS_KEY, JSON.stringify(weights)); }, [weights]);
-  useEffect(() => { localStorage.setItem(GROWTH_FILTERS_KEY, JSON.stringify(growthFilters)); }, [growthFilters]);
   useEffect(() => { localStorage.setItem(COIL_SETTINGS_KEY, JSON.stringify(coilSettings)); }, [coilSettings]);
 
   useEffect(() => { setCoilScores(new Map()); }, [coilSettings.shortDays, coilSettings.longDays]);
@@ -540,11 +506,6 @@ export default function RsAlpha() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stocks, activeTab, sortField, sortDir, hideOtc, weights, growthFilters, fundamentalsMap, coilScores, emaDistances, rsNhFilter, superperfFilterOn, superperfSet, nh52wOn, nh52wMap, nh52wWindowDays]);
 
-  const otcHiddenCount = useMemo(
-    () => hideOtc ? stocks.filter(s => isOtcSymbol(s.symbol) && getRsForTab(s, activeTab) !== null).length : 0,
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [stocks, hideOtc, activeTab, weights]
-  );
 
   const hlStocks = useMemo<HlStock[]>(() => {
     const themeOf = new Map<string, string>();
@@ -865,166 +826,7 @@ export default function RsAlpha() {
           </div>
         </div>
 
-        {/* Filter banner */}
-        <div className="container pb-1.5">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/50 bg-muted/20 px-3 py-1.5 text-[11px] text-muted-foreground">
-            <div className="flex items-center gap-2">
-              <Filter size={11} className="shrink-0" />
-              <span>
-                Showing RS rankings from <strong className="text-foreground">{sortedStocks.length}</strong> qualified stocks
-                (Market Cap &gt; ${RS_FILTER_THRESHOLDS.MIN_MARKET_CAP / 1000}B
-                {" · "}Avg Dollar Volume &gt; ${(RS_FILTER_THRESHOLDS.MIN_DOLLAR_VOLUME / 1_000_000).toFixed(0)}M
-                {" · "}Avg Daily Range &gt; {RS_FILTER_THRESHOLDS.MIN_AVG_DAILY_RANGE}%
-                {" · "}Price &gt; ${RS_FILTER_THRESHOLDS.MIN_PRICE})
-              </span>
-            </div>
-            <label className="flex items-center gap-2 cursor-pointer select-none" title="Hide OTC / Pink Sheet tickers (e.g. 5-letter foreign symbols ending in F)">
-              <span className={hideOtc ? "text-foreground font-medium" : ""}>Hide OTC Stocks</span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={hideOtc}
-                onClick={() => setHideOtc(v => !v)}
-                className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${hideOtc ? "bg-primary" : "bg-muted-foreground/30"}`}
-              >
-                <span className={`inline-block h-3 w-3 transform rounded-full bg-background transition-transform ${hideOtc ? "translate-x-3.5" : "translate-x-0.5"}`} />
-              </button>
-              {hideOtc && otcHiddenCount > 0 && (
-                <span className="text-[10px] text-muted-foreground">({otcHiddenCount} hidden)</span>
-              )}
-            </label>
-          </div>
-        </div>
 
-        {/* Growth Filters bar */}
-        <div className="container pb-1.5">
-          <div className="flex flex-wrap items-center gap-3 rounded-md border border-border/50 bg-muted/10 px-3 py-1.5 text-[11px]">
-            <div className="flex items-center gap-1.5 text-muted-foreground shrink-0">
-              <Filter size={11} />
-              <span className="font-medium text-foreground">Growth Filters</span>
-              <TooltipProvider delayDuration={150}>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span className="cursor-help"><Info size={11} /></span>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom" className="max-w-[320px] text-xs">
-                    Filters use the latest fundamentals from the universe scan (Yahoo + Finnhub).
-                    Stocks without fundamentals data are excluded when any filter is active.
-                  </TooltipContent>
-                </Tooltip>
-              </TooltipProvider>
-            </div>
-
-            <TooltipProvider delayDuration={150}>
-              {/* Growth Stocks Only */}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <label className="flex items-center gap-1.5 cursor-pointer select-none">
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={growthFilters.growth}
-                      onClick={() => setGrowthFilters(p => ({ ...p, growth: !p.growth }))}
-                      className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${growthFilters.growth ? "bg-primary" : "bg-muted-foreground/30"}`}
-                    >
-                      <span className={`inline-block h-3 w-3 transform rounded-full bg-background transition-transform ${growthFilters.growth ? "translate-x-3.5" : "translate-x-0.5"}`} />
-                    </button>
-                    <span className={growthFilters.growth ? "text-foreground font-medium" : "text-muted-foreground"}>
-                      Growth Stocks Only
-                    </span>
-                  </label>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" className="max-w-[340px] text-xs">
-                  <p className="font-semibold mb-1">Growth Stocks Only — needs 2 of 3</p>
-                  <ul className="text-muted-foreground space-y-0.5 list-disc pl-4">
-                    <li>Revenue: Quarterly YoY ≥ 20% OR TTM YoY ≥ 15%</li>
-                    <li>EPS: Quarterly YoY ≥ 25% OR TTM YoY ≥ 25% (only if data exists)</li>
-                    <li>Profitability: ROE ≥ 15% OR Net Margin ≥ 10%</li>
-                  </ul>
-                </TooltipContent>
-              </Tooltip>
-
-              {/* High Growth */}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <label className="flex items-center gap-1.5 cursor-pointer select-none">
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={growthFilters.highGrowth}
-                      onClick={() => setGrowthFilters(p => ({ ...p, highGrowth: !p.highGrowth }))}
-                      className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${growthFilters.highGrowth ? "bg-[hsl(280,70%,55%)]" : "bg-muted-foreground/30"}`}
-                    >
-                      <span className={`inline-block h-3 w-3 transform rounded-full bg-background transition-transform ${growthFilters.highGrowth ? "translate-x-3.5" : "translate-x-0.5"}`} />
-                    </button>
-                    <span className={growthFilters.highGrowth ? "text-foreground font-medium" : "text-muted-foreground"}>
-                      High Growth
-                    </span>
-                  </label>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" className="max-w-[340px] text-xs">
-                  <p className="font-semibold mb-1">High Growth — strict, all required</p>
-                  <ul className="text-muted-foreground space-y-0.5 list-disc pl-4">
-                    <li>Revenue Quarterly YoY ≥ 25%</li>
-                    <li>EPS Quarterly YoY ≥ 40% (only if data available)</li>
-                    <li>ROE ≥ 20%</li>
-                  </ul>
-                </TooltipContent>
-              </Tooltip>
-
-              {/* O'Neil Growth */}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <label className="flex items-center gap-1.5 cursor-pointer select-none">
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={growthFilters.oneil}
-                      onClick={() => setGrowthFilters(p => ({ ...p, oneil: !p.oneil }))}
-                      className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${growthFilters.oneil ? "bg-[hsl(222,82%,66%)]" : "bg-muted-foreground/30"}`}
-                    >
-                      <span className={`inline-block h-3 w-3 transform rounded-full bg-background transition-transform ${growthFilters.oneil ? "translate-x-3.5" : "translate-x-0.5"}`} />
-                    </button>
-                    <span className={growthFilters.oneil ? "text-foreground font-medium" : "text-muted-foreground"}>
-                      O'Neil Growth
-                    </span>
-                  </label>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" className="max-w-[360px] text-xs">
-                  <p className="font-semibold mb-1">O'Neil Growth — needs 4 of 5</p>
-                  <ul className="text-muted-foreground space-y-0.5 list-disc pl-4">
-                    <li>EPS Quarterly YoY ≥ 30% (falls back to TTM YoY)</li>
-                    <li>Revenue Quarterly YoY ≥ 25% (falls back to TTM YoY)</li>
-                    <li>ROE ≥ 17%</li>
-                    <li>Debt/Equity is low (≤ 1.5)</li>
-                    <li>Net Margin is positive</li>
-                  </ul>
-                  <p className="mt-1.5 text-[10px] text-muted-foreground">No max P/E — high P/E growth leaders allowed.</p>
-                </TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-
-            {growthActive && (
-              <div className="ml-auto flex items-center gap-2 text-[10px] text-muted-foreground">
-                {growthFilteredOutCount > 0 && (
-                  <span>{growthFilteredOutCount.toLocaleString()} excluded by growth filter</span>
-                )}
-                <button
-                  onClick={() => setGrowthFilters({ ...DEFAULT_GROWTH_FILTERS })}
-                  className="rounded border border-border px-2 py-0.5 hover:bg-accent hover:text-foreground"
-                >
-                  Clear
-                </button>
-              </div>
-            )}
-
-            {!growthActive && fundamentalsMap.size === 0 && (
-              <span className="ml-auto text-[10px] text-muted-foreground italic">
-                Run "Pull Fundamentals for Universe" to enable growth filters.
-              </span>
-            )}
-          </div>
-        </div>
 
         {/* RS New High Before Price filter */}
         <div className="container pb-2">
@@ -1182,10 +984,6 @@ export default function RsAlpha() {
           <div className="mb-4 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">{error}</div>
         )}
 
-        {/* Recommendation note */}
-        <div className="mb-4 rounded-md border border-border/50 bg-muted/10 px-3 py-2 text-[11px] text-muted-foreground">
-          <strong className="text-foreground">Tip:</strong> Run <em>Rebuild Qualified Universe</em> once per week (or when market conditions shift) to refresh the stock pool. The scan runs in the background and may take several hours. Use <em>Recalculate RS Scores</em> daily for fresh rankings on the existing universe.
-        </div>
 
         {isLoading && stocks.length === 0 ? (
           <div className="space-y-2">
@@ -1247,24 +1045,6 @@ export default function RsAlpha() {
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
-                    onClick={async () => {
-                      const symbols = sortedStocks.map(s => s.symbol);
-                      const text = exportText(",");
-                      try {
-                        await navigator.clipboard.writeText(text);
-                        toast.success(`${symbols.length} symbols copied to clipboard.`, {
-                          description: "Paste into TradingView Watchlist → Import symbols.",
-                        });
-                      } catch {
-                        toast.error("Could not copy to clipboard.");
-                      }
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/20"
-                    title="Copy comma-separated tickers"
-                  >
-                    <Copy size={12} /> Export to TradingView (Copy)
-                  </button>
-                  <button
                     onClick={() => {
                       const symbols = sortedStocks.map(s => s.symbol);
                       const blob = new Blob([exportText("\n") + "\n"], { type: "text/plain;charset=utf-8" });
@@ -1317,13 +1097,6 @@ export default function RsAlpha() {
                     <Settings2 size={12} /> Import &amp; Analyze List
                   </button>
                   <button
-                    onClick={() => setSetupAnalyzerOpen(true)}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[hsl(222,82%,66%)]/60 bg-[hsl(222,82%,66%)]/15 px-3 py-1.5 text-xs font-semibold text-[hsl(222,82%,76%)] transition-colors hover:bg-[hsl(222,82%,66%)]/25"
-                    title="Paste a setup list — ranks by theme strength, RS, RS new high, and catalysts"
-                  >
-                    🎯 Rank Setup List
-                  </button>
-                  <button
                     onClick={() => setLeadersOpen(true)}
                     className="inline-flex items-center gap-1.5 rounded-md border border-[hsl(40,90%,55%)]/60 bg-[hsl(40,90%,55%)]/15 px-3 py-1.5 text-xs font-semibold text-[hsl(40,90%,65%)] transition-colors hover:bg-[hsl(40,90%,55%)]/25"
                     title="Stocks strong on every front: earnings profiles, RS, Stage 2 and a good spot on the chart — with settings and TradingView export"
@@ -1360,14 +1133,6 @@ export default function RsAlpha() {
               </div>
             )}
 
-            {/* Growth badges legend */}
-            <div className="mb-2 flex flex-wrap items-center gap-3 rounded-md border border-border bg-card px-3 py-1.5 text-[11px] text-muted-foreground">
-              <span className="font-semibold text-foreground">Growth badges:</span>
-              <span><span className="mr-1">🚀</span>High Growth</span>
-              <span><span className="mr-1">🔥</span>Growth Stock</span>
-              <span><span className="mr-1">💎</span>O'Neil Growth</span>
-              <span className="opacity-60">· strongest badge shown per ticker</span>
-            </div>
 
             {/* Table */}
             <div className="overflow-hidden rounded-lg border border-border bg-card">
@@ -1399,7 +1164,6 @@ export default function RsAlpha() {
                       const ret = getReturnField(stock, activeTab);
                       const spy = getSpyField(stock, activeTab);
                       const rating = ratingMap.get(stock.symbol) ?? null;
-                      const badge = growthBadge(fundamentalsMap.get(stock.symbol));
                       const coil = coilScores.get(stock.symbol);
                       const ema = emaDistances.get(stock.symbol);
                       const nh52 = nh52wMap.get(stock.symbol);
@@ -1417,7 +1181,6 @@ export default function RsAlpha() {
                               ...(stock.rsNh20d ? [{ label: "RS line", value: `new 20-day high ${stock.rsNh20dDaysAgo ?? 0}d ago` }] : stock.rsNh6m ? [{ label: "RS line", value: `new 6-month high ${stock.rsNh6mDaysAgo ?? 0}d ago` }] : []),
                               ...(coil?.score != null ? [{ label: "Tight range", value: `${coil.score.toFixed(2)}x`, title: "Recent daily range vs its longer average — below 1 is tighter" }] : []),
                               ...(nh52Fresh ? [{ label: "52-week high", value: nh52!.lastHighDaysAgo === 0 ? "today" : `${nh52!.lastHighDaysAgo}d ago` }] : []),
-                              ...(badge ? [{ label: "Fundamentals", value: `${badge.emoji} ${badge.label}` }] : []),
                             ] });
                           }}
                           onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) e.currentTarget.click(); }}
@@ -1427,11 +1190,6 @@ export default function RsAlpha() {
                             <span className="inline-flex items-center gap-1.5">
                               {stock.symbol}
                               <ChartButton symbol={stock.symbol} />
-                              {badge && (
-                                <span title={badge.label} className="text-[13px] leading-none">
-                                  {badge.emoji}
-                                </span>
-                              )}
                               {nh52Fresh && (
                                 <span
                                   className="inline-flex items-center rounded-full border border-[hsl(45,90%,55%)] bg-[hsl(45,90%,55%)]/15 px-1.5 py-0.5 text-[9px] font-semibold text-[hsl(45,90%,60%)]"
@@ -1583,11 +1341,6 @@ export default function RsAlpha() {
       /></DeferredDialog>
 
 
-      <DeferredDialog open={setupAnalyzerOpen}><SetupAnalyzerModal
-        open={setupAnalyzerOpen}
-        onOpenChange={setSetupAnalyzerOpen}
-        universe={stocks}
-      /></DeferredDialog>
 
       <DeferredDialog open={sectorDistOpen}><SectorDistributionModal
         open={sectorDistOpen}
