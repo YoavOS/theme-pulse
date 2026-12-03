@@ -157,3 +157,6 @@ verify_jwt = false
 
 [functions.data-filler]
 verify_jwt = false
+
+[functions.smart-money]
+verify_jwt = false

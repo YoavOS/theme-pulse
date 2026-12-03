@@ -1,4 +1,4 @@
-import { Component, useEffect, useState, type ReactNode } from "react";
+import { Component, useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { BarChart3, Briefcase, ExternalLink, GraduationCap, Loader2, Trophy } from "lucide-react";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -10,6 +10,7 @@ import { StockChart, type Range } from "@/components/chart/StockChart";
 import { getStockBars } from "@/lib/stockBars";
 import type { StockSheetRequest } from "@/lib/chart";
 import { priceSource } from "@/lib/portfolio/engine";
+import { WhoIsBehind } from "@/components/stock/WhoIsBehind";
 import { hasReportedEarnings, bellText, nextEarnings, pastReports, technicals, type Bars, type Context, type EarnRow, type NewsItem, type Quote } from "@/lib/portfolio/engine";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -49,6 +50,8 @@ export function StockSheetHost({ req, onClose }: { req: StockSheetRequest; onClo
   const [earn, setEarn] = useState<EarnRow[]>([]);
   const [news, setNews] = useState<NewsItem[] | null>(null);
   const [state, setState] = useState<"loading" | "downloading" | "ready" | "none">("loading");
+  const [dark, setDark] = useState<{ price: number; label: string }[]>([]);
+  const onDark = useCallback((l: { price: number; label: string }[]) => setDark(l), []);
   const [range, setRange] = useState<Range>(() => { try { return (localStorage.getItem("chart-range") as Range) || "6M"; } catch { return "6M"; } });
   useEffect(() => { try { localStorage.setItem("chart-range", range); } catch { /* ignore */ } }, [range]);
 
@@ -84,7 +87,10 @@ export function StockSheetHost({ req, onClose }: { req: StockSheetRequest; onClo
   const reports = pastReports(earn, bars);
   const today = new Date().toISOString().slice(0, 10);
   const markers = earn.filter((e) => e.date <= today && hasReportedEarnings(e)).map((e) => ({ date: e.date, kind: "earnings" as const, title: `Earnings ${e.date}` }));
-  const levels = quote?.price != null && bars && bars.d[bars.d.length - 1] < today ? [{ price: quote.price, label: "quote " + quote.price.toFixed(2), color: "hsl(var(--foreground))", dash: "2 3" }] : [];
+  const levels = [
+    ...(quote?.price != null && bars && bars.d[bars.d.length - 1] < today ? [{ price: quote.price, label: "quote " + quote.price.toFixed(2), color: "hsl(var(--foreground))", dash: "2 3" }] : []),
+    ...dark.map((l) => ({ price: l.price, label: l.label, color: "hsl(265 70% 65%)", dash: "6 4" })),
+  ];
   const link = "inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:text-primary";
 
   return (
@@ -135,6 +141,8 @@ export function StockSheetHost({ req, onClose }: { req: StockSheetRequest; onClo
                   note={plan ? `Next report ${dayLabel(plan.date)}, ${bellText(plan.bell)}.` : bars.c.length < 200 ? `Only ${bars.c.length} days of history — the 200 SMA needs 200.` : null} /></PanelBoundary>
               : state === "none" ? <p className="py-16 text-center text-sm text-muted-foreground">No daily prices found for {symbol}.</p>
               : <p className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground"><Loader2 size={15} className="animate-spin" />{state === "downloading" ? "Downloading 5 years of daily prices (first time only)…" : "Loading…"}</p>}
+
+            <PanelBoundary key={`who-${symbol}`}><WhoIsBehind symbol={symbol} price={price} onDarkLevels={onDark} /></PanelBoundary>
 
             <section>
               <h3 className="mb-2 text-sm font-semibold">Earnings</h3>

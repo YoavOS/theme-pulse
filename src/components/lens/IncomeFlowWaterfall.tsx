@@ -1,11 +1,11 @@
 
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { AutoTerms } from "./Term";
 
 const order = [0, 4, 1, 5, 2, 6, 3];
 const stages = [0, 0, 1, 1, 2, 2, 3];
 
-export function IncomeFlowWaterfall({ values, labels, format, selected, action, title, zeroLabel }: {
+export function IncomeFlowWaterfall({ values, labels, format, selected, action, title, zeroLabel, expenseHeight, renderExpenseFork }: {
   values: (number | null)[];
   labels: string[];
   format: (value: number | null) => string;
@@ -13,6 +13,8 @@ export function IncomeFlowWaterfall({ values, labels, format, selected, action, 
   action: (index: number, label: string) => ComponentProps<"g">;
   title: string;
   zeroLabel: string;
+  expenseHeight?: number;
+  renderExpenseFork?: (x: number, y: number, width: number) => ReactNode;
 }) {
   const totals = values.slice(0, 4).filter((v): v is number => v !== null && Number.isFinite(v));
   const low = Math.min(0, ...totals);
@@ -20,9 +22,14 @@ export function IncomeFlowWaterfall({ values, labels, format, selected, action, 
   const y = (v: number) => 242 - 158 * (v - low) / (high - low || 1);
   const x = (i: number) => 84 + i * 134;
   const zero = y(0);
+  const expenseColumn = x(order.indexOf(5));
+  const opexBase = values[1], opexEnd = values[2];
+  const expenseBottom = opexBase !== null && opexEnd !== null ? Math.max(y(opexBase), y(opexEnd)) : 150;
+  const expenseWidth = opexBase !== null && opexEnd !== null && opexBase > opexEnd
+    ? Math.min(58, expenseBottom - y(opexBase)) : 0;
 
   return <div className="mt-4 overflow-x-auto" tabIndex={0}>
-    <svg viewBox="0 0 980 305" className="min-w-[570px] w-full" role="group" aria-label={title} direction="ltr">
+    <svg viewBox={expenseHeight === undefined ? "0 0 980 305" : `0 0 1020 ${336 + expenseHeight}`} className="min-w-[570px] w-full" role="group" aria-label={title} direction="ltr">
       <line x1="31" x2="958" y1={zero} y2={zero} stroke="currentColor" opacity=".38" strokeDasharray="4 4" />
       <text x="24" y={zero + 4} textAnchor="end" fill="currentColor" opacity=".75" fontSize="12">{zeroLabel}</text>
       {order.map((id, i) => {
@@ -54,6 +61,12 @@ export function IncomeFlowWaterfall({ values, labels, format, selected, action, 
           </g>
         </g>;
       })}
+      {renderExpenseFork && <>
+        <path d={`M ${expenseColumn} ${expenseBottom} V 295 Q ${expenseColumn} ${300+expenseWidth/2} ${expenseColumn+32} ${300+expenseWidth/2}`}
+          fill="none" stroke="hsl(var(--down))" strokeWidth={Math.max(expenseWidth,2)}
+          strokeDasharray={expenseWidth > 0 ? undefined : "4 4"} opacity=".52" pointerEvents="none"/>
+        {renderExpenseFork(expenseColumn+32,300,expenseWidth)}
+      </>}
     </svg>
   </div>;
 }

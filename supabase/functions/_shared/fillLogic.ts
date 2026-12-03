@@ -79,6 +79,8 @@ export interface Gaps {
   longRecord: number; longRecordReady: number; noAnnualFilings: number;
   prices: number; pricesReady: string[];
   marketSessions: string[];
+  /** whole-market smart-money lists that are due, stocks whose fund numbers are missing or a week old, short interest out of date (0/1) */
+  smartLists: number; sponsorship: number; sponsorshipReady: string[]; shortInterest: number;
 }
 export interface FillTask { id: string; fn: string; body: Record<string, unknown>; label: string; labelHe: string }
 
@@ -86,7 +88,7 @@ export interface FillTask { id: string; fn: string; body: Record<string, unknown
  * What to do next, most useful first. `skip` lists task ids that made no progress in this run,
  * `bulkFresh` says the whole calendar was read in the last 12 hours.
  */
-export function planTasks(g: Gaps, opts: { bulkFresh: boolean; skip: string[]; finnhub: boolean; tradytics: boolean; massive: boolean }): FillTask[] {
+export function planTasks(g: Gaps, opts: { bulkFresh: boolean; skip: string[]; finnhub: boolean; tradytics: boolean; massive: boolean; equibles?: boolean }): FillTask[] {
   const t: FillTask[] = [];
   const add = (task: FillTask) => { if (!opts.skip.includes(task.id)) t.push(task); };
   if ((opts.finnhub || opts.tradytics) && !opts.bulkFresh && (g.nextEarnings || g.lastEarnings))
@@ -103,6 +105,12 @@ export function planTasks(g: Gaps, opts: { bulkFresh: boolean; skip: string[]; f
     add({ id: "industry", fn: "classify-tickers", body: { action: "run" }, label: `Industries (${g.industryReady} companies)`, labelHe: `ענפים (${g.industryReady} חברות)` });
   if (g.stageReady.length)
     add({ id: "stages", fn: "data-filler", body: { action: "stages", symbols: g.stageReady.slice(0, 40) }, label: `Stages (${g.stageReady.length} stocks)`, labelHe: `שלבים (${g.stageReady.length} מניות)` });
+  if (g.smartLists)
+    add({ id: "smart-lists", fn: "smart-money", body: { action: "refresh-lists" }, label: `Smart-money lists: funds, insiders, options flow, dark pool (${g.smartLists} due)`, labelHe: `רשימות הכסף החכם: קרנות, בעלי עניין, אופציות, דארק פול (${g.smartLists})` });
+  if (opts.massive && g.shortInterest)
+    add({ id: "short-interest", fn: "smart-money", body: { action: "short-interest" }, label: "Short interest for the whole market", labelHe: "שורט לכל השוק" });
+  if (opts.equibles && g.sponsorshipReady.length)
+    add({ id: "sponsorship", fn: "smart-money", body: { action: "sponsorship", symbols: g.sponsorshipReady.slice(0, 800) }, label: `Fund and short numbers (${g.sponsorshipReady.length} stocks)`, labelHe: `נתוני קרנות ושורט (${g.sponsorshipReady.length} מניות)` });
   if (g.longRecordReady)
     add({ id: "long-record", fn: "proven-strength", body: { action: "batch", limit: 6 }, label: `10-year track records (${g.longRecordReady} companies)`, labelHe: `רקורד של 10 שנים (${g.longRecordReady} חברות)` });
   return t;

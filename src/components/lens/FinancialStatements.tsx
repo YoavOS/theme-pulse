@@ -60,14 +60,23 @@ export default function FinancialStatements({p,compact=false}:{p:LensPayload;com
  t("Revenue minus the direct cost of delivering products or services. This is what remains to fund research, selling and running the business.","הכנסות פחות העלות הישירה של המוצרים או השירותים. היתרה מממנת מחקר, שיווק וניהול."),
  t("Gross profit minus operating expenses. It describes the operating business before non-operating items and income tax.","הרווח הגולמי פחות ההוצאות התפעוליות. זהו הרווח מהפעילות לפני סעיפים שאינם תפעוליים ומס הכנסה."),
  t("Profit after all reported items. Tax and other items can increase or decrease the bridge; this is not operating cash flow.","הרווח לאחר כלל הסעיפים המדווחים. מס וסעיפים אחרים יכולים להגדיל או להקטין את היתרה; זה אינו תזרים המזומנים מהפעילות.")];
- const expenseLabels=[t("Research & development","מחקר ופיתוח"),t("Selling, general & administrative","מכירות, הנהלה וכלליות")];
+ const expenseLabels=[t("Research & development","מחקר ופיתוח"),t("Selling, general & administrative","מכירות, הנהלה וכלליות"),t("Other operating expenses","הוצאות תפעול אחרות")];
  const flowLabels=[...labels,...lossLabels,...expenseLabels];
- const expenseValues=[row.rnd,row.sga];
- const hasExpenseDetail = !bank && hasPeriod;
- const expenseDetailLabel = t("Reported expense detail","פירוט הוצאות מדווחות");
+ const expenseValues=flowSteps.slice(7).map(key=>flowAmount(row,key));
+ const expenseParts = bank ? [] : expenseLabels.flatMap((label, i) => {
+   const value = expenseValues[i], index = i + 7;
+   const available = i < 2 ? finite(value) || flowPeriods.some(period => finite(flowAmount(period, flowSteps[index]))) : finite(value) && value > 0;
+   return available ? [{ label, value, index }] : [];
+ });
+ const hasExpenseDetail = expenseParts.length > 0;
+ const opex = losses[1];
+ const useSankey = canFlow && (!hasExpenseDetail || (opex ?? 0) > 0);
+ const isExpenseSplit = finite(opex) && opex > 0 && finite(expenseValues[2]);
+ const flowScale = canFlow ? 140 / Math.max(...vals as number[]) : 0;
  const expenseNotes=[
    t("Reported R&D spending on developing products and technology. Its classification follows the company’s filing.","הוצאות מו״פ מדווחות לפיתוח מוצרים וטכנולוגיה. הסיווג נקבע לפי דוח החברה."),
    t("Selling, general and administrative expenses cover sales, marketing and running the business. When both are reported separately, their amounts are added.","הוצאות מכירה, הנהלה וכלליות מכסות מכירות, שיווק וניהול. כאשר שני הסעיפים מדווחים בנפרד, הסכומים מחוברים."),
+   t("The remainder after subtracting reported R&D and SG&A from total operating expenses. It can include items such as restructuring and amortization.", "היתרה לאחר הפחתת מו״פ והוצאות מכירה והנהלה מהוצאות התפעול. השארית יכולה לכלול ארגון מחדש והפחתות."),
  ];
  // The same step said in this company's own words and dollars ("Making the chips … cost $54B, $29 of every $100").
  const specificKeys=["revenue","gross","operating","net","cost","opex","taxother"] as const;
@@ -105,6 +114,40 @@ export default function FinancialStatements({p,compact=false}:{p:LensPayload;com
  const previewStep = preview.active?.key;
  const previewShare = previewStep === undefined ? null : ratio(flowValues[previewStep]);
  const note = (index:number) => index < 4 ? explanations[index] : index < 7 ? bridgeNotes[index-4] : expenseNotes[index-7];
+ const opexY = hasExpenseDetail && losses[2]! < 0 ? 302 + Math.abs(losses[2]!) * flowScale : 290;
+ const opexWidth = Math.max(0, opex ?? 0) * flowScale;
+ const firstExpenseLane = Math.max(opexY + opexWidth, 290 + Math.max(...losses.map(value => Math.abs(value ?? 0))) * flowScale) + 28;
+ const forkHeight = (width: number) => expenseParts.length * 56 + width + 20;
+
+ function expenseFork(x:number, y:number, firstLane:number, width:number) {
+   const endX = 800;
+   let sourceY = y;
+   let laneY = firstLane;
+   return <g role="group" aria-label={t("Operating expense breakdown","פילוח הוצאות תפעול")}>
+     {expenseParts.map(({label,value,index}) => {
+       const size = width > 0 && isExpenseSplit && finite(value) ? value / opex! * width : 0;
+       const fromY = size > 0 ? sourceY : y + width / 2;
+       const targetY = laneY;
+       sourceY += size;
+       laneY += 56 + size;
+       const color = ["hsl(var(--down))", "hsl(29 76% 63%)", "hsl(274 42% 68%)"][index-7];
+       const bend = x + (endX - x) * .40;
+       const curve = (offset:number) => `C ${bend} ${fromY + offset}, ${bend} ${targetY + offset}, ${endX} ${targetY + offset}`;
+       const ribbon = `M ${x} ${fromY} ${curve(0)} L ${endX} ${targetY+size} C ${bend} ${targetY+size}, ${bend} ${fromY+size}, ${x} ${fromY+size} Z`;
+       const displayLabel = index === 8 ? t("Sales, general & admin","מכירות, הנהלה וכלליות") : label;
+       return <g key={index} {...stepAction(index,label)}>
+         {size > 0 ? <>
+           <path d={ribbon} fill={color} opacity=".62" className="group-hover:opacity-90 group-focus-visible:opacity-90"/>
+           <rect x={endX} y={targetY} width="9" height={Math.max(size, 2)} rx="2" fill={color}/>
+         </> : <path d={`M ${x} ${fromY} ${curve(0)}`} stroke={color} strokeWidth="2" strokeDasharray="4 4" fill="none"
+            className="opacity-60 group-hover:opacity-100 group-focus-visible:opacity-100"/>}
+         <rect x={endX-8} y={targetY-13} width="218" height="47" rx="5" fill="currentColor" className="opacity-0 group-hover:opacity-10 group-focus-visible:opacity-10"/>
+         <text x={endX+16} y={targetY+4} fill="currentColor" fontSize={15} fontWeight="500">{displayLabel}</text>
+         <text x={endX+16} y={targetY+23} fill={color} fontSize={15}>{fmt(value)}</text>
+       </g>;
+     })}
+   </g>;
+ }
  return <section className="overflow-hidden rounded-2xl border border-border bg-card/40">
   <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border/70 p-5">
    <div><p className="text-xs font-medium uppercase tracking-wider text-primary">{t("Follow the money","בעקבות הכסף")}</p><h2 className="mt-1 text-xl font-semibold">{t("How revenue becomes profit","איך הכנסות הופכות לרווח")}</h2><p className="mt-1 text-sm text-muted-foreground">{p.symbol} · {!hasPeriod?t("No statement data available","אין נתוני דוחות זמינים"):row.kind==="ttm"?<AutoTerms text={t("12 months ending","12 חודשים עד")}/>:t("Quarter ending","רבעון שהסתיים ב־")} {hasPeriod&&<><bdi>{row.end}</bdi> · {currency}</>}</p></div>
@@ -112,30 +155,20 @@ export default function FinancialStatements({p,compact=false}:{p:LensPayload;com
   </header>
   <div className="p-4 sm:p-5">
    <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">{labels.map((label,i)=><button key={label} type="button" {...buttonAction(i)} className={`rounded-xl border p-3 text-start transition-colors ${step===i?"border-primary/70 bg-primary/10":"border-border hover:bg-muted/40"}`}><span className="text-xs text-muted-foreground">{i+1}. <AutoTerms text={label}/></span><span className="mt-1 block font-mono text-xl font-semibold" dir="ltr" style={{color:(vals[i]??0)<0?"hsl(var(--down))":colors[i]}}>{fmt(vals[i])}</span><span className="text-xs text-muted-foreground">{ratio(vals[i])===null?(finite(vals[i])?"—":t("Not available","לא זמין")):<AutoTerms text={`${ratio(vals[i])!.toFixed(1)}% ${t("of revenue","מההכנסות")}`}/>}</span></button>)}</div>
-   {canFlow?<div className="mt-4 overflow-x-auto" tabIndex={0} aria-label={t("Income flow diagram; scroll horizontally on narrow screens","תרשים זרימת הרווח; ניתן לגלול אופקית במסך צר")}>
-    <svg viewBox={hasExpenseDetail ? "0 0 1020 543" : "0 0 1020 450"} className="min-w-[540px] w-full" role="group" aria-label={t("Interactive income flow","תרשים זרימת רווח אינטראקטיבי")} direction="ltr">
+   {useSankey?<div className="mt-4 overflow-x-auto" tabIndex={0} aria-label={t("Income flow diagram; scroll horizontally on narrow screens","תרשים זרימת הרווח; ניתן לגלול אופקית במסך צר")}>
+    <svg viewBox={`0 0 1020 ${hasExpenseDetail ? firstExpenseLane + forkHeight(opexWidth) : 450}`} className="min-w-[540px] w-full" role="group" aria-label={t("Interactive income flow","תרשים זרימת רווח אינטראקטיבי")} direction="ltr">
      {vals.slice(0,3).map((v,i)=>{const x=35+i*260,nx=x+260,scale=140/Math.max(...vals as number[]),keep=Math.min(v!,vals[i+1]!)*scale,loss=Math.abs(losses[i]!)*scale;
+      const sinkY=i===1 && losses[i]!>=0 ? opexY : 290;
       const band=(sy:number,ty:number,h:number)=>`M ${x+12} ${sy} C ${x+110} ${sy}, ${nx-110} ${ty}, ${nx} ${ty} L ${nx} ${ty+h} C ${nx-110} ${ty+h}, ${x+110} ${sy+h}, ${x+12} ${sy+h} Z`;
-      return <g key={i}><path d={band(70,70,keep)} fill={colors[i+1]} opacity={0.3}/>{loss>0&&<g {...stepAction(i+4,lossLabels[i])}><path className="group-hover:opacity-70 group-focus-visible:opacity-70" d={losses[i]!>=0?band(70+keep,290,loss):band(290,70+keep,loss)} fill={losses[i]!>=0?"hsl(var(--down))":"hsl(var(--up))"} opacity={step===i+4?0.6:0.3}/><rect x={losses[i]!>=0?nx:x+12} y={290} width={12} height={Math.max(loss,1)} rx={2} fill={losses[i]!>=0?"hsl(var(--down))":"hsl(var(--up))"}/><text x={losses[i]!>=0?nx-10:x+22} y={270} textAnchor={losses[i]!>=0?"end":"start"} fill="currentColor" fontSize={12}><AutoTerms svg text={losses[i]!>=0?lossLabels[i]:t("Other income / tax, net","הכנסה אחרת / מס, נטו")}/></text><text x={losses[i]!>=0?nx-10:x+22} y={286} textAnchor={losses[i]!>=0?"end":"start"} fill={losses[i]!>=0?"hsl(var(--down))":"hsl(var(--up))"} fontSize={13}>{fmt(Math.abs(losses[i]!))}</text></g>}</g>;})}
+      return <g key={i}><path d={band(70,70,keep)} fill={colors[i+1]} opacity={0.3}/>{loss>0&&<g {...stepAction(i+4,lossLabels[i])}><path className="group-hover:opacity-70 group-focus-visible:opacity-70" d={losses[i]!>=0?band(70+keep,sinkY,loss):band(sinkY,70+keep,loss)} fill={losses[i]!>=0?"hsl(var(--down))":"hsl(var(--up))"} opacity={step===i+4?0.6:0.3}/><rect x={losses[i]!>=0?nx:x+12} y={sinkY} width={12} height={Math.max(loss,1)} rx={2} fill={losses[i]!>=0?"hsl(var(--down))":"hsl(var(--up))"}/><text x={losses[i]!>=0?nx-10:x+22} y={sinkY-20} textAnchor={losses[i]!>=0?"end":"start"} fill="currentColor" fontSize={12}><AutoTerms svg text={losses[i]!>=0?lossLabels[i]:t("Other income / tax, net","הכנסה אחרת / מס, נטו")}/></text><text x={losses[i]!>=0?nx-10:x+22} y={sinkY-4} textAnchor={losses[i]!>=0?"end":"start"} fill={losses[i]!>=0?"hsl(var(--down))":"hsl(var(--up))"} fontSize={13}>{fmt(Math.abs(losses[i]!))}</text></g>}</g>;})}
      {vals.map((v,i)=><g key={i} {...stepAction(i,labels[i])}><rect x={30+i*260} y={15} width={165} height={196} rx={6} fill="currentColor" className={step===i?"opacity-10":"opacity-0 group-hover:opacity-10 group-focus-visible:opacity-15"}/><rect x={35+i*260} y={70} width={12} height={Math.max(1,v!*140/Math.max(...vals as number[]))} rx={3} fill={colors[i]}/><text x={35+i*260} y={30} fill="currentColor" fontSize={13}><AutoTerms svg text={labels[i]}/></text><text x={35+i*260} y={50} fill={colors[i]} fontSize={16}>{fmt(v)}</text></g>)}
-     {hasExpenseDetail && <g>
-       {losses[1]! > 0 && <path d={"M 561 " + (290 + losses[1]! * 140 / Math.max(...vals as number[])) + " V 449 H 450 M 561 449 H 785 M 450 449 V 470 M 785 449 V 470"}
-         stroke="currentColor" fill="none" opacity=".38" strokeDasharray="4 4" />}
-       <text x="610" y="438" fill="currentColor" opacity=".8" fontSize="12">{expenseDetailLabel}</text>
-       {expenseLabels.map((label,i)=>{
-         const x=285+i*335, value=expenseValues[i];
-         return <g key={label} {...stepAction(i+7,label)}>
-           <rect x={x} y="470" width="325" height="57" rx="8" fill="hsl(var(--card))" stroke="hsl(var(--border))"/>
-           <rect x={x+2} y="472" width="321" height="53" rx="7" fill="hsl(var(--down))" className={step===i+7?"opacity-15":"opacity-0 group-hover:opacity-10 group-focus-visible:opacity-15"}/>
-           <text x={x+13} y="491" fill="currentColor" fontSize="14">{label}</text>
-           <text x={x+13} y="513" fill="hsl(var(--down))" fontSize="16">{fmt(value)}</text>
-         </g>;
-       })}
-     </g>}
+     {hasExpenseDetail && expenseFork(567, opexY, firstExpenseLane, opexWidth)}
     </svg>
    </div>:<IncomeFlowWaterfall values={flowValues.slice(0,7)} labels={flowLabels.slice(0,7)} format={fmt} selected={step} action={stepAction}
-      title={t("Income flow with profit and loss around zero","זרימת הכנסות עם רווח והפסד סביב האפס")} zeroLabel="0" />}
-   <p className="mt-2 text-xs text-muted-foreground">{<AutoTerms text={canFlow
+      title={t("Income flow with profit and loss around zero","זרימת הכנסות עם רווח והפסד סביב האפס")} zeroLabel="0"
+      expenseHeight={hasExpenseDetail ? forkHeight(58) : undefined}
+      renderExpenseFork={hasExpenseDetail ? (x,y,width) => expenseFork(x,y,336,width) : undefined} />}
+   <p className="mt-2 text-xs text-muted-foreground">{<AutoTerms text={useSankey
       ? t("Blue shows revenue, profit and net additions. Pink shows expenses. Hover or focus for quarterly history. Select a step for its share of revenue.","כחול מציין הכנסות, רווח ותוספות. ורוד מציין הוצאות. העבירו עכבר או התמקדו להיסטוריה רבעונית. בחרו שלב לחלק מההכנסות.")
       : t("The zero line separates profit from loss. Hover or focus for quarterly history. Select a step for its share of revenue. A dash means the figure is unavailable.","קו האפס מפריד בין רווח להפסד. העבירו עכבר או התמקדו להיסטוריה רבעונית. בחרו שלב לחלק מההכנסות. מקף מציין נתון חסר.")}/>}</p>
    {previewStep !== undefined && <FinancialPreview preview={preview} label={flowLabels[previewStep] + " " + t("quarterly history","היסטוריה רבעונית")}
@@ -163,17 +196,9 @@ export default function FinancialStatements({p,compact=false}:{p:LensPayload;com
       {label}
     </button>)}
    </div>
-   {hasExpenseDetail&&!canFlow&&<div className="mt-3 grid gap-2 sm:grid-cols-2" role="group" aria-label={expenseDetailLabel}>
-     {expenseLabels.map((label,i)=>{
-       const value=expenseValues[i], share=ratio(value);
-       return <button key={label} type="button" {...buttonAction(i+7)}
-         className={`rounded-xl border p-3 text-start ${step===i+7?"border-primary/60 bg-primary/10":"border-border hover:bg-muted/40"}`}>
-         <span className="text-xs font-medium">{label}</span>
-         <span className="mt-1 block font-mono text-base text-[hsl(var(--down))]" dir="ltr">{fmt(value)}</span>
-         <span className="text-xs text-muted-foreground">{share===null?t("Unavailable for this period","לא זמין לתקופה זו"):<><bdi>{share.toFixed(1)}%</bdi> {t("of revenue","מההכנסות")}</>}</span>
-       </button>;
-     })}
-   </div>}
+   {hasExpenseDetail && !isExpenseSplit && <p className="mt-1 text-xs text-muted-foreground">
+     {t("Dashed branches show reported expense lines whose full split could not be verified for this period.", "קווים מקווקוים מציגים סעיפי הוצאות מדווחים שאין פילוח מאומת מלא עבורם בתקופה זו.")}
+   </p>}
    <div className="mt-3 rounded-xl border border-primary/20 bg-primary/5 p-4" aria-live="polite">
     <h3 className="font-semibold"><AutoTerms text={flowLabels[step]}/> · <bdi>{fmt(flowValues[step])}</bdi></h3>
     {specific(step)&&<p className="mt-1 text-sm font-medium leading-relaxed"><AutoTerms text={specific(step)!}/></p>}<p className="mt-1 text-sm leading-relaxed text-muted-foreground"><AutoTerms text={step<4?explanations[step]:step<7?bridgeNotes[step-4]:expenseNotes[step-7]}/></p>

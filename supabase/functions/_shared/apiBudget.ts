@@ -4,16 +4,18 @@
  * so the screens you open always have requests left.
  *  - Finnhub free: 60 requests a minute.        Background may use 35, screens up to 55.
  *  - FMP free: 250 requests a day.               Background may use 150, screens up to 245.
- *  - Tradytics: 5 requests a minute.             Background 3, screens 5.
+ *  - Tradytics free: 5 a minute and 50 a day.    Background 3/min and 30/day, screens 5/min and 50/day.
+ *  - Equibles free: 100 requests a day.          Background 60, screens up to 100.
  *  - Massive (Stocks Basic): 5 requests a minute. Background 3, screens 5.
  * Bookkeeping problems never block the app: if the allowance table is missing, calls go ahead.
  */
-export type ApiSource = "finnhub" | "fmp" | "tradytics" | "massive";
+export type ApiSource = "finnhub" | "fmp" | "tradytics" | "massive" | "equibles";
 type Limit = { minute?: number; bgMinute?: number; day?: number; bgDay?: number };
 export const API_LIMITS: Record<ApiSource, Limit> = {
   finnhub: { minute: 55, bgMinute: 35 },
   fmp: { day: 245, bgDay: 150 },
-  tradytics: { minute: 5, bgMinute: 3 },
+  tradytics: { minute: 5, bgMinute: 3, day: 50, bgDay: 30 },
+  equibles: { minute: 30, bgMinute: 20, day: 100, bgDay: 60 },
   massive: { minute: 5, bgMinute: 3 },
 };
 

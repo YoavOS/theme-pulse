@@ -4,6 +4,7 @@ import { apiUsage, paceApi, takeApi } from "../_shared/apiBudget.ts";
 import { hasTradytics, tradyticsCalendar } from "../_shared/tradytics.ts";
 import { nyNow } from "../_shared/usMarketDates.ts";
 import { SEC_UA, secCik } from "../_shared/secFundamentals.ts";
+import { dueListKeys, SHORT_INTEREST_DAYS, SPONSOR_DAYS } from "../_shared/smartSchedule.ts";
 import { type DateCandidate, type Gaps, lastFinishedSession, lastFromSecFilings, mayTryAgain, pickLastDate, pickNextDate, planTasks, recentSessions } from "../_shared/fillLogic.ts";
 
 /**
@@ -22,6 +23,7 @@ const SB_URL = Deno.env.get("SUPABASE_URL")!;
 const SB_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const FINNHUB_KEY = Deno.env.get("FINNHUB_API_KEY")?.trim();
 const MASSIVE_KEY = Deno.env.get("MASSIVE_API_KEY")?.trim();
+const EQUIBLES_KEY = Deno.env.get("EQUIBLES_API_KEY")?.trim();
 const STEP_MS = 45_000;
 const DAY = 86_400_000;
 const addDays = (iso: string, n: number) => new Date(Date.parse(iso) + n * DAY).toISOString().slice(0, 10);
@@ -88,7 +90,7 @@ async function plan(db: SupabaseClient, skip: string[]) {
   if (probe.error) throw new Error("data_fill_state: " + probe.error.message);
   const today = nyNow().date;
   const session = lastFinishedSession();
-  const [symbols, sp, cls, stages, proven, bars, att, sessions, bulk] = await Promise.all([
+  const [symbols, sp, cls, stages, proven, bars, att, sessions, bulk, lists, sponsors, siHead] = await Promise.all([
     universe(db),
     tryAll<Sp>(db, "superperformance_stocks", "symbol, next_report, last_report"),
     tryAll<{ symbol: string; industry: string | null; status: string | null }>(db, "ticker_classification", "symbol, industry, status"),
@@ -98,7 +100,15 @@ async function plan(db: SupabaseClient, skip: string[]) {
     tryAll<Attempt>(db, "data_fill_attempts", "symbol, item, tries, last_try"),
     tryAll<{ session_date: string }>(db, "massive_daily_sessions", "session_date"),
     getState(db, "earnings_bulk"),
+    tryAll<{ key: string; as_of: string | null; fetched_at: string }>(db, "smart_lists", "key, as_of, fetched_at"),
+    tryAll<{ symbol: string; fetched_at: string }>(db, "sponsorship", "symbol, fetched_at"),
+    db.from("short_interest").select("settlement_date").order("settlement_date", { ascending: false }).limit(1).then((r) => r.error ? null : (r.data?.[0]?.settlement_date as string | undefined) ?? ""),
   ]);
+  // the smart-money tables come with a migration; until Theme Pulse restarts once, skip those steps
+  const smartReady = siHead !== null;
+  const smartOn = { equibles: smartReady && !!EQUIBLES_KEY, tradytics: smartReady && hasTradytics(), massive: smartReady && !!MASSIVE_KEY };
+  const sponsorAt = new Map(sponsors.map((r) => [r.symbol, Date.parse(r.fetched_at)]));
+  const sponsorMissing = symbols.filter((s) => !(Date.now() - (sponsorAt.get(s) ?? 0) < SPONSOR_DAYS * 86400_000));
   const spBy = new Map(sp.map((r) => [r.symbol, r]));
   const clsBy = new Map(cls.map((r) => [r.symbol, r]));
   const stageSet = new Set(stages.map((r) => r.symbol));
@@ -129,12 +139,17 @@ async function plan(db: SupabaseClient, skip: string[]) {
     prices: behind.length,
     pricesReady: behind.filter(ready(aPrice)),
     marketSessions: recentSessions(new Date(), 40).slice(0, 25).filter((d) => !have.has(d)),
+    smartLists: dueListKeys(lists, smartOn).length,
+    sponsorship: smartReady ? sponsorMissing.length : 0,
+    sponsorshipReady: smartOn.equibles ? sponsorMissing : [],
+    // null = the table isn't installed yet (restart needed): nothing to do until then
+    shortInterest: siHead === null ? 0 : !siHead || Date.now() - Date.parse(siHead) > SHORT_INTEREST_DAYS * 86400_000 ? 1 : 0,
   };
   const bulkFresh = !!bulk && Date.now() - Date.parse(bulk.updated_at) < 12 * 3600_000;
-  const tasks = planTasks(gaps, { bulkFresh, skip, finnhub: !!FINNHUB_KEY, tradytics: hasTradytics(), massive: !!MASSIVE_KEY });
-  console.log("data-filler plan " + JSON.stringify({ gaps: { ...gaps, stageReady: gaps.stageReady.length, pricesReady: gaps.pricesReady.length, marketSessions: gaps.marketSessions.length }, bulkFresh, skip, tasks: tasks.map((t) => t.id) }));
+  const tasks = planTasks(gaps, { bulkFresh, skip, finnhub: !!FINNHUB_KEY, tradytics: hasTradytics(), massive: !!MASSIVE_KEY, equibles: smartOn.equibles });
+  console.log("data-filler plan " + JSON.stringify({ gaps: { ...gaps, stageReady: gaps.stageReady.length, pricesReady: gaps.pricesReady.length, marketSessions: gaps.marketSessions.length, sponsorshipReady: gaps.sponsorshipReady.length }, bulkFresh, skip, tasks: tasks.map((t) => t.id) }));
   return {
-    ok: true, today, lastSession: session, gaps: { ...gaps, stageReady: gaps.stageReady.length, pricesReady: gaps.pricesReady.length, marketSessions: gaps.marketSessions.length },
+    ok: true, today, lastSession: session, gaps: { ...gaps, stageReady: gaps.stageReady.length, pricesReady: gaps.pricesReady.length, marketSessions: gaps.marketSessions.length, sponsorshipReady: gaps.sponsorshipReady.length },
     usage: await apiUsage(), tasks, bulkAt: bulk?.updated_at ?? null,
     sources: { finnhub: !!FINNHUB_KEY, tradytics: hasTradytics(), massive: !!MASSIVE_KEY },
   };

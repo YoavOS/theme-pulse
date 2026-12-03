@@ -59,14 +59,15 @@ describe("market sessions", () => {
 
 describe("what to do next", () => {
   const g: Gaps = { universe: 1616, nextEarnings: 770, nextEarningsReady: 700, lastEarnings: 600, lastEarningsReady: 250, industry: 68, industryReady: 64, stage: 74,
-    stageReady: ["A", "VEEV"], longRecord: 34, longRecordReady: 34, noAnnualFilings: 60, prices: 3, pricesReady: ["X"], marketSessions: ["2026-11-30"] };
-  const all = { bulkFresh: false, skip: [], finnhub: true, tradytics: true, massive: true };
+    stageReady: ["A", "VEEV"], longRecord: 34, longRecordReady: 34, noAnnualFilings: 60, prices: 3, pricesReady: ["X"], marketSessions: ["2026-11-30"],
+    smartLists: 5, sponsorship: 2, sponsorshipReady: ["A", "B"], shortInterest: 1 };
+  const all = { bulkFresh: false, skip: [], finnhub: true, tradytics: true, massive: true, equibles: true };
   it("reads the whole calendar first, then company by company, then the rest", () => {
-    expect(planTasks(g, all).map((t) => t.id)).toEqual(["earnings-bulk", "earnings-each", "last-sec", "sessions", "prices", "industry", "stages", "long-record"]);
+    expect(planTasks(g, all).map((t) => t.id)).toEqual(["earnings-bulk", "earnings-each", "last-sec", "sessions", "prices", "industry", "stages", "smart-lists", "short-interest", "sponsorship", "long-record"]);
   });
   it("skips what was just done or has no key, and stops when nothing is left", () => {
-    expect(planTasks(g, { ...all, bulkFresh: true, skip: ["industry"], massive: false }).map((t) => t.id)).toEqual(["earnings-each", "last-sec", "prices", "stages", "long-record"]);
-    const none: Gaps = { ...g, nextEarnings: 0, nextEarningsReady: 0, lastEarnings: 0, lastEarningsReady: 0, industryReady: 0, stageReady: [], longRecordReady: 0, pricesReady: [], marketSessions: [] };
+    expect(planTasks(g, { ...all, bulkFresh: true, skip: ["industry"], massive: false }).map((t) => t.id)).toEqual(["earnings-each", "last-sec", "prices", "stages", "smart-lists", "sponsorship", "long-record"]);
+    const none: Gaps = { ...g, nextEarnings: 0, nextEarningsReady: 0, lastEarnings: 0, lastEarningsReady: 0, industryReady: 0, stageReady: [], longRecordReady: 0, pricesReady: [], marketSessions: [], smartLists: 0, sponsorshipReady: [], shortInterest: 0 };
     expect(planTasks(none, all)).toEqual([]);
   });
   it("every step has a count to watch and a readable result", () => {

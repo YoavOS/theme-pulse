@@ -14,6 +14,9 @@ const ROWS: { key: keyof FillGaps; label: string; hint: string }[] = [
   { key: "longRecord", label: "10-year track record", hint: "SEC filings (free, no allowance)" },
   { key: "prices", label: "Daily prices behind", hint: "Yahoo, with Massive's whole-market days as backup" },
   { key: "marketSessions", label: "Whole-market days not saved", hint: "Massive: one request per trading day" },
+  { key: "sponsorship", label: "Fund and short numbers", hint: "Equibles: 200 stocks per request, once a week" },
+  { key: "smartLists", label: "Smart-money lists due", hint: "Equibles 13F and insiders, Tradytics flow and dark pool, Massive short volume" },
+  { key: "shortInterest", label: "Short interest out of date", hint: "Massive: the whole market, twice a month" },
 ];
 const PROVIDERS: { key: string; name: string }[] = [
   { key: "finnhub", name: "Finnhub" }, { key: "fmp", name: "FMP" }, { key: "tradytics", name: "Tradytics" }, { key: "massive", name: "Massive" },
@@ -39,7 +42,7 @@ export default function DataFillerButton() {
   }, [open, s.running]);
 
   const g = s.plan?.gaps;
-  const filled = (k: keyof FillGaps) => (s.start && g ? Math.max(0, Number(s.start[k]) - Number(g[k])) : 0);
+  const filled = (k: keyof FillGaps) => (s.start && g ? Math.max(0, Number(s.start[k] ?? 0) - Number(g[k] ?? 0)) : 0);
   const totalMissing = g ? ROWS.reduce((n, r) => n + Number(g[r.key] ?? 0), 0) : null;
 
   return (
@@ -80,7 +83,7 @@ export default function DataFillerButton() {
                 {ROWS.map((r) => (
                   <tr key={r.key} className="border-t border-border/50" title={r.hint}>
                     <td className="py-1">{r.label}</td>
-                    <td className="py-1 text-end font-mono">{Number(g[r.key]).toLocaleString()}</td>
+                    <td className="py-1 text-end font-mono">{Number(g[r.key] ?? 0).toLocaleString()}</td>
                     <td className={`py-1 text-end font-mono ${filled(r.key) ? "text-emerald-500" : "text-muted-foreground"}`}>{filled(r.key) ? `+${filled(r.key)}` : "—"}</td>
                   </tr>
                 ))}
