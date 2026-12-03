@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { ArrowDown, ArrowUp, BarChart3, CheckCircle2, ExternalLink, GraduationCap, MoreHorizontal, Pencil, Trash2, Trophy } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -10,6 +10,7 @@ import { Panel, Watch } from "@/components/lens/LensUI";
 import { bellText, type Alert, type ClosedTrade, type Context, type EarningsPlan, type Holding, type NewsItem, type PastReport, type PositionRow, type Summary, type Technicals } from "@/lib/portfolio/engine";
 import type { PortfolioData } from "@/hooks/usePortfolio";
 import { StockChart, type Level, type Marker } from "@/components/chart/StockChart";
+import { WhoIsBehind, WhoStats } from "@/components/stock/WhoIsBehind";
 import { highlight, loadSeen, newsId, newsTone, saveSeen, type SpanKind } from "@/lib/portfolio/newsTone";
 
 // ── formatting ────────────────────────────────────────────────────────────────
@@ -398,6 +399,11 @@ export function PositionSheet({ symbol, p, onClose, onEdit, onSell, onDelete, on
   const news: NewsItem[] = symbol ? p.news[symbol] ?? [] : [];
   const alerts = p.alerts.filter((a) => a.symbol === symbol);
   const bars = symbol ? p.bars[symbol] : null;
+  // the same switch as the stock panel: the position's numbers, or who's behind the stock (funds, insiders, shorts, options)
+  const [top, setTopState] = useState<"position" | "money">(() => { try { return localStorage.getItem("position-top") === "money" ? "money" : "position"; } catch { return "position"; } });
+  const setTop = (v: "position" | "money") => { setTopState(v); try { localStorage.setItem("position-top", v); } catch { /* ignore */ } };
+  const [dark, setDark] = useState<{ price: number; label: string }[]>([]);
+  const onDark = useCallback((l: { price: number; label: string }[]) => setDark(l), []);
   return (
     <Sheet open={!!symbol && !!h} onOpenChange={(o) => !o && onClose()}>
       <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-[860px]">
@@ -424,6 +430,15 @@ export function PositionSheet({ symbol, p, onClose, onEdit, onSell, onDelete, on
 
             {alerts.length > 0 && <div className="flex flex-wrap gap-2">{alerts.map((a, i) => <span key={i} className={`rounded-lg border px-2.5 py-1 text-[12px] ${LEVEL_STYLE[a.level]}`}><AutoTerms text={a.text} /></span>)}</div>}
 
+            <div className="flex items-center gap-2">
+              <div className="inline-flex rounded-md border border-border p-0.5 text-[12px]" role="group" aria-label="Top numbers">
+                {([["position", "Position & trend"], ["money", "Who's behind it"]] as const).map(([k, l]) => (
+                  <button key={k} onClick={() => setTop(k)} aria-pressed={top === k} className={`rounded px-2.5 py-1 ${top === k ? "bg-primary/15 font-semibold text-primary" : "text-muted-foreground hover:text-foreground"}`}>{l}</button>
+                ))}
+              </div>
+              <span className="text-[11px] text-muted-foreground">{top === "money" ? "funds, insiders, short sellers, options and analysts" : "your result, risk, RS, stage and the averages"}</span>
+            </div>
+            {top === "money" ? <WhoStats symbol={symbol} price={h.price} /> : (
             <div className="grid grid-cols-2 gap-4 rounded-xl border border-border bg-background/40 p-4 sm:grid-cols-4">
               <Stat k="Open P&L" v={usdSigned(h.openPnl)} c={tone(h.openPnl)} sub={pctS(h.openPct)} />
               <Stat k="R multiple" v={h.rMultiple != null ? `${h.rMultiple.toFixed(2)}R` : "—"} c={tone(h.rMultiple)} sub={h.initialRisk != null ? `first risk ${usd(h.initialRisk)}` : "set a first stop"} />
@@ -438,12 +453,14 @@ export function PositionSheet({ symbol, p, onClose, onEdit, onSell, onDelete, on
               <Stat k="Held" v={`${h.daysHeld} days`} sub={`since ${h.firstEntry}`} />
               <Stat k="Return since buying" v={pctS(h.openPct)} c={tone(h.openPct)} sub={c?.return_1m != null ? `stock 1M ${pctS(c.return_1m)}` : undefined} />
             </div>
+            )}
 
             {bars ? <StockChart bars={bars} height={380}
                 levels={[
                   ...(h.stop != null ? [{ price: h.stop, label: `stop ${px(h.stop)}`, color: CHART.negative }] : []),
                   ...(h.target != null ? [{ price: h.target, label: `tgt ${px(h.target)}`, color: CHART.positive }] : []),
                   { price: h.avgCost, label: `avg ${px(h.avgCost)}`, color: "hsl(var(--foreground))", dash: "2 3" },
+                  ...dark.map((l) => ({ price: l.price, label: l.label, color: "hsl(265 70% 65%)", dash: "6 4" })),
                 ] as Level[]}
                 markers={[...h.lots.map((l) => ({ date: l.entry_date, kind: "buy", title: `Bought ${usd(Number(l.shares) * Number(l.entry_price))} at ${px(l.entry_price)}` })), ...reports.map((r) => ({ date: r.date, kind: "earnings", title: `Earnings ${r.date}` }))] as Marker[]}
                 note={plan ? `Next report ${dayLabel(plan.date)}, ${bellText(plan.bell)}.` : null} />
@@ -469,6 +486,8 @@ export function PositionSheet({ symbol, p, onClose, onEdit, onSell, onDelete, on
                 </table>
               )}
             </section>
+
+            <WhoIsBehind symbol={symbol} price={h.price} onDarkLevels={onDark} />
 
             <section>
               <h3 className="mb-2 text-sm font-semibold">Your buys <span className="font-normal text-muted-foreground">— edit, sell part of one, or delete one entered by mistake</span></h3>
