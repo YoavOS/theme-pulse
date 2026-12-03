@@ -3,7 +3,8 @@ import {
   ColorType, CrosshairMode, LineStyle, PriceScaleMode, createChart,
   type IChartApi, type IPriceLine, type ISeriesApi, type Logical, type Time, type UTCTimestamp,
 } from "lightweight-charts";
-import { Eraser, Magnet, Minus, MousePointer2, MoveDiagonal, MoveRight, Ruler, Square, Trash2, Waves } from "lucide-react";
+import { Eraser, Magnet, Minus, MousePointer2, MoveDiagonal, MoveRight, Ruler, Square, Waves } from "lucide-react";
+import { DrawSettings, DrawToolbar, NO_STATS, dashArray, extRight, isLine, templateFor, type Draw } from "@/components/chart/DrawingSettings";
 import { emaSeries, smaSeries, type Bars } from "@/lib/portfolio/engine";
 import { anchoredVwap, distToSegment, measure, pointAt, pointIndex, rayEnd, rsLine, toWeekly, weeklyRs, type ChartPoint } from "@/lib/proChart";
 
@@ -18,7 +19,6 @@ import { anchoredVwap, distToSegment, measure, pointAt, pointIndex, rayEnd, rsLi
  * Drawings are saved per stock on this device.
  */
 export type Tool = "cursor" | "trend" | "ray" | "hline" | "rect" | "avwap" | "measure";
-type Draw = { id: string; type: Exclude<Tool, "cursor" | "measure">; a: ChartPoint; b?: ChartPoint; color: string };
 export interface ProLevel { price: number; label: string; color: string }
 export interface ProMarker { date: string; label: string; title?: string; color?: string }
 
@@ -35,6 +35,15 @@ const RANGES = [["1M", 21], ["3M", 63], ["6M", 126], ["1Y", 252], ["2Y", 504], [
 const store = { get<T>(k: string, d: T): T { try { const v = localStorage.getItem(k); return v ? (JSON.parse(v) as T) : d; } catch { return d; } }, set(k: string, v: unknown) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } } };
 const fmtP = (v: number) => (Math.abs(v) >= 1000 ? v.toFixed(0) : Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(2));
 const uid = () => Math.random().toString(36).slice(2, 9);
+/** A colour with transparency, for the chart engine (hex or rgb in, rgba out). */
+function withAlpha(c: string, a = 1) {
+  if (a >= 1) return c;
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(c);
+  if (m) return `rgba(${parseInt(m[1], 16)}, ${parseInt(m[2], 16)}, ${parseInt(m[3], 16)}, ${a})`;
+  const r = /rgba?\(([^)]+)\)/.exec(c); if (r) { const [x, y, z] = r[1].split(",").map((v) => v.trim()); return `rgba(${x}, ${y}, ${z}, ${a})`; }
+  return c;
+}
+const lwDash = (d?: string) => (d === "dashed" ? LineStyle.Dashed : d === "dotted" ? LineStyle.Dotted : LineStyle.Solid);
 const ts = (d: string) => (Date.parse(`${d}T00:00:00Z`) / 1000) as UTCTimestamp;
 /** The app's theme colours as rgb() strings (the chart engine can't read CSS variables). */
 function cssColor(expr: string) {
@@ -75,6 +84,8 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
   const [hoverHit, setHoverHit] = useState<string | null>(null);
   useEffect(() => { setDraws(store.get(dkey, [])); setSel(null); }, [dkey]);
   const saveDraws = useCallback((f: (d: Draw[]) => Draw[]) => setDraws((d) => { const n = f(d); store.set(dkey, n); return n; }), [dkey]);
+  const shown = useMemo(() => draws.filter((d) => d.vis?.[interval] ?? true), [draws, interval]);
+  const [editing, setEditing] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>("cursor");
   const [pending, setPending] = useState<{ type: Tool; a: ChartPoint; b: ChartPoint } | null>(null);
   const [meas, setMeas] = useState<{ a: { i: number; p: number }; b: { i: number; p: number }; done: boolean } | null>(null);
@@ -169,10 +180,10 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
     const c = candle.current; if (!c) return;
     for (const [, pl] of hlinePL.current) c.removePriceLine(pl);
     hlinePL.current.clear();
-    for (const d of draws) if (d.type === "hline") hlinePL.current.set(d.id, c.createPriceLine({ price: d.a.p, color: d.color, lineWidth: sel === d.id || hoverHit === d.id ? 2 : 1, lineStyle: LineStyle.Solid, axisLabelVisible: true, title: "" }));
-  }, [draws, sel, hoverHit]); // eslint-disable-line react-hooks/exhaustive-deps
+    for (const d of shown) if (d.type === "hline") hlinePL.current.set(d.id, c.createPriceLine({ price: d.a.p, color: withAlpha(d.color, d.opacity ?? 1), lineWidth: Math.min(4, (d.width ?? 1) + (sel === d.id || hoverHit === d.id ? 1 : 0)) as 1 | 2 | 3 | 4, lineStyle: lwDash(d.dash), axisLabelVisible: true, title: d.text ?? "" }));
+  }, [shown, sel, hoverHit]); // eslint-disable-line react-hooks/exhaustive-deps
   // anchored VWAP lines are real chart lines (they scale and show on the price axis like any study)
-  const avwapData = useMemo(() => new Map(draws.filter((d) => d.type === "avwap").map((d) => [d.id, anchoredVwap(bars, pointIndex(bars.d, d.a))])), [draws, bars]);
+  const avwapData = useMemo(() => new Map(shown.filter((d) => d.type === "avwap").map((d) => [d.id, anchoredVwap(bars, pointIndex(bars.d, d.a))])), [shown, bars]);
   useEffect(() => {
     const c = chart.current; if (!c) return;
     const t = bars.d.map(ts);
@@ -181,7 +192,7 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
       const d = draws.find((x) => x.id === id)!;
       let s = avwapSeries.current.get(id);
       if (!s) { s = c.addLineSeries({ lineWidth: 2, priceLineVisible: false, crosshairMarkerVisible: false, lastValueVisible: true, title: "AVWAP" }); avwapSeries.current.set(id, s); }
-      s.applyOptions({ color: d.color, lineWidth: sel === id ? 3 : 2 });
+      s.applyOptions({ color: withAlpha(d.color, d.opacity ?? 1), lineWidth: (sel === id ? 3 : 2) as 2 | 3, title: d.text || "AVWAP" });
       s.setData(data.map((v, i) => (v == null ? { time: t[i] } : { time: t[i], value: v })).filter((p, i) => i >= pointIndex(bars.d, d.a)));
     }
   }, [avwapData, draws, bars, sel]);
@@ -219,13 +230,19 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
   const ptAt = (x: number, y: number) => { const i = iOfX(x); return pointAt(bars.d, i, snap(i, y)); };
   const xy = (pt: ChartPoint) => ({ x: xOfI(pointIndex(bars.d, pt)), y: yOfP(pt.p) });
 
+  /** A line's two drawn ends, after "Extend left/right". */
+  const lineEnds = (d: Draw) => {
+    const A = xy(d.a), B = d.b ? xy(d.b) : A;
+    const W = paneW || 2000, H = paneH || 2000;
+    return { A, B, P1: d.extL ? rayEnd(B.x, B.y, A.x, A.y, W, H) : A, P2: extRight(d) ? rayEnd(A.x, A.y, B.x, B.y, W, H) : B };
+  };
   const hit = (x: number, y: number): { id: string; part: "a" | "b" | "body" } | null => {
-    for (const d of [...draws].reverse()) {
+    for (const d of [...shown].reverse()) {
       const A = xy(d.a), B = d.b ? xy(d.b) : null;
       if (d.type !== "hline" && Math.hypot(x - A.x, y - (d.type === "avwap" ? yOfP(avwapData.get(d.id)?.[pointIndex(bars.d, d.a)] ?? d.a.p) : A.y)) < 8) return { id: d.id, part: "a" };
       if (B && Math.hypot(x - B.x, y - B.y) < 8) return { id: d.id, part: "b" };
       if (d.type === "hline" && Math.abs(y - A.y) < 5) return { id: d.id, part: "body" };
-      if ((d.type === "trend" || d.type === "ray") && B && distToSegment(x, y, A.x, A.y, B.x, B.y, d.type === "ray") < 5) return { id: d.id, part: "body" };
+      if (isLine(d) && B) { const e = lineEnds(d); if (distToSegment(x, y, e.P1.x, e.P1.y, e.P2.x, e.P2.y) < 5) return { id: d.id, part: "body" }; }
       if (d.type === "rect" && B && x >= Math.min(A.x, B.x) - 3 && x <= Math.max(A.x, B.x) + 3 && y >= Math.min(A.y, B.y) - 3 && y <= Math.max(A.y, B.y) + 3) return { id: d.id, part: "body" };
       if (d.type === "avwap") { const v = avwapData.get(d.id)?.[Math.round(iOfX(x))]; if (v != null && Math.abs(yOfP(v) - y) < 5) return { id: d.id, part: "body" }; }
     }
@@ -253,7 +270,8 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
 
   const finishPending = (b: ChartPoint) => {
     if (!pending) return;
-    const d: Draw = { id: uid(), type: pending.type as Draw["type"], a: pending.a, b, color: COLORS[draws.length % COLORS.length] };
+    const t = pending.type as Draw["type"];
+    const d: Draw = { color: COLORS[draws.length % COLORS.length], ...templateFor(t), id: uid(), type: t, a: pending.a, b };
     saveDraws((ds) => [...ds, d]); setSel(d.id); setPending(null); setTool("cursor");
   };
   const onDown = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -266,8 +284,8 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
       else { setMeas({ a: { i, p }, b: { i, p }, done: false }); placing.current = { x, y, t: Date.now() }; }
       return;
     }
-    if (tool === "hline") { const d: Draw = { id: uid(), type: "hline", a: ptAt(x, y), color: COLORS[draws.length % COLORS.length] }; saveDraws((ds) => [...ds, d]); setSel(d.id); setTool("cursor"); return; }
-    if (tool === "avwap") { const i = Math.max(0, Math.min(N - 1, Math.round(iOfX(x)))); const d: Draw = { id: uid(), type: "avwap", a: pointAt(bars.d, i, bars.l[i]), color: AVWAP_COLOR }; saveDraws((ds) => [...ds, d]); setSel(d.id); setTool("cursor"); return; }
+    if (tool === "hline") { const d: Draw = { color: COLORS[draws.length % COLORS.length], ...templateFor("hline"), id: uid(), type: "hline", a: ptAt(x, y) }; saveDraws((ds) => [...ds, d]); setSel(d.id); setTool("cursor"); return; }
+    if (tool === "avwap") { const i = Math.max(0, Math.min(N - 1, Math.round(iOfX(x)))); const d: Draw = { color: AVWAP_COLOR, ...templateFor("avwap"), id: uid(), type: "avwap", a: pointAt(bars.d, i, bars.l[i]) }; saveDraws((ds) => [...ds, d]); setSel(d.id); setTool("cursor"); return; }
     if (tool === "trend" || tool === "ray" || tool === "rect") {
       // click–click (TradingView's way) or press–drag–release
       if (pending) { finishPending(ptAt(x, y)); return; }
@@ -299,8 +317,14 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
     setDraws((ds) => ds.map((d) => (d.id === g.id ? next : d)));
   };
   const moveRef = useRef(moveDrag); moveRef.current = moveDrag;
+  const lastDown = useRef<{ id: string; t: number } | null>(null);
   const startDrag = (h: { id: string; part: "a" | "b" | "body" }, x: number, y: number) => {
     setSel(h.id); setMeas(null);
+    // double-click a drawing opens its settings (as in TradingView)
+    const now = Date.now();
+    if (lastDown.current?.id === h.id && now - lastDown.current.t < 350) { lastDown.current = null; setEditing(h.id); return; }
+    lastDown.current = { id: h.id, t: now };
+    if (draws.find((d) => d.id === h.id)?.locked) return;
     drag.current = { ...h, x, y, orig: draws.find((d) => d.id === h.id)!, moved: false };
     const mv = (e: PointerEvent) => { const p = local(e); moveRef.current(p.x, p.y); };
     const upFn = () => {
@@ -318,6 +342,7 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
   useEffect(() => {
     const el = paneBox.current; if (!el) return;
     const onDownCap = (e: PointerEvent | MouseEvent) => {
+      if ((e.target as Element)?.closest?.("[data-draw-toolbar]")) return;
       if (toolRef.current !== "cursor" || ("button" in e && e.button !== 0) || drag.current) { if (drag.current && e.type === "mousedown") e.stopPropagation(); return; }
       const { x, y } = local(e);
       const h = hitRef.current(x, y);
@@ -340,7 +365,7 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
   // keys: Delete removes the selected drawing, Escape drops the tool
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.closest?.("input,textarea,select")) return;
+      if ((e.target as HTMLElement)?.closest?.("input,textarea,select,[role=dialog]")) return;
       if ((e.key === "Delete" || e.key === "Backspace") && sel) { e.preventDefault(); saveDraws((d) => d.filter((x) => x.id !== sel)); setSel(null); }
       if (e.key === "Escape") { setTool("cursor"); setPending(null); setMeas(null); setSel(null); }
     };
@@ -353,8 +378,10 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
   const drawing = tool !== "cursor";
   const overlayActive = drawing || !!hoverHit || !!drag.current;
   const handle = (x: number, y: number, color: string, k: string) => <circle key={k} cx={x} cy={y} r={4.5} fill={theme.bg} stroke={color} strokeWidth={1.8} />;
+  const fontOf = (d: Draw) => `${d.italic ? "italic " : ""}${d.bold ? "700 " : ""}${d.textSize ?? 12}px Inter, system-ui, sans-serif`;
   const renderDraw = (d: Draw, preview = false) => {
-    const on = preview || sel === d.id || hoverHit === d.id, w = on ? 2 : 1.5;
+    const on = preview || sel === d.id || hoverHit === d.id;
+    const w = (d.width ?? 1) + (on && !preview ? 0.5 : 0), op = d.opacity ?? 1, dash = dashArray(d.dash, d.width ?? 1);
     const A = xy(d.a);
     if (d.type === "hline") return on ? <g key={d.id}>{handle(paneW / 2, A.y, d.color, "h")}</g> : null;
     if (d.type === "avwap") {
@@ -363,9 +390,46 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
     }
     if (!d.b) return null;
     const B = xy(d.b);
-    if (d.type === "rect") return <g key={d.id}><rect x={Math.min(A.x, B.x)} y={Math.min(A.y, B.y)} width={Math.abs(B.x - A.x)} height={Math.abs(B.y - A.y)} fill={d.color} fillOpacity={0.12} stroke={d.color} strokeWidth={w * 0.8} />{on && <>{handle(A.x, A.y, d.color, "a")}{handle(B.x, B.y, d.color, "b")}</>}</g>;
-    const E = d.type === "ray" ? rayEnd(A.x, A.y, B.x, B.y, paneW, paneH) : B;
-    return <g key={d.id}><line x1={A.x} y1={A.y} x2={E.x} y2={E.y} stroke={d.color} strokeWidth={w} strokeLinecap="round" />{on && <>{handle(A.x, A.y, d.color, "a")}{handle(B.x, B.y, d.color, "b")}</>}</g>;
+    const label = (x: number, y: number, angle: number) => d.text ? (
+      <text x={x} y={y} transform={angle ? `rotate(${angle} ${x} ${y})` : undefined} fill={d.textColor ?? d.color} style={{ font: fontOf(d) }}
+        textAnchor={d.textH === "left" ? "start" : d.textH === "right" ? "end" : "middle"}>
+        {d.text.split("\n").map((ln, k) => <tspan key={k} x={x} dy={k ? "1.2em" : d.textV === "bottom" ? (d.textSize ?? 12) + 4 : d.textV === "middle" ? (d.textSize ?? 12) / 3 : -6}>{ln}</tspan>)}
+      </text>) : null;
+    if (d.type === "rect") {
+      const x0 = Math.min(A.x, B.x), y0 = Math.min(A.y, B.y), x1 = Math.max(A.x, B.x), y1 = Math.max(A.y, B.y);
+      const tx = d.textH === "left" ? x0 + 4 : d.textH === "right" ? x1 - 4 : (x0 + x1) / 2, ty = d.textV === "bottom" ? y1 - 6 - (d.textSize ?? 12) : d.textV === "middle" ? (y0 + y1) / 2 : y0 + 6;
+      return <g key={d.id}><rect x={x0} y={y0} width={x1 - x0} height={y1 - y0} fill={d.fill ?? d.color} fillOpacity={d.fillOpacity ?? 0.12} stroke={d.color} strokeOpacity={op} strokeWidth={w} strokeDasharray={dash} />
+        {label(tx, ty, 0)}{on && <>{handle(A.x, A.y, d.color, "a")}{handle(B.x, B.y, d.color, "b")}</>}</g>;
+    }
+    const { P1, P2 } = lineEnds(d);
+    const ang = (Math.atan2(B.y - A.y, B.x - A.x) * 180) / Math.PI;
+    const upright = ang > 90 || ang < -90 ? ang + 180 : ang;
+    const L = B.x >= A.x ? A : B, R = B.x >= A.x ? B : A;
+    const tPt = d.textH === "left" ? L : d.textH === "right" ? R : { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 };
+    // stats box (TradingView: price range, % change, bars, date range, angle)
+    const st = d.stats ?? NO_STATS;
+    const showStats = (d.statsAlways || on) && (st.range || st.pct || st.bars || st.dates || st.angle);
+    let statBox: JSX.Element | null = null;
+    if (showStats) {
+      const ia = pointIndex(bars.d, d.a), ib = pointIndex(bars.d, d.b), diff = d.b.p - d.a.p, pct = d.a.p ? (diff / d.a.p) * 100 : 0;
+      const days = Math.round((Date.parse(d.b.t) - Date.parse(d.a.t)) / 864e5 + ((d.b.off ?? 0) - (d.a.off ?? 0)) * (interval === "W" ? 7 : 1.4));
+      const lines: string[] = [];
+      if (st.range || st.pct) lines.push(`${st.range ? `${diff >= 0 ? "+" : ""}${fmtP(diff)}` : ""}${st.range && st.pct ? " " : ""}${st.pct ? `(${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%)` : ""}`);
+      if (st.bars || st.dates) lines.push(`${st.bars ? `${ib - ia} ${interval === "W" ? "weeks" : "bars"}` : ""}${st.bars && st.dates ? ", " : ""}${st.dates ? `${days}d` : ""}`);
+      if (st.angle) lines.push(`${(-ang).toFixed(1)}°`);
+      const pos = d.statsPos ?? "right", anchor = pos === "left" ? L : pos === "right" ? R : { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 };
+      const bw = Math.max(...lines.map((l) => l.length)) * 6.8 + 14, bh = lines.length * 15 + 8;
+      const bx = pos === "left" ? anchor.x - bw - 10 : pos === "right" ? anchor.x + 10 : anchor.x - bw / 2, by = anchor.y + (pos === "center" ? 10 : -bh / 2);
+      statBox = <g pointerEvents="none"><rect x={bx} y={by} width={bw} height={bh} rx={4} fill={theme.bg} fillOpacity={0.92} stroke={d.color} strokeOpacity={0.6} />
+        {lines.map((l, k) => <text key={k} x={bx + 7} y={by + 16 + k * 15} fontSize={11} fill={theme.fg} fontFamily="ui-monospace,monospace">{l}</text>)}</g>;
+    }
+    return <g key={d.id}>
+      <line x1={P1.x} y1={P1.y} x2={P2.x} y2={P2.y} stroke={d.color} strokeOpacity={op} strokeWidth={w} strokeDasharray={dash} strokeLinecap="round" />
+      {d.mid && <circle cx={(A.x + B.x) / 2} cy={(A.y + B.y) / 2} r={3} fill={d.color} />}
+      {label(tPt.x, tPt.y, upright)}
+      {statBox}
+      {on && <>{handle(A.x, A.y, d.color, "a")}{handle(B.x, B.y, d.color, "b")}</>}
+    </g>;
   };
   const snapDot = drawing && hover && inPane(hover.x, hover.y) && tool !== "measure" ? (() => { const i = iOfX(hover.x), p = tool === "avwap" ? bars.l[Math.max(0, Math.min(N - 1, Math.round(i)))] : snap(i, hover.y); return { x: xOfI(Math.round(i)), y: yOfP(p), p }; })() : null;
   const m = meas ? measure(meas.a, meas.b) : null;
@@ -380,8 +444,10 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
     ["measure", "Measure — click two points (or drag) for % change and bars", <Ruler size={15} />],
   ];
 
+  const editDraw = draws.find((d) => d.id === editing) ?? null;
   return (
     <div className={`flex min-h-0 flex-col ${className}`} dir="ltr">
+      {editDraw && <DrawSettings d={editDraw} dates={bars.d} onChange={(next) => saveDraws((ds) => ds.map((x) => (x.id === next.id ? next : x)))} onClose={() => setEditing(null)} />}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 pb-1.5 text-[11.5px]">
         <div className="flex overflow-hidden rounded-md border border-border">
           {(["D", "W"] as const).map((k) => <button key={k} onClick={() => setIntervalS(k)} className={`px-2 py-0.5 font-mono ${interval === k ? "bg-primary/20 font-semibold text-primary" : "text-muted-foreground hover:text-foreground"}`}>{k === "D" ? "Daily" : "Weekly"}</button>)}
@@ -405,10 +471,6 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
         <span>O {fmtP(bars.o[li])} H {fmtP(bars.h[li])} L {fmtP(bars.l[li])} C {fmtP(bars.c[li])}{chg != null && <span className="ms-1" style={{ color: chg >= 0 ? theme.up : theme.down }}>{chg >= 0 ? "+" : ""}{chg.toFixed(2)}%</span>}</span>
         <span className="text-muted-foreground">Vol {Intl.NumberFormat("en-US", { notation: "compact" }).format(bars.v[li])}</span>
         {IND.filter((x) => ind[x.key]).map((x) => <span key={x.key} style={{ color: x.color }}>{x.label} {series[x.key][li] != null ? fmtP(series[x.key][li]!) : "—"}</span>)}
-        {selDraw && <span className="ms-auto flex items-center gap-1 font-sans">
-          {[...COLORS, AVWAP_COLOR].map((c) => <button key={c} onClick={() => saveDraws((ds) => ds.map((d) => (d.id === sel ? { ...d, color: c } : d)))} className="h-3.5 w-3.5 rounded-full border border-background" style={{ background: c }} aria-label="Color" />)}
-          <button onClick={() => { saveDraws((ds) => ds.filter((d) => d.id !== sel)); setSel(null); }} className="ms-1 inline-flex items-center gap-1 rounded border border-border px-1.5 text-[11px] text-muted-foreground hover:text-foreground"><Trash2 size={11} />Delete</button>
-        </span>}
       </div>
 
       <div ref={wrap} className="flex min-h-0 flex-1 gap-1">
@@ -421,10 +483,21 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
         <div className="flex min-w-0 flex-1 flex-col">
           <div ref={paneBox} className="relative min-h-0 flex-1">
             <div ref={mainEl} className="absolute inset-0" />
+            {selDraw && !drag.current && !editing && (
+              <div data-draw-toolbar className="absolute left-1/2 top-2 z-[6] -translate-x-1/2">
+                <DrawToolbar d={selDraw} onChange={(p) => saveDraws((ds) => ds.map((x) => (x.id === selDraw.id ? { ...x, ...p } : x)))} onSettings={() => setEditing(selDraw.id)}
+                  onDelete={() => { saveDraws((ds) => ds.filter((x) => x.id !== selDraw.id)); setSel(null); }}
+                  onClone={() => { const k = interval === "W" ? 2 : 5; const mv = (pt: Draw["a"]) => pointAt(bars.d, pointIndex(bars.d, pt) + k, pt.p); const c: Draw = { ...selDraw, id: uid(), locked: false, a: selDraw.type === "hline" ? { ...selDraw.a, p: selDraw.a.p * 1.01 } : mv(selDraw.a), b: selDraw.b ? mv(selDraw.b) : undefined }; saveDraws((ds) => [...ds, c]); setSel(c.id); }} />
+              </div>
+            )}
+            {/* line price labels on the price axis */}
+            <svg className="pointer-events-none absolute top-0 z-[5]" style={{ left: paneW }} width={Math.max(0, (mainEl.current?.clientWidth ?? 0) - paneW)} height={paneH}>
+              {shown.filter((d) => isLine(d) && d.plabels && d.b).flatMap((d) => [d.a, d.b!].map((pt, k) => { const y = yOfP(pt.p); return y < 0 || y > paneH ? null : <g key={`${d.id}${k}`}><rect x={1} y={y - 9} width={62} height={18} rx={3} fill={d.color} /><text x={6} y={y + 4} fontSize={11} fill="#fff" fontFamily="ui-monospace,monospace">{fmtP(pt.p)}</text></g>; }))}
+            </svg>
             <svg className="absolute left-0 top-0 z-[5]" width={paneW} height={paneH}
               style={{ pointerEvents: overlayActive ? "auto" : "none", cursor: drawing ? "crosshair" : drag.current ? "grabbing" : hoverHit ? "move" : "default" }}
               onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerLeave={() => { setHover(null); if (!drag.current) setHoverHit(null); }}>
-              {draws.map((d) => renderDraw(d))}
+              {shown.map((d) => renderDraw(d))}
               {pending && renderDraw({ id: "pending", type: pending.type as Draw["type"], a: pending.a, b: pending.b, color: COLORS[draws.length % COLORS.length] }, true)}
               {drawing && hover && inPane(hover.x, hover.y) && <g pointerEvents="none">
                 <line x1={0} x2={paneW} y1={snapDot?.y ?? hover.y} y2={snapDot?.y ?? hover.y} stroke={theme.text} strokeDasharray="4 4" strokeWidth={0.8} />
