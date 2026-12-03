@@ -38,8 +38,8 @@ async function fetchPart(sym: string, part: Part): Promise<unknown | null> {
   const s = encodeURIComponent(sym);
   switch (part) {
     case "owners": {
-      const [o, a] = await Promise.all([eq(`/stocks/${s}/institutional-ownership?periods=8`), eq(`/stocks/${s}/institutional-activity?limit=8`)]);
-      return o || a ? parseOwners(o, a) : null;
+      const [o, a, m] = await Promise.all([eq(`/stocks/${s}/institutional-ownership?periods=8`), eq(`/stocks/${s}/institutional-activity?limit=8`), eq(`/stocks/${s}/ownership-summary`)]);
+      return o || a ? parseOwners(o, a, m) : null;
     }
     case "insiders": {
       const [t, p] = await Promise.all([eq(`/stocks/${s}/insider-transactions?limit=60&startDate=${dayAgo(365)}`), eq(`/stocks/${s}/proposed-sales?limit=10&startDate=${dayAgo(120)}`)]);
@@ -68,7 +68,9 @@ async function stock(db: SupabaseClient, sym: string, fetchParts: Part[]) {
   const want = PARTS;
   const { data: cached } = await db.from("smart_stocks").select("part, data, fetched_at").eq("symbol", sym);
   const have = new Map(((cached ?? []) as { part: Part; data: unknown; fetched_at: string }[]).map((r) => [r.part, r]));
-  const due = fetchParts.filter((p) => { const c = have.get(p); return !c || Date.now() - Date.parse(c.fetched_at) > TTL[p]; });
+  // parts saved before % owned / % of holding were added are fetched again once
+  const outdated = (p: Part, d: unknown) => (p === "owners" || p === "insiders") && (d as { v?: number } | null)?.v !== 2;
+  const due = fetchParts.filter((p) => { const c = have.get(p); return !c || Date.now() - Date.parse(c.fetched_at) > TTL[p] || outdated(p, c.data); });
   const fresh = await Promise.all(due.map(async (p) => [p, await fetchPart(sym, p).catch(() => null)] as const));
   const now = new Date().toISOString();
   const save = fresh.filter(([, d]) => d != null).map(([part, data]) => ({ symbol: sym, part, data, fetched_at: now }));

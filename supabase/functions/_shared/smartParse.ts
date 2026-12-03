@@ -10,7 +10,8 @@ const day = (v: unknown) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}/.test(
 const arr = (v: unknown): J[] => (Array.isArray(v) ? v : []);
 
 // ---------- Funds (13F) ----------
-export interface FundQuarter { date: string; funds: number | null; changePct: number | null }
+/** One quarter of 13F filings: how many funds, how many shares they held together, and that as % of all shares. */
+export interface FundQuarter { date: string; funds: number | null; changePct: number | null; shares?: number | null; pctOut?: number | null }
 export interface FundMove { name: string; deltaShares: number | null; deltaValue: number | null; isNew: boolean; soldOut: boolean }
 export interface Owners {
   quarters: FundQuarter[];          // oldest → newest
@@ -19,36 +20,76 @@ export interface Owners {
   totalBuyers: number | null; totalSellers: number | null;
   instPct: number | null;            // institutions' share of shares outstanding (%)
   insiderPct: number | null;
+  /** registered funds (mutual funds/ETFs, N-PORT) — overlaps with the 13F number, so not added to it */
+  fundsPct?: number | null;
+  sharesOut?: number | null;
+  /** change in shares held by all 13F filers together last quarter (%), the real measure of "more of the company owned" */
+  sharesChangePct?: number | null;
+  v?: number;
 }
 export function parseOwners(ownership: J, activity: J, summary?: J): Owners {
-  const quarters = arr(ownership?.data).map((q) => ({ date: day(q.reportDate)!, funds: num(q.institutions), changePct: num(q.changePercent) }))
-    .filter((q) => q.date).sort((a, b) => a.date.localeCompare(b.date));
+  const sharesOut = num(summary?.sharesOutstanding);
+  const quarters = arr(ownership?.data).map((q) => {
+    const shares = num(q.totalShares);
+    return { date: day(q.reportDate)!, funds: num(q.institutions), changePct: num(q.changePercent), shares, pctOut: shares != null && sharesOut ? Math.round((shares / sharesOut) * 10000) / 100 : null };
+  }).filter((q) => q.date).sort((a, b) => a.date.localeCompare(b.date));
+  const qa = quarters.at(-1), qb = quarters.at(-2);
   const move = (m: J): FundMove => ({ name: str(m.name) ?? "?", deltaShares: num(m.deltaShares), deltaValue: num(m.deltaValue), isNew: m.isNewPosition === true, soldOut: m.isSoldOut === true });
   return {
     quarters,
     reportDate: day(activity?.reportDate) ?? quarters.at(-1)?.date ?? null,
     buyers: arr(activity?.buyers).map(move), sellers: arr(activity?.sellers).map(move),
     totalBuyers: num(activity?.totalBuyers), totalSellers: num(activity?.totalSellers),
-    instPct: num(summary?.institutional?.percentOutstanding), insiderPct: num(summary?.insiders?.percentOutstanding),
+    instPct: num(summary?.institutional?.percentOutstanding) ?? qa?.pctOut ?? null, insiderPct: num(summary?.insiders?.percentOutstanding),
+    fundsPct: num(summary?.funds?.percentOutstanding), sharesOut,
+    sharesChangePct: qa?.shares != null && qb?.shares ? Math.round((qa.shares / qb.shares - 1) * 10000) / 100 : null,
+    v: 2,
   };
 }
 
 // ---------- Insiders ----------
-export interface InsiderTrade { date: string; name: string; role: string | null; side: "buy" | "sell"; shares: number | null; value: number | null; price: number | null; plan: boolean }
+export interface InsiderTrade {
+  date: string; name: string; role: string | null; side: "buy" | "sell"; shares: number | null; value: number | null; price: number | null; plan: boolean;
+  /** shares this person still held (in this form of ownership) right after the trade */
+  ownedAfter?: number | null; form?: string | null;
+  /** the trade as % of what they held before it (a sale of 2% of a holding is not the same as selling 60%) */
+  posPct?: number | null;
+}
+/** One insider's open-market trades over 90 days, against what they held. */
+export interface InsiderPerson { name: string; role: string | null; side: "buy" | "sell"; shares: number; value: number; plannedShare: number; heldAfter: number | null; pctOfHolding: number | null; last: string }
 export interface ProposedSale { filed: string; name: string; relation: string | null; shares: number | null; value: number | null; saleDate: string | null }
-export interface Insiders { trades: InsiderTrade[]; proposed: ProposedSale[]; buyValue90: number; sellValue90: number; buyers90: number; sellers90: number }
+export interface Insiders { trades: InsiderTrade[]; proposed: ProposedSale[]; buyValue90: number; sellValue90: number; buyers90: number; sellers90: number; people90?: InsiderPerson[]; v?: number }
 /** Open-market trades only (grants, option exercises and tax sales are not decisions to buy or sell). */
 export function parseInsiders(tx: J, proposed: J, today: string): Insiders {
   const trades: InsiderTrade[] = arr(tx?.data).filter((t) => t.isOpenMarketTrade === true && (t.transactionType === "Buy" || t.transactionType === "Sell"))
     .map((t) => ({ date: day(t.transactionDate)!, name: str(t.insiderName) ?? "?", role: str(t.role), side: t.transactionType === "Buy" ? "buy" as const : "sell" as const,
-      shares: num(t.shares), value: num(t.value), price: num(t.pricePerShare), plan: t.isRule10b5One === true }))
+      shares: num(t.shares), value: num(t.value), price: num(t.pricePerShare), plan: t.isRule10b5One === true,
+      ownedAfter: num(t.sharesOwnedAfter), form: str(t.ownershipForm),
+      posPct: (() => { const sh = num(t.shares), after = num(t.sharesOwnedAfter); if (sh == null || after == null) return null; const before = t.transactionType === "Buy" ? after - sh : after + sh; return before > 0 ? Math.round((sh / before) * 10000) / 100 : null; })() }))
     .filter((t) => t.date);
   const since = new Date(Date.parse(today) - 90 * 864e5).toISOString().slice(0, 10);
   const recent = trades.filter((t) => t.date >= since);
   const who = (side: "buy" | "sell") => new Set(recent.filter((t) => t.side === side).map((t) => t.name)).size;
   const sum = (side: "buy" | "sell") => recent.filter((t) => t.side === side).reduce((s, t) => s + (t.value ?? 0), 0);
+  // per person: everything they bought or sold in 90 days vs what they held before the first of those trades
+  const people = new Map<string, InsiderPerson & { _after: Map<string, { d: string; v: number }> }>();
+  for (const t of recent) {
+    const k = `${t.name}|${t.side}`;
+    const p = people.get(k) ?? { name: t.name, role: t.role, side: t.side, shares: 0, value: 0, plannedShare: 0, heldAfter: null, pctOfHolding: null, last: t.date, _after: new Map() };
+    p.shares += t.shares ?? 0; p.value += t.value ?? 0; if (t.plan) p.plannedShare += t.shares ?? 0;
+    if (t.date > p.last) p.last = t.date;
+    // latest holding in each form of ownership (direct, through a trust, …)
+    const f = t.form ?? "?", prev = p._after.get(f);
+    if (t.ownedAfter != null && (!prev || t.date >= prev.d)) p._after.set(f, { d: t.date, v: t.ownedAfter });
+    people.set(k, p);
+  }
+  const people90: InsiderPerson[] = [...people.values()].map(({ _after, ...p }) => {
+    const held = _after.size ? [..._after.values()].reduce((a, x) => a + x.v, 0) : null;
+    const before = held == null ? null : p.side === "sell" ? held + p.shares : held - p.shares;
+    return { ...p, plannedShare: p.shares ? Math.round((p.plannedShare / p.shares) * 100) / 100 : 0, heldAfter: held, pctOfHolding: before && before > 0 ? Math.round((p.shares / before) * 10000) / 100 : null };
+  }).sort((a, b) => b.value - a.value);
   return {
-    trades,
+    trades, people90, v: 2,
     proposed: arr(proposed?.data).map((p) => ({ filed: day(p.filingDate)!, name: str(p.sellerName) ?? "?", relation: str(p.relationshipToIssuer), shares: num(p.sharesToBeSold), value: num(p.aggregateMarketValue), saleDate: day(p.approxSaleDate) })).filter((p) => p.filed),
     buyValue90: sum("buy"), sellValue90: sum("sell"), buyers90: who("buy"), sellers90: who("sell"),
   };

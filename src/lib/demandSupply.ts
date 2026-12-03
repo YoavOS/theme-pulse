@@ -2,7 +2,7 @@ import type { SmartStock } from "@/lib/whoIsBehind";
 
 /**
  * The "I" and "S" of CAN SLIM, from data the app now has:
- *   I — institutional sponsorship: more funds owning it, more buying than selling, owned but not crowded.
+ *   I — institutional sponsorship: funds holding more of the company, more buying than selling, owned but not crowded.
  *   S — supply and demand: how many shares trade freely (float), is the company shrinking or growing its share
  *       count, and how much of the float is sold short.
  * Each check passes, fails, or is shown for information. Pure; tested.
@@ -15,11 +15,17 @@ const fmt = (v: number) => Intl.NumberFormat("en-US", { notation: "compact", max
 export function demandSupply(s: SmartStock | null, yearShares: (number | null)[]): Check[] {
   const out: Check[] = [];
   const o = s?.parts.owners?.data, sp = s?.sponsorship, sh = s?.parts.shorts?.data;
-  // I1 — fund count trend
+  // I1 — shares held by funds (falls back to the number of funds when share counts are missing)
   const q = o?.quarters ?? [], last = q.at(-1), prev = q.at(-2);
+  if (o?.sharesChangePct != null) {
+    const c = o.sharesChangePct, n = last?.funds != null && prev?.funds ? (last.funds / prev.funds - 1) * 100 : null;
+    out.push({ key: "funds-shares", group: "I", label: "Funds hold more of the company than a quarter ago", status: c >= 2 ? "pass" : c <= -2 ? "fail" : "neutral",
+      value: `${c >= 0 ? "+" : "−"}${Math.abs(c).toFixed(1)}% shares held${last?.pctOut != null ? ` (${last.pctOut.toFixed(1)}% of the company)` : ""}${n != null ? ` · funds ${n >= 0 ? "+" : "−"}${Math.abs(n).toFixed(1)}%` : ""}`,
+      why: "O'Neil looked for growing institutional sponsorship. What counts is how many shares funds hold together, not how many funds there are: many small new funds can hide big ones selling." });
+  }
   const ch = last?.funds != null && prev?.funds ? (last.funds / prev.funds - 1) * 100 : sp?.filer_count != null && sp.filer_delta != null && sp.filer_count - sp.filer_delta > 0 ? (sp.filer_delta / (sp.filer_count - sp.filer_delta)) * 100 : null;
   const funds = last?.funds ?? sp?.filer_count ?? null;
-  if (ch != null) out.push({ key: "funds-trend", group: "I", label: "More funds own it than a quarter ago", status: ch >= 2 ? "pass" : ch <= -3 ? "fail" : "neutral",
+  if (ch != null && o?.sharesChangePct == null) out.push({ key: "funds-trend", group: "I", label: "More funds own it than a quarter ago", status: ch >= 2 ? "pass" : ch <= -3 ? "fail" : "neutral",
     value: `${ch >= 0 ? "+" : "−"}${Math.abs(ch).toFixed(1)}%${funds != null ? ` (${funds.toLocaleString("en-US")} funds)` : ""}`,
     why: "O'Neil looked for a rising number of institutional owners in recent quarters: big buyers are what push leaders higher." });
   // I2 — buyers vs sellers

@@ -40,6 +40,9 @@ describe("who's behind it — parsing real answers", () => {
     expect(o.buyers.length).toBeGreaterThan(0);
     expect(o.totalBuyers).toBe(3172);
     expect(o.instPct).toBeCloseTo(68.17, 1);
+    // share of the company held, per quarter, and the change in shares held (not just the number of funds)
+    expect(o.quarters.at(-1)!.pctOut).toBeCloseTo(68.17, 1);
+    expect(o.sharesChangePct).toBeCloseTo(-2.07, 1);
     clean(o);
   });
   it("insiders: only open-market buys and sells, 90-day totals", () => {
@@ -48,6 +51,11 @@ describe("who's behind it — parsing real answers", () => {
     expect(i.trades[0]).toMatchObject({ date: "2026-11-19", side: "sell", plan: true });
     expect(i.sellValue90).toBeGreaterThan(0);
     expect(i.proposed.length).toBeGreaterThan(0);
+    // each trade against what the insider held: 1,434 shares sold of 2,687,660 held before
+    expect(i.trades[0].posPct).toBeCloseTo(0.05, 2);
+    const p = i.people90!.find((x) => x.side === "sell")!;
+    expect(p.pctOfHolding).not.toBeNull();
+    expect(p.pctOfHolding!).toBeLessThan(5);
     clean(i);
   });
   it("short interest and float", () => {
