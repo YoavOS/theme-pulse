@@ -126,11 +126,13 @@ export function usePortfolio() {
   }, [loadRows]);
 
   /** Sell some or all shares of one lot: a partial sale becomes its own closed row. */
-  const sell = useCallback(async (row: PositionRow, shares: number, price: number, date: string, note: string | null) => {
-    if (shares >= Number(row.shares) - 1e-9) return update(row.id, { status: "closed", exit_price: price, exit_date: date, exit_note: note });
+  /** `entry` = the real price paid, worked out from the broker's result (the dollars put in stay the same). */
+  const sell = useCallback(async (row: PositionRow, shares: number, price: number, date: string, note: string | null, entry?: number | null) => {
+    const fix = (sh: number) => (entry && entry > 0 ? { entry_price: +entry.toFixed(6), shares: +((sh * Number(row.entry_price)) / entry).toFixed(6) } : { shares: sh });
+    if (shares >= Number(row.shares) - 1e-9) return update(row.id, { status: "closed", exit_price: price, exit_date: date, exit_note: note, ...fix(Number(row.shares)) });
     const rest = Number(row.shares) - shares;
     const { id: _id, ...copy } = row; // eslint-disable-line @typescript-eslint/no-unused-vars
-    const { error } = await db.from("trade_positions").insert({ ...copy, shares, status: "closed", exit_price: price, exit_date: date, exit_note: note });
+    const { error } = await db.from("trade_positions").insert({ ...copy, ...fix(shares), status: "closed", exit_price: price, exit_date: date, exit_note: note });
     if (error) { toast.error(error.message); return false; }
     return update(row.id, { shares: rest });
   }, [update]);
@@ -142,10 +144,12 @@ export function usePortfolio() {
   }, [loadRows]);
 
   /** Close every open buy of a symbol at one price — recorded in the record. */
-  const closeSymbol = useCallback(async (symbol: string, price: number, date: string, note: string | null) => {
+  /** `scale` (from the broker's result) multiplies every price paid; each buy keeps its dollars, so its shares shrink or grow. */
+  const closeSymbol = useCallback(async (symbol: string, price: number, date: string, note: string | null, scale?: number | null) => {
     const lots = rows.filter((r) => r.status === "open" && r.symbol === symbol);
     for (const l of lots) {
-      const { error } = await db.from("trade_positions").update({ status: "closed", exit_price: price, exit_date: date, exit_note: note, updated_at: new Date().toISOString() }).eq("id", l.id);
+      const fix = scale && scale > 0 ? { entry_price: +(Number(l.entry_price) * scale).toFixed(6), shares: +(Number(l.shares) / scale).toFixed(6) } : {};
+      const { error } = await db.from("trade_positions").update({ status: "closed", exit_price: price, exit_date: date, exit_note: note, ...fix, updated_at: new Date().toISOString() }).eq("id", l.id);
       if (error) { toast.error(error.message); await loadRows(); return false; }
     }
     toast.success(`${symbol} closed and added to your record`);
