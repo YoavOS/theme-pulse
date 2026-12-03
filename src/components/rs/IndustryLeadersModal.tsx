@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, Crown, Download, ExternalLink, LayoutList, Search } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -9,6 +9,8 @@ import { useStockStages } from "@/hooks/useStockStages";
 import { useStockBases } from "@/hooks/useStockBases";
 import { useInsiderBuys } from "@/hooks/useInsiderBuys";
 import InsiderBuyBadge from "@/components/rs/InsiderBuyBadge";
+import { useSponsorship } from "@/hooks/useSponsorship";
+import { groupFunds, sponsorPhrases } from "@/lib/sponsorship";
 import ProvenBadge from "@/components/proven/ProvenBadge";
 import { useProvenMap } from "@/hooks/useProvenStrength";
 import { breakoutSetup, savedCoverage, savedScore, type ProfileKey } from "@/lib/superperfProfiles";
@@ -86,6 +88,7 @@ export default function IndustryLeadersModal({ open, onOpenChange, stocks, isOtc
   const { bySymbol: baseMap } = useStockBases(open);
   const insiders = useInsiderBuys(open);
   const proven = useProvenMap(open);
+  const sponsors = useSponsorship(open);
 
   const [mode, setMode] = useState<GroupMode>(() => { try { return (localStorage.getItem("industry-leaders-mode") as GroupMode) || "industry"; } catch { return "industry"; } });
   const changeMode = (m: GroupMode) => { setMode(m); setView(null); try { localStorage.setItem("industry-leaders-mode", m); } catch { /* ignore */ } };
@@ -129,6 +132,13 @@ export default function IndustryLeadersModal({ open, onOpenChange, stocks, isOtc
   /** Industries in strength order, each with its fundamental ranking. */
   const industries = useMemo(() => groups.map((g) => ({ g, f: fundBy.get(g.group) })).filter((x): x is { g: GroupRank; f: IndustrySummary } => !!x.f), [groups, fundBy]);
   const membersOf = useCallback((group: string) => universe.filter((s) => groupOf(s) === group).map((s) => s.symbol.toUpperCase()), [universe, groupOf]);
+  /** How funds treated each group last quarter (13F). */
+  const fundsBy = useMemo(() => {
+    const m = new Map<string, ReturnType<typeof groupFunds>>();
+    if (!sponsors.size) return m;
+    for (const g of groups) m.set(g.group, groupFunds(membersOf(g.group), sponsors));
+    return m;
+  }, [groups, membersOf, sponsors]);
   const tfRs = useCallback((sym: string): number | null => {
     const s = bySym.get(sym);
     if (!s) return null;
@@ -151,6 +161,13 @@ export default function IndustryLeadersModal({ open, onOpenChange, stocks, isOtc
       && (!confirmedOnly || f.leaders[0].bucket === "confirmed")
       && (!needle || g.group.toLowerCase().includes(needle) || f.leaders.slice(0, 3).some((r) => r.symbol.toLowerCase().startsWith(needle))));
   }, [industries, q, leadingOnly, confirmedOnly, leadingCut]);
+
+  // the chart view in RS Alpha can walk through each industry's leader, strongest industries first
+  useEffect(() => {
+    if (!open || !industries.length) return;
+    const symbols = industries.filter(({ f }) => f.leaders.length > 0).map(({ f }) => f.leaders[0].symbol.toUpperCase());
+    try { localStorage.setItem("chartview-list-industry", JSON.stringify({ at: new Date().toISOString(), symbols })); } catch { /* ignore */ }
+  }, [open, industries]);
 
   const sel = view ? industries.find((x) => x.g.group === view) ?? null : null;
   const current = sel?.f ?? null;
@@ -289,6 +306,7 @@ export default function IndustryLeadersModal({ open, onOpenChange, stocks, isOtc
                       <td className="px-2 py-1.5">
                         <Bar v={gr.pct} color="hsl(222,82%,64%)" />
                         <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">{gr.rawMean !== null ? `avg ${gr.rawMean > 0 ? "+" : ""}${gr.rawMean.toFixed(1)} · ` : ""}{Math.round(gr.breadth)}% up</div>
+                        {fundsBy.get(g.group) && <div className="font-mono text-[10px] text-muted-foreground" title={fundsBy.get(g.group)!.text}>funds {fundsBy.get(g.group)!.median > 0 ? "+" : ""}{fundsBy.get(g.group)!.median.toFixed(1)}% · {fundsBy.get(g.group)!.up}/{fundsBy.get(g.group)!.counted} gained</div>}
                       </td>
                       <td className="px-2 py-1.5">
                         <span className="inline-flex flex-wrap items-center gap-1.5">
@@ -319,6 +337,7 @@ export default function IndustryLeadersModal({ open, onOpenChange, stocks, isOtc
               <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
                 <h3 className="text-lg font-semibold">{current.group}<GroupStageTag name={current.group} mode={mode} /></h3>
                 <span className="text-xs text-muted-foreground">#{sel?.g.rank} of {industries.length} on {tfInfo.label} · strength {sel?.g.pct} · {sel ? Math.round(sel.g.breadth) : "—"}% of members beating SPY · {current.members} stocks, {current.ranked} with enough data</span>
+                {fundsBy.get(current.group) && <span className="w-full text-xs text-muted-foreground">Funds (13F): {fundsBy.get(current.group)!.text}.</span>}
               </div>
 
               {(() => {
@@ -342,6 +361,7 @@ export default function IndustryLeadersModal({ open, onOpenChange, stocks, isOtc
                     <p className="mt-2 text-sm">
                       Best fundamentals of {current.ranked} in the group (score {L.score}){strong.length ? `, top fifth on ${strong.join(", ")}` : ""}.
                       {" "}RS rating {L.rsRating ?? "—"}{st ? `, stage ${st.substage || st.stage}` : ""}{setup !== null ? `, setup ${setup}` : ""}{b?.state ? `, base ${STATE_NAMES[b.state].toLowerCase()}${b.dist_to_pivot !== null ? ` (${b.dist_to_pivot.toFixed(1)}% to pivot)` : ""}` : ""}.
+                      {sponsorPhrases(sponsors.get(L.symbol)).length > 0 && <> {sponsorPhrases(sponsors.get(L.symbol)).join("; ").replace(/^./, (c) => c.toUpperCase())}.</>}
                     </p>
                     <div className="mt-3 flex flex-wrap gap-4">
                       {PILLARS.map((p) => <span key={p.key} className="text-xs" title={p.tip}><span className="mr-1.5 text-muted-foreground">{p.label}</span><Bar v={L.pillars[p.key]} /></span>)}

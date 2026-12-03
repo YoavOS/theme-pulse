@@ -205,7 +205,8 @@ Deno.serve(async (req) => {
     if (action === "stock") {
       const sym = String(body.symbol ?? "").toUpperCase();
       if (!symOk(sym)) return json({ ok: false, error: "bad symbol" }, 400);
-      const want = (body.parts?.length ? body.parts.filter((p) => (PARTS as string[]).includes(p)) : PARTS) as Part[];
+      // an empty list = only what is saved (no requests), e.g. while walking a list in the chart view
+      const want = (Array.isArray(body.parts) ? body.parts.filter((p) => (PARTS as string[]).includes(p)) : PARTS) as Part[];
       return json(await stock(db, sym, want));
     }
     if (action === "lists") return json(await lists(db));

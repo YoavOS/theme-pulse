@@ -12,6 +12,8 @@ import { groupKeyForIndustry } from "@/lib/groupColors";
 import { tvSectionsText } from "@/lib/tvSections";
 import { useInsiderBuys } from "@/hooks/useInsiderBuys";
 import InsiderBuyBadge from "@/components/rs/InsiderBuyBadge";
+import { useSponsorship } from "@/hooks/useSponsorship";
+import { fundView, sponsorPhrases, sponsorScores } from "@/lib/sponsorship";
 import {
   FUNDAMENTAL_KEYS, MATCH_LABEL, PROFILE_BY_KEY, breakoutSetup, getMinCoverage, matchCount, savedScore, shortTermMomentum,
   type MatchMode, type ProfileKey,
@@ -42,8 +44,9 @@ interface Settings {
   maxPerGroup: number;       // 0 = no cap
   maxSize: number; // 0 = no limit
   insider: "off" | "any" | "cluster"; // open-market insider buying in the last 90 days
+  funds: "off" | "notLeaving" | "adding"; // fund count last quarter (13F)
   sort: SortKey;
-  weights: { fund: number; rs: number; momentum: number; setup: number };
+  weights: { fund: number; rs: number; momentum: number; setup: number; funds: number };
 }
 
 const KEY = "leaders_shortlist_v1";
@@ -52,8 +55,8 @@ const DEFAULTS: Settings = {
   minRs: 85, stage2Only: true, includeLateBase: false,
   maxFromHigh: 15, maxTight: 0, notExtended: true,
   minMomentum: 0, minSetup: 0, earningsBuffer: 5,
-  maxPerGroup: 3, maxSize: 25, insider: "off", sort: "composite",
-  weights: { fund: 35, rs: 25, momentum: 20, setup: 20 },
+  maxPerGroup: 3, maxSize: 25, insider: "off", funds: "off", sort: "composite",
+  weights: { fund: 35, rs: 25, momentum: 20, setup: 20, funds: 10 },
 };
 
 function loadSettings(): Settings {
@@ -68,7 +71,7 @@ function loadSettings(): Settings {
 interface Row {
   s: RsStock; stage: StockStage | null; group: string;
   rs: number | null; fund: number | null; fundKey: ProfileKey | null; momentum: number | null; setup: number | null;
-  composite: number; fromHigh: number | null; erDays: number | null;
+  composite: number; fromHigh: number | null; erDays: number | null; sponsor: number | null; why: string[];
 }
 
 const daysUntil = (iso: string) => Math.ceil((new Date(iso + "T12:00:00Z").getTime() - Date.now()) / 86_400_000);
@@ -94,6 +97,8 @@ export default function LeadersShortlistModal({ open, onOpenChange, stocks, isOt
 }) {
   const { rows: saved, thresholds } = useSuperperformance(open);
   const insiders = useInsiderBuys(open);
+  const sponsors = useSponsorship(open);
+  const sponsorScore = useMemo(() => sponsorScores(sponsors.values()), [sponsors]);
   const [st, setSt] = useState<Settings>(() => loadSettings());
   const [showSettings, setShowSettings] = useState(true);
   const [stages, setStages] = useState<Map<string, StockStage>>(new Map());
@@ -137,6 +142,10 @@ export default function LeadersShortlistModal({ open, onOpenChange, stocks, isOt
         const ins = insiders.get(sym);
         if (!ins || ins.buyers === 0 || (st.insider === "cluster" && !ins.cluster)) continue;
       }
+      if (st.funds !== "off") {
+        const f = fundView(sponsors.get(sym));
+        if (!f || f.trend === "leaving" || (st.funds === "adding" && f.trend === "steady")) continue;
+      }
       counts.fund++;
       // 2) Relative strength.
       const rs = rating.get(s.symbol) ?? null;
@@ -167,10 +176,11 @@ export default function LeadersShortlistModal({ open, onOpenChange, stocks, isOt
       counts.earnings++;
       const best = fs.filter((x) => x.v !== null).sort((a, b) => (b.v as number) - (a.v as number))[0] ?? null;
       const fund = best?.v ?? null;
-      const parts: [number | null, number][] = [[fund, w.fund], [rs, w.rs], [momentum, w.momentum], [setup, w.setup]];
+      const sponsor = sponsorScore.get(sym) ?? null;
+      const parts: [number | null, number][] = [[fund, w.fund], [rs, w.rs], [momentum, w.momentum], [setup, w.setup], [sponsor, w.funds ?? 0]];
       const den = parts.reduce((a, [v, wt]) => a + (v === null ? 0 : wt), 0);
       const composite = den > 0 ? Math.round(parts.reduce((a, [v, wt]) => a + (v ?? 0) * wt, 0) / den) : 0;
-      out.push({ s, stage, group: groupKeyForIndustry(s.sector, "industry"), rs, fund, fundKey: best?.k ?? null, momentum, setup, composite, fromHigh, erDays });
+      out.push({ s, stage, group: groupKeyForIndustry(s.sector, "industry"), rs, fund, fundKey: best?.k ?? null, momentum, setup, composite, fromHigh, erDays, sponsor, why: sponsorPhrases(sponsors.get(sym)) });
     }
     const key = (r: Row) => st.sort === "rs" ? r.rs ?? 0 : st.sort === "fund" ? r.fund ?? 0 : st.sort === "momentum" ? r.momentum ?? 0 : st.sort === "setup" ? r.setup ?? 0 : r.composite;
     out.sort((a, b) => key(b) - key(a) || b.composite - a.composite);
@@ -184,7 +194,13 @@ export default function LeadersShortlistModal({ open, onOpenChange, stocks, isOt
       return true;
     });
     return { rows: st.maxSize > 0 ? capped.slice(0, st.maxSize) : capped, counts };
-  }, [stocks, isOtcSymbol, savedBy, st, thresholds, rating, stages, insiders]);
+  }, [stocks, isOtcSymbol, savedBy, st, thresholds, rating, stages, insiders, sponsors, sponsorScore]);
+
+  // the chart view in RS Alpha can walk through the last shortlist built here
+  useEffect(() => {
+    if (!open || !rows.length) return;
+    try { localStorage.setItem("chartview-list-leaders", JSON.stringify({ at: new Date().toISOString(), symbols: rows.map((r) => r.s.symbol.toUpperCase()) })); } catch { /* ignore */ }
+  }, [open, rows]);
 
   const copy = async (text: string, msg: string) => {
     try { await navigator.clipboard.writeText(text); toast.success(msg); } catch { toast.error("Copy failed"); }
@@ -260,6 +276,16 @@ export default function LeadersShortlistModal({ open, onOpenChange, stocks, isOt
                     ))}
                     {insiders.size === 0 && <span className="text-muted-foreground">· no insider data yet (filled nightly)</span>}
                   </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-muted-foreground" title="How many funds (13F filers) held the stock at the end of the last quarter vs the quarter before. More funds buying a leader is the 'I' in CAN SLIM. Filings arrive up to 45 days after the quarter.">Funds last quarter</span>
+                    {(["off", "notLeaving", "adding"] as const).map((m) => (
+                      <button key={m} type="button" aria-pressed={st.funds === m} onClick={() => set("funds", m)}
+                        className={`rounded px-2 py-0.5 ${st.funds === m ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}>
+                        {m === "off" ? "not required" : m === "notLeaving" ? "not leaving" : "adding (3%+)"}
+                      </button>
+                    ))}
+                    {sponsors.size === 0 && <span className="text-muted-foreground">· no fund data yet (Fill missing data, after a restart)</span>}
+                  </div>
                   <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">2 · Relative strength</div>
                   {st.minRs > 0 && <Range label="Minimum RS rating (overall)" value={st.minRs} min={50} max={99} fmt={(v) => `${v}+`} onChange={(v) => set("minRs", v)} />}
                   <Toggle on={st.minRs === 0} onChange={(v) => set("minRs", v ? 0 : DEFAULTS.minRs)}>No RS condition — don't filter by RS rating</Toggle>
@@ -282,9 +308,9 @@ export default function LeadersShortlistModal({ open, onOpenChange, stocks, isOt
                 </div>
                 <div className="space-y-2 md:col-span-2">
                   <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Combined score weights</div>
-                  <div className="grid gap-3 sm:grid-cols-4">
-                    {(["fund", "rs", "momentum", "setup"] as const).map((k) => (
-                      <Range key={k} label={{ fund: "Earnings", rs: "RS", momentum: "Momentum", setup: "Setup" }[k]} value={st.weights[k]} min={0} max={60} step={5}
+                  <div className="grid gap-3 sm:grid-cols-5">
+                    {(["fund", "rs", "momentum", "setup", "funds"] as const).map((k) => (
+                      <Range key={k} label={{ fund: "Earnings", rs: "RS", momentum: "Momentum", setup: "Setup", funds: "Funds buying" }[k]} value={st.weights[k] ?? 0} min={0} max={60} step={5}
                         fmt={(v) => String(v)} onChange={(v) => set("weights", { ...st.weights, [k]: v })} />
                     ))}
                   </div>
@@ -347,6 +373,7 @@ export default function LeadersShortlistModal({ open, onOpenChange, stocks, isOt
                           </a>
                           {r.erDays !== null && r.erDays >= 0 && r.erDays <= 21 && <span className="ml-1.5 rounded bg-[hsl(40,80%,50%)]/15 px-1 text-[10px] text-[hsl(40,90%,62%)]">ER {r.erDays}d</span>}
                           <span className="ml-1.5 align-middle"><InsiderBuyBadge info={insiders.get(r.s.symbol.toUpperCase())} /></span>
+                          {r.why.length > 0 && <div className="text-[11px] text-muted-foreground">{r.why.join(" · ")}</div>}
                         </td>
                         <td className="max-w-[160px] truncate px-2 py-1.5 text-xs text-muted-foreground" title={r.group}>{r.group}<GroupStageTag name={r.group} mode="industry" badge /></td>
                         <td className="px-2 py-1.5 text-xs">

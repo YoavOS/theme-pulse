@@ -114,3 +114,10 @@ Calendar and Table share one lazy preview. Hover the logo or ticker for six quar
 - Stock panel: "Who's behind it" section (src/components/stock/WhoIsBehind.tsx, sentences from src/lib/whoIsBehind.ts). Funds, insiders, shorts and 8-K load with the panel; options, dark pool, analysts and the call brief load with one click (Tradytics 50/day). The two biggest dark-pool prices are drawn on the chart.
 - Tables come from migration 20261203100000_smart_money.sql — needs one restart of Theme Pulse.
 - Backup of replaced files: local/smart-m1-backup-20261203.
+
+## Smart money, steps 2–4 + RS Alpha chart view (Dec 3 2026)
+- Fund sponsorship (`sponsorship` table, src/lib/sponsorship.ts, hook useSponsorship): Leaders shortlist filter + "Funds buying" weight + reason line; Industry leaders funds-by-group; 52-week panel "funds behind the new highs".
+- Smart Money tab (/smart-money, src/pages/SmartMoney.tsx, logic src/lib/smartMoney.ts): market cards (dealer gamma, breadth, options mood, short volume), RS stocks with money behind them, sector flows (13F + options), themes, full lists.
+- Stock panel: "Price & trend | Who's behind it" switch on top (WhoStats); the section is visual cards (src/components/stock/WhoVisuals.tsx). useSmartStock shares one copy per stock; `auto=false` reads only saved parts (smart-money `stock` with `parts: []` fetches nothing).
+- RS Alpha Chart view (src/components/rs/ChartView.tsx): list left/right with a list picker (sources + settings per source + saved setups, src/lib/chartViewLists.ts), ↑/↓ keys, ProChart (src/components/chart/ProChart.tsx: drag/zoom/axis drag, daily/weekly, log, indicators, RS pane, drawings saved per stock: trend, extended, horizontal, rectangle, anchored VWAP, measure; helpers src/lib/proChart.ts). Leaders shortlist and Industry leaders save their last list to localStorage for it.
+- Backups: local/smart-m2-backup-20261203, local/smart-m3-backup-20261203.

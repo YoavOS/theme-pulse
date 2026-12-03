@@ -168,11 +168,11 @@ export function parseScreener(v: J): { rows: SponsorRow[]; notFound: string[] } 
 }
 
 // ---------- Whole-market lists (Equibles) ----------
-export interface FundListRow { symbol: string; company: string | null; deltaValue: number | null; filers: number | null; deltaFilers: number | null }
+export interface FundListRow { symbol: string; company: string | null; deltaValue: number | null; deltaShares: number | null; filers: number | null; deltaFilers: number | null }
 export function parseFundList(v: J): { reportDate: string | null; rows: FundListRow[] } {
   return {
     reportDate: day(v?.reportDate),
-    rows: arr(v?.data).filter((r) => str(r.ticker)).map((r) => ({ symbol: String(r.ticker).toUpperCase(), company: str(r.company), deltaValue: num(r.deltaValue), filers: num(r.filerCount), deltaFilers: num(r.deltaFilerCount) })),
+    rows: arr(v?.data).filter((r) => str(r.ticker)).map((r) => ({ symbol: String(r.ticker).toUpperCase(), company: str(r.company), deltaValue: num(r.deltaValue), deltaShares: num(r.deltaShares), filers: num(r.filerCount), deltaFilers: num(r.deltaFilerCount) })),
   };
 }
 export interface ClusterRow { symbol: string; score: number | null; buyers: number | null; sellers: number | null; netBuy: number | null; cluster: boolean }

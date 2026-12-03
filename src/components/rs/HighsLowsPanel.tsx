@@ -6,6 +6,8 @@ import { GROUP_MODE_LABEL, groupKeyForIndustry, type GroupMode } from "@/lib/gro
 import { EXPORT_FORMAT_LABEL, tvSectionsText, type ExportFormat } from "@/lib/tvSections";
 import GroupStageTag from "@/components/shared/GroupStageTag";
 import { chartClick } from "@/lib/chart";
+import { useSponsorship } from "@/hooks/useSponsorship";
+import { fundView } from "@/lib/sponsorship";
 
 /**
  * RS Alpha — new 52-week highs and lows in one panel with one timeframe (Industry Leaders styling).
@@ -120,6 +122,22 @@ export default function HighsLowsPanel({ stocks, loading, range, onRange, mode, 
   const leading = useMemo(() => [...groups].filter((g) => g.highs.length >= 2).sort((a, b) => b.highs.length / b.n - a.highs.length / a.n || b.highs.length - a.highs.length)[0] ?? null, [groups]);
   const weakest = useMemo(() => [...groups].filter((g) => g.lows.length >= 2).sort((a, b) => b.lows.length / b.n - a.lows.length / a.n || b.lows.length - a.lows.length)[0] ?? null, [groups]);
 
+  // Fund demand behind the highs (13F, last quarter): breakouts with more funds holding tend to be the sturdier ones.
+  const sponsors = useSponsorship(true);
+  const fundsLine = useMemo(() => {
+    if (!sponsors.size || !highs.length) return null;
+    let adding = 0, leaving = 0, fresh = 0, known2 = 0;
+    for (const s of highs) {
+      const f = fundView(sponsors.get(s.symbol.toUpperCase()));
+      if (!f) continue;
+      known2++;
+      if (f.trend === "adding") adding++; else if (f.trend === "leaving") leaving++; else if (f.trend === "new") fresh++;
+    }
+    if (!known2) return null;
+    const top = highs.filter((s) => fundView(sponsors.get(s.symbol.toUpperCase()))?.trend === "adding").slice(0, 5).map((s) => s.symbol);
+    return { adding, leaving, fresh, known: known2, top };
+  }, [sponsors, highs]);
+
   const shown = showAll ? groups : groups.slice(0, PREVIEW);
   const net = highs.length - lows.length;
   const pctAtHigh = known.length ? (highs.length / known.length) * 100 : null;
@@ -210,6 +228,14 @@ export default function HighsLowsPanel({ stocks, loading, range, onRange, mode, 
             </div>
           ))}
         </div>
+
+        {fundsLine && (
+          <p className="rounded-lg border border-border bg-background/40 px-3 py-2 text-[12px] leading-snug" title="Change in the number of funds holding each stock last quarter (13F filings, up to 45 days late). Adding = 3%+ more funds.">
+            <span className="text-muted-foreground">Funds behind the new highs: </span>
+            <b className={HI}>{fundsLine.adding}</b> of {fundsLine.known} had more funds holding them last quarter{fundsLine.leaving ? <>, <b className={LO}>{fundsLine.leaving}</b> fewer</> : null}{fundsLine.fresh ? `, ${fundsLine.fresh} newly owned` : ""}.
+            {fundsLine.top.length > 0 && <span className="text-muted-foreground"> Highest-RS with funds adding: <span className="font-mono text-foreground">{fundsLine.top.join(" ")}</span></span>}
+          </p>
+        )}
 
         {!known.length ? (
           <p className="py-6 text-center text-xs text-muted-foreground">{loading ? "Loading 52-week data…" : "No 52-week data yet."}</p>
