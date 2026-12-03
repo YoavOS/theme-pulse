@@ -5,7 +5,7 @@ import type { StatementPeriod } from "../../../supabase/functions/_shared/financ
 import { CHART } from "./QuarterlyChart";
 import { AutoTerms, Term } from "./Term";
 
-export const flowSteps = ["revenue", "gross", "operating", "net", "directCost", "operatingExpense", "nonOperating", "rnd", "sga"] as const;
+export const flowSteps = ["revenue", "gross", "operating", "net", "directCost", "operatingExpense", "nonOperating", "rnd", "sga", "otherOpex"] as const;
 export type FlowStep = typeof flowSteps[number];
 
 function difference(a: number | null, b: number | null) {
@@ -17,6 +17,13 @@ export function flowAmount(row: StatementPeriod, step: FlowStep) {
     case "directCost": return difference(row.revenue, row.gross) ?? row.cost;
     case "operatingExpense": return difference(row.gross, row.operating);
     case "nonOperating": return difference(row.operating, row.net);
+    case "otherOpex": {
+      const total = difference(row.gross, row.operating);
+      if (total === null || total < 0 || !isNumber(row.rnd) || !isNumber(row.sga) || row.rnd < 0 || row.sga < 0) return null;
+      const other = total - row.rnd - row.sga;
+      const rounding = Math.max(1, total) * 1e-9;
+      return other < -rounding ? null : other <= rounding ? 0 : other;
+    }
     default: return row[step];
   }
 }

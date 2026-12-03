@@ -66,10 +66,9 @@ export default function EarningsCalendarBoard<T extends CalendarCardRow>({ rows,
                 const sales = row.revenueEstimate == null ? null : cash.format(row.revenueEstimate);
                 return <div key={row.symbol}
                   className="group relative flex min-w-0 items-center rounded-lg border border-border bg-muted/75 transition-colors hover:border-primary/45 hover:bg-muted focus-within:border-primary/45">
-                  <div className="ml-2 flex shrink-0"><EarningsLogoPreview row={row}/></div>
+                  <div className="ml-0.5 flex shrink-0"><EarningsLogoPreview row={row}/></div>
                   <button onClick={() => onReport(row)} type="button" aria-label={row.symbol + " earnings details"}
-                    className="grid min-h-10 min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1.5 rounded-lg py-1.5 pl-2 pr-5 text-start focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary">
-                    <span className="max-w-[58px] truncate text-[13px] font-bold leading-none text-foreground" title={row.company ?? row.symbol}>{row.symbol}</span>
+                    className="grid min-h-10 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-1.5 rounded-lg py-1.5 pl-1 pr-5 text-start focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary">
                     <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-[10px] leading-tight text-muted-foreground"
                       title={[eps && "Estimated EPS " + eps, sales && "Estimated sales " + sales].filter(Boolean).join(" · ") || undefined}>
                       {eps !== null && <span className="min-w-0 truncate">Est. EPS {eps}</span>}

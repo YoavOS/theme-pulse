@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { PopoverAnchor } from "@radix-ui/react-popover";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -11,6 +11,8 @@ export function useFinancialPreview<Key>() {
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const pinned = useRef(false);
   const panel = useRef<HTMLDivElement>(null);
+  const anchor = active?.anchor ?? null;
+  const anchorRef = useMemo(() => ({ current: anchor }), [anchor]);
   const cancel = () => clearTimeout(timer.current);
   useEffect(() => () => clearTimeout(timer.current), []);
 
@@ -68,23 +70,24 @@ export function useFinancialPreview<Key>() {
     };
   }
 
-  return { active, pinned, panel, trigger, pin, dismiss, leave, cancel };
+  return { active, anchorRef, pinned, panel, trigger, pin, dismiss, leave, cancel };
 }
 
-export function FinancialPreview<Key>({ preview, label, closeLabel, heading, children, className }: {
+export function FinancialPreview<Key>({ preview, label, closeLabel, heading, children, className, side }: {
   preview: ReturnType<typeof useFinancialPreview<Key>>;
   label: string;
   closeLabel: string;
   heading: ReactNode;
   children: ReactNode;
   className?: string;
+  side?: "top" | "bottom";
 }) {
-  const { active, pinned, panel, dismiss, leave, cancel } = preview;
+  const { active, anchorRef, pinned, panel, dismiss, leave, cancel } = preview;
   if (!active) return null;
   return <Popover open onOpenChange={value => { if (!value) dismiss(); }}>
-    <PopoverAnchor virtualRef={{ current: active.anchor }} />
+    <PopoverAnchor virtualRef={anchorRef} />
     <PopoverContent ref={panel}
-      aria-label={label} sideOffset={6} collisionPadding={12} hideWhenDetached
+      aria-label={label} side={side} sideOffset={6} collisionPadding={12} hideWhenDetached
       className={cn("z-[100] max-h-[min(80vh,var(--radix-popover-content-available-height))] overflow-y-auto rounded-xl border-border bg-popover p-3 shadow-2xl", className)}
       onOpenAutoFocus={event => { if (!pinned.current) event.preventDefault(); }}
       onCloseAutoFocus={event => event.preventDefault()}

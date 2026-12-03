@@ -1,4 +1,4 @@
-import { EarningsLogoPreview } from "@/components/earnings/EarningsLogoPreview";
+import { CalendarFinancialPreviews, EarningsLogoPreview } from "@/components/earnings/EarningsLogoPreview";
 import type { QuarterReport } from "@/lib/quarterConsensus";
 import { scanEarningsWithCoverage } from "@/lib/earningsCoverage";
 import { useEffect, useMemo, useState, useCallback, useRef } from "react";
@@ -419,6 +419,7 @@ export default function Earnings() {
             </div>
           </header>
 
+          <CalendarFinancialPreviews key={calendarView} rows={filteredToday}>
           {todayLoading ? <div role="status" className="px-3 py-8 text-center text-xs text-muted-foreground">
             <Loader2 size={14} className="mx-auto mb-2 animate-spin" /> Loading earnings calendar…
           </div> : todayError ? <p role="alert" className="px-3 py-8 text-center text-xs text-destructive">{todayError} · Use Refresh to retry.</p>
@@ -450,7 +451,7 @@ export default function Earnings() {
                       onClick={() => openReport(r)}
                       className="cursor-pointer border-b border-border/50 transition-colors hover:bg-accent/40"
                     >
-                      <td className="px-3 py-1.5 font-mono font-bold text-foreground"><span className="inline-flex items-center gap-1.5"><EarningsLogoPreview row={r} />{r.symbol}<ChartButton symbol={r.symbol} /></span></td>
+                      <td className="px-3 py-1.5 font-mono font-bold text-foreground"><span className="inline-flex items-center gap-1.5"><EarningsLogoPreview row={r} /><ChartButton symbol={r.symbol} /></span></td>
                       <td className="px-3 py-1.5 text-foreground/90 truncate max-w-[200px]">{r.company ?? "—"}</td>
                       <td className="px-3 py-1.5 text-right font-mono">{fmtMcap(r.marketCap)}</td>
                       <td className="px-3 py-1.5 font-mono">{r.date}</td>
@@ -466,6 +467,7 @@ export default function Earnings() {
               </tbody>
             </table>
           </div>}
+          </CalendarFinancialPreviews>
         </section>
 
         {/* ──────────────── HISTORICAL BIG GAPPERS ──────────────── */}
