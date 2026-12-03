@@ -102,3 +102,15 @@ Calendar and Table share one lazy preview. Hover the logo or ticker for six quar
 - Uses: calculate-rs-scores (one 6-month series per stock, 1W/1M/3M sliced from it; 100 stocks per call, was 15 with 4 identical downloads each; RS line aligned by date), stage-scan chunk + benchmark (weekly built from 5 years of daily, `weeklyFromDaily`), 52-week highs, inside candles, tight range, EMA distances, Clean 21 EMA, Full Scan (one series per stock; Yahoo fallback is one 1-year request), universe rebuild stage 1 (last 14 Massive days via `massive_session_subset`, `universeStats.ts`; live-list market cap/name/industry reused when ≥1.5× the minimum and checked within 30 days; Finnhub paced by the shared allowance).
 - Fixes: Full Scan "YTD" was the 6-month return (99.7% match on Nov 25 data); now from last year's final close (`scanPerf.ts`). `yahooHistory` ytd now uses the 1-year history.
 - Parity on the Dec 1 backup: RS returns identical for 97–98% (rest: Yahoo's unsettled Nov 30 prices at 16:15), RS 20-day new-high flags 489/489, stages 1542/1542 identical (stage and substage), 201,748/201,748 daily bars identical, Full Scan 1D/1W/1M/3M 99.6–99.8% identical, Massive vs Yahoo ADR and $ volume within 2% for 99.9%. Tests: `src/lib/scanPerf.test.ts`.
+
+## Smart money, step 1 — "Who's behind it" (Dec 3 2026)
+- New backend function `smart-money` (supabase/functions/smart-money/index.ts):
+  - `stock {symbol, parts?}` — per-stock parts saved in `smart_stocks` for as long as they can change: funds/13F (Equibles, 21 days), insiders + Form 144 (Equibles, 2 days), short interest + float (Massive, 3 days), options volatility + dark-pool levels (Tradytics, 12 h), analysts (Tradytics, 3 days), last earnings-call brief (Equibles, 21 days), 8-K events (Massive, 1 day). Every saved part is returned; only `parts` are fetched.
+  - `lists` / `refresh-lists` — whole-market lists in `smart_lists` (13F top buys, new positions, most new holders, sector flows, insider cluster buys, squeeze scores, options-flow leaders bull/bear/sector, unusual options, dark-pool daily, SPY/QQQ gamma, breadth, themes, short volume). Schedule in `_shared/smartSchedule.ts`.
+  - `sponsorship {symbols}` — Equibles screener, 200 stocks per request, into `sponsorship` (weekly).
+  - `short-interest` — FINRA short interest for the whole market (Massive) into `short_interest`.
+- Parsers: `_shared/smartParse.ts` (tested on real saved answers, src/lib/smartParse.test.ts); fetchers with the shared allowances: `_shared/smartSources.ts` (Equibles 100/day, Tradytics 5/min + 50/day, Massive 5/min).
+- Fill missing data: new steps smart-lists, short-interest, sponsorship (skipped until the tables exist).
+- Stock panel: "Who's behind it" section (src/components/stock/WhoIsBehind.tsx, sentences from src/lib/whoIsBehind.ts). Funds, insiders, shorts and 8-K load with the panel; options, dark pool, analysts and the call brief load with one click (Tradytics 50/day). The two biggest dark-pool prices are drawn on the chart.
+- Tables come from migration 20261203100000_smart_money.sql — needs one restart of Theme Pulse.
+- Backup of replaced files: local/smart-m1-backup-20261203.
