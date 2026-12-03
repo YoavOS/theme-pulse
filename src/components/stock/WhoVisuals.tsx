@@ -17,25 +17,33 @@ const compact = (v: number) => Intl.NumberFormat("en-US", { notation: "compact",
 export function FundBars({ o }: { o: Owners }) {
   const q = o.quarters.filter((x) => x.funds != null).slice(-8);
   if (q.length < 2) return null;
+  // the share of the company funds held (when shares outstanding are known), else the number of funds
+  const byPct = q.every((x) => x.pctOut != null);
+  const val = (x: (typeof q)[number]) => (byPct ? x.pctOut! : x.funds!);
   const W = 300, H = 110, top = 16, bot = 18;
-  const vals = q.map((x) => x.funds!);
+  const vals = q.map(val);
   const lo = Math.min(...vals) * 0.96, hi = Math.max(...vals);
   const bw = (W - 8) / q.length;
-  const h = (v: number) => 8 + ((v - lo) / Math.max(1, hi - lo)) * (H - top - bot - 8);
+  const h = (v: number) => 8 + ((v - lo) / Math.max(1e-9, hi - lo)) * (H - top - bot - 8);
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="Funds holding the stock by quarter">
-      {q.map((x, i) => {
-        const prev = i ? q[i - 1].funds! : null, ch = prev ? (x.funds! / prev - 1) * 100 : null;
-        const bh = h(x.funds!), bx = 4 + i * bw + bw * 0.18, last = i === q.length - 1;
-        return (
-          <g key={x.date}>
-            <rect x={bx} y={H - bot - bh} width={bw * 0.64} height={bh} rx={2} fill={last ? "hsl(var(--primary))" : "hsl(var(--primary) / 0.45)"} />
-            <text x={bx + bw * 0.32} y={H - bot - bh - 4} fontSize={9} textAnchor="middle" fill={ch == null || last ? FG : ch >= 0 ? POS : NEG} className="font-mono">{ch == null || last ? compact(x.funds!) : `${ch >= 0 ? "+" : ""}${ch.toFixed(1)}%`}{last && ch != null ? <tspan fill={ch >= 0 ? POS : NEG}>{` ${ch >= 0 ? "+" : ""}${ch.toFixed(1)}%`}</tspan> : null}</text>
-            <text x={bx + bw * 0.32} y={H - 5} fontSize={8.5} textAnchor="middle" fill={MUTED}>{`Q${Math.ceil(Number(x.date.slice(5, 7)) / 3)} ${x.date.slice(2, 4)}`}</text>
-          </g>
-        );
-      })}
-    </svg>
+    <div>
+      <p className="mb-0.5 text-[10.5px] text-muted-foreground">{byPct ? "Share of the company funds held, by quarter (bars zoomed in on the change)" : "Number of funds holding it, by quarter"}</p>
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="Fund ownership by quarter">
+        {q.map((x, i) => {
+          const v = val(x), pv = i ? val(q[i - 1]) : null, ch = pv != null ? (byPct ? v - pv : (v / pv - 1) * 100) : null;
+          const bh = h(v), bx = 4 + i * bw + bw * 0.18, last = i === q.length - 1;
+          const label = byPct ? `${v.toFixed(1)}%` : compact(v);
+          return (
+            <g key={x.date}>
+              <title>{`${x.date}: ${x.funds?.toLocaleString("en-US")} funds${x.shares != null ? `, ${compact(x.shares)} shares` : ""}${x.pctOut != null ? ` (${x.pctOut.toFixed(1)}% of the company)` : ""}`}</title>
+              <rect x={bx} y={H - bot - bh} width={bw * 0.64} height={bh} rx={2} fill={last ? "hsl(var(--primary))" : "hsl(var(--primary) / 0.45)"} />
+              <text x={bx + bw * 0.32} y={H - bot - bh - 4} fontSize={9} textAnchor="middle" fill={ch == null || last ? FG : ch >= 0 ? POS : NEG} className="font-mono">{ch == null || last ? label : `${ch >= 0 ? "+" : ""}${ch.toFixed(1)}${byPct ? "pt" : "%"}`}</text>
+              <text x={bx + bw * 0.32} y={H - 5} fontSize={8.5} textAnchor="middle" fill={MUTED}>{`Q${Math.ceil(Number(x.date.slice(5, 7)) / 3)} ${x.date.slice(2, 4)}`}</text>
+            </g>
+          );
+        })}
+      </svg>
+    </div>
   );
 }
 
@@ -78,10 +86,12 @@ export function OwnershipRing({ inst, insider }: { inst: number | null; insider:
 /** Insider trades over the last 12 months: buys above the line, sells below, size = dollars, hollow = planned sale. */
 export function InsiderTimeline({ i, today }: { i: Insiders; today: string }) {
   const W = 300, H = 96, mid = 48, end = Date.parse(today), start = end - 365 * 864e5;
-  const byDay = new Map<string, { side: "buy" | "sell"; value: number; plan: boolean; n: number }>();
+  const byDay = new Map<string, { side: "buy" | "sell"; value: number; plan: boolean; n: number; maxPct: number | null }>();
   for (const t of i.trades) {
-    const k = `${t.date}|${t.side}`, g = byDay.get(k) ?? { side: t.side, value: 0, plan: true, n: 0 };
-    g.value += t.value ?? 0; g.plan = g.plan && t.plan; g.n++; byDay.set(k, g);
+    const k = `${t.date}|${t.side}`, g = byDay.get(k) ?? { side: t.side, value: 0, plan: true, n: 0, maxPct: null as number | null };
+    g.value += t.value ?? 0; g.plan = g.plan && t.plan; g.n++;
+    if (t.posPct != null) g.maxPct = Math.max(g.maxPct ?? 0, t.posPct);
+    byDay.set(k, g);
   }
   const pts = [...byDay.entries()].map(([k, g]) => ({ d: k.split("|")[0], ...g })).filter((p) => Date.parse(p.d) >= start);
   if (!pts.length && !i.proposed.length) return null;
@@ -96,7 +106,7 @@ export function InsiderTimeline({ i, today }: { i: Insiders; today: string }) {
       {i.proposed.filter((p) => Date.parse(p.filed) >= start).map((p, k) => <line key={`p${k}`} x1={x(p.filed)} x2={x(p.filed)} y1={mid + 2} y2={mid + 30} stroke={NEG} strokeDasharray="2 2" opacity={0.6}><title>{`Planned sale filed ${p.filed}: ${p.name}${p.value ? ` ${money(p.value)}` : ""}`}</title></line>)}
       {pts.map((p, k) => {
         const r = 3 + Math.sqrt(p.value / maxV) * 9, col = p.side === "buy" ? POS : NEG, cy = p.side === "buy" ? mid - 6 - r : mid + 6 + r;
-        return <circle key={k} cx={x(p.d)} cy={cy} r={r} fill={p.plan ? "none" : col} fillOpacity={0.55} stroke={col} strokeWidth={1.2}><title>{`${p.d}: ${p.side === "buy" ? "bought" : "sold"} ${money(p.value)}${p.n > 1 ? ` in ${p.n} trades` : ""}${p.plan ? " (planned ahead)" : ""}`}</title></circle>;
+        return <circle key={k} cx={x(p.d)} cy={cy} r={r} fill={p.plan ? "none" : col} fillOpacity={0.55} stroke={col} strokeWidth={1.2}><title>{`${p.d}: ${p.side === "buy" ? "bought" : "sold"} ${money(p.value)}${p.n > 1 ? ` in ${p.n} trades` : ""}${p.maxPct != null ? ` — ${p.maxPct < 1 ? "under 1" : p.maxPct.toFixed(0)}% of a holding` : ""}${p.plan ? " (planned ahead)" : ""}`}</title></circle>;
       })}
     </svg>
   );

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowDownRight, ArrowUpRight, ChevronDown, Eye, Loader2, Minus } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { CHART } from "@/components/lens/QuarterlyChart";
-import { findings, headline, money, shortDate, type Finding, type SmartStock, type Tone } from "@/lib/whoIsBehind";
+import { BIG_PART, findings, headline, money, shortDate, type Finding, type SmartStock, type Tone } from "@/lib/whoIsBehind";
 import { AnalystBars, DarkLadder, FundBars, InsiderTimeline, Meter, MoveRange, OwnershipRing, ShortArea, SplitBar } from "@/components/stock/WhoVisuals";
 
 /**
@@ -107,9 +107,9 @@ export function WhoStats({ symbol, price, auto = true, compact = false }: { symb
   const topDark = op?.dark?.levels.slice().sort((a, b) => b.notional - a.notional)[0];
   const unplanned = ins ? ins.trades.filter((t) => t.side === "sell" && !t.plan && Date.parse(t.date) > Date.now() - 90 * 864e5).reduce((a, t) => a + (t.value ?? 0), 0) : 0;
   const cells: { k: string; v: string; sub?: string; t: Tone }[] = [
-    { k: "Funds holding", v: last?.funds != null ? last.funds.toLocaleString("en-US") : sp?.filer_count?.toLocaleString("en-US") ?? "—", sub: fundCh != null ? `${fundCh >= 0 ? "+" : ""}${fundCh.toFixed(1)}% vs last quarter` : sp?.filer_delta != null ? `${sp.filer_delta >= 0 ? "+" : ""}${sp.filer_delta} vs last quarter` : undefined, t: tone("funds") },
-    { k: "Funds' share of the company", v: o?.instPct != null ? `${Math.round(o.instPct)}%` : sp?.inst_own_pct != null ? `${Math.round(sp.inst_own_pct)}%` : "—", sub: o?.totalBuyers != null ? `${o.totalBuyers.toLocaleString("en-US")} added · ${o.totalSellers?.toLocaleString("en-US") ?? "—"} cut` : undefined, t: "flat" },
-    { k: "Insiders, 90 days", v: ins ? (ins.buyValue90 ? `+${money(ins.buyValue90)}` : ins.sellValue90 ? `−${money(ins.sellValue90)}` : "none") : "—", sub: ins ? (ins.buyers90 ? `${ins.buyers90} bought${ins.sellers90 ? `, ${ins.sellers90} sold` : ""}` : ins.sellValue90 ? (unplanned ? `${money(unplanned)} not pre-planned` : "all pre-planned sales") : "no open-market trades") : undefined, t: tone("insiders") },
+    { k: "Number of funds", v: last?.funds != null ? last.funds.toLocaleString("en-US") : sp?.filer_count?.toLocaleString("en-US") ?? "—", sub: fundCh != null ? `${fundCh >= 0 ? "+" : ""}${fundCh.toFixed(1)}% vs last quarter` : sp?.filer_delta != null ? `${sp.filer_delta >= 0 ? "+" : ""}${sp.filer_delta} vs last quarter` : undefined, t: "flat" },
+    { k: "Funds' share of the company", v: o?.instPct != null ? `${o.instPct.toFixed(1)}%` : sp?.inst_own_pct != null ? `${Math.round(sp.inst_own_pct)}%` : "—", sub: o?.sharesChangePct != null ? `${o.sharesChangePct >= 0 ? "+" : "−"}${Math.abs(o.sharesChangePct).toFixed(1)}% shares held vs last quarter` : o?.totalBuyers != null ? `${o.totalBuyers.toLocaleString("en-US")} added · ${o.totalSellers?.toLocaleString("en-US") ?? "—"} cut` : undefined, t: o?.sharesChangePct != null ? (o.sharesChangePct >= 1.5 ? "up" : o.sharesChangePct <= -1.5 ? "down" : "flat") : "flat" },
+    { k: "Insiders, 90 days", v: ins ? (ins.buyValue90 ? `+${money(ins.buyValue90)}` : ins.sellValue90 ? `−${money(ins.sellValue90)}` : "none") : "—", sub: ins ? (ins.buyers90 ? `${ins.buyers90} bought${ins.sellers90 ? `, ${ins.sellers90} sold` : ""}` : ins.sellValue90 ? (() => { const top = (ins.people90 ?? []).filter((x) => x.side === "sell" && x.pctOfHolding != null).sort((a, b) => b.pctOfHolding! - a.pctOfHolding!)[0]; return top ? `biggest sale ${top.pctOfHolding! < 1 ? "<1" : top.pctOfHolding!.toFixed(0)}% of a holding${top.plannedShare >= 0.5 ? " (planned)" : ""}` : unplanned ? `${money(unplanned)} not pre-planned` : "all pre-planned sales"; })() : "no open-market trades") : undefined, t: tone("insiders") },
     { k: "Short interest", v: sh?.pctFloat != null ? `${sh.pctFloat.toFixed(1)}% of float` : sp?.short_pct != null ? `${sp.short_pct.toFixed(1)}%` : "—", sub: lastShort ? `${lastShort.daysToCover?.toFixed(1) ?? "—"} days to cover${sh?.changePct != null ? ` · ${sh.changePct >= 0 ? "+" : ""}${sh.changePct.toFixed(0)}%` : ""}` : undefined, t: tone("shorts") },
     { k: "Options expect", v: op?.vol?.expectedMovePct != null ? `±${op.vol.expectedMovePct.toFixed(1)}%` : "—", sub: op?.vol ? `${op.vol.expectedMoveExpiry ? `by ${shortDate(op.vol.expectedMoveExpiry).replace(/, \d{4}$/, "")} · ` : ""}IV rank ${op.vol.ivRank != null ? Math.round(op.vol.ivRank) : "—"}` : "not loaded", t: tone("options") },
     { k: "Biggest dark-pool price", v: topDark ? topDark.price.toFixed(2) : "—", sub: topDark ? `${money(topDark.notional)}${price ? ` · ${((topDark.price / price - 1) * 100).toFixed(1)}% from price` : ""}` : "not loaded", t: "flat" },
@@ -222,15 +222,20 @@ function guide(lo: number | null, hi: number | null, unit: string | null) {
 }
 /** One row per person, day and side (a planned sale is often filed as a dozen small prints). */
 function grouped(trades: Trade[]) {
-  const out: (Trade & { count: number; low: number | null; high: number | null })[] = [];
+  const out: (Trade & { count: number; low: number | null; high: number | null; after: number | null })[] = [];
   for (const t of trades) {
-    const g = out.find((o) => o.date === t.date && o.name === t.name && o.side === t.side);
-    if (!g) { out.push({ ...t, count: 1, low: t.price, high: t.price }); continue; }
+    const g = out.find((o) => o.date === t.date && o.name === t.name && o.side === t.side && (o.form ?? "") === (t.form ?? ""));
+    if (!g) { out.push({ ...t, count: 1, low: t.price, high: t.price, after: t.ownedAfter ?? null }); continue; }
     g.count++; g.value = (g.value ?? 0) + (t.value ?? 0); g.shares = (g.shares ?? 0) + (t.shares ?? 0);
     if (t.price != null) { g.low = Math.min(g.low ?? t.price, t.price); g.high = Math.max(g.high ?? t.price, t.price); }
     g.plan = g.plan && t.plan;
+    // holding after the day's last trade: the smallest after a sale, the largest after a buy
+    if (t.ownedAfter != null) g.after = g.after == null ? t.ownedAfter : t.side === "sell" ? Math.min(g.after, t.ownedAfter) : Math.max(g.after, t.ownedAfter);
   }
-  return out;
+  return out.map((g) => {
+    const before = g.after == null || g.shares == null ? null : g.side === "sell" ? g.after + g.shares : g.after - g.shares;
+    return { ...g, posPct: before && before > 0 && g.shares != null ? (g.shares / before) * 100 : null };
+  });
 }
 const sh = (v: number | null | undefined) => (v == null ? "—" : Math.abs(v) >= 1e9 ? `${(v / 1e9).toFixed(1)}B` : Math.abs(v) >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : Math.abs(v) >= 1e3 ? `${Math.round(v / 1e3)}K` : String(Math.round(v)));
 
@@ -256,20 +261,35 @@ function Details({ s, area }: { s: SmartStock; area: Finding["area"] }) {
     return (
       <div className="space-y-2 text-[12px]">
         {i.trades.length > 0 && (
-          <table className="w-full">
-            <thead><tr className="text-start text-[11px]"><th className={`${th} text-start`}>Date</th><th className={`${th} text-start`}>Who</th><th className={`${th} text-end`}>Trade</th><th className={`${th} text-end`}>Price</th></tr></thead>
+          <div className="overflow-x-auto"><table className="w-full">
+            <thead><tr className="text-start text-[11px]"><th className={`${th} text-start`}>Date</th><th className={`${th} text-start`}>Who</th><th className={`${th} text-end`}>Trade</th><th className={`${th} text-end`} title="The trade as a part of what this person held before it">Of holding</th><th className={`${th} text-end`}>Price</th></tr></thead>
             <tbody>{grouped(i.trades).slice(0, 8).map((t, k) => (
               <tr key={k} className="border-t border-border/40">
-                <td className="py-0.5 font-mono">{t.date}{t.count > 1 ? <span className="text-muted-foreground"> ×{t.count}</span> : null}</td>
-                <td className="truncate">{t.name}{t.role ? <span className="text-muted-foreground"> · {t.role}</span> : null}</td>
-                <td className="text-end font-mono" style={{ color: t.side === "buy" ? CHART.positive : CHART.negative }}>{t.side === "buy" ? "bought" : "sold"} {t.value != null ? money(t.value) : sh(t.shares)}{t.plan ? <span className="text-muted-foreground"> plan</span> : null}</td>
-                <td className="text-end font-mono">{t.low == null ? "—" : t.low === t.high ? t.low.toFixed(2) : `${t.low.toFixed(2)}–${t.high!.toFixed(2)}`}</td>
+                <td className="whitespace-nowrap py-0.5 font-mono">{new Date(t.date + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric" })}{t.count > 1 ? <span className="text-muted-foreground"> ×{t.count}</span> : null}</td>
+                <td className="max-w-[7rem] truncate px-1.5" title={t.role ?? undefined}>{t.name}</td>
+                <td className="whitespace-nowrap text-end font-mono" style={{ color: t.side === "buy" ? CHART.positive : CHART.negative }}>{t.side === "buy" ? "+" : "−"}{t.value != null ? money(t.value) : sh(t.shares)}{t.plan ? <span className="text-muted-foreground"> plan</span> : null}</td>
+                <td className={`text-end font-mono ${t.posPct != null && t.posPct >= BIG_PART ? "font-semibold text-amber-400" : "text-muted-foreground"}`}>{t.posPct == null ? "—" : t.posPct < 1 ? "<1%" : `${t.posPct.toFixed(0)}%`}</td>
+                <td className="whitespace-nowrap ps-2 text-end font-mono">{t.low == null ? "—" : t.low === t.high ? t.low.toFixed(2) : `${t.low.toFixed(t.low >= 100 ? 0 : 2)}–${t.high!.toFixed(t.low >= 100 ? 0 : 2)}`}</td>
               </tr>
             ))}</tbody>
-          </table>
+          </table></div>
         )}
         {i.proposed.length > 0 && <p className="text-[11.5px] text-muted-foreground">Planned sales filed (Form 144): {i.proposed.slice(0, 4).map((x) => `${x.name} ${x.value != null ? money(x.value) : sh(x.shares)} (${x.filed})`).join(" · ")}</p>}
-        <p className="text-[11px] text-muted-foreground">Only buys and sells on the open market; grants, option exercises and tax sales are left out. "plan" = sold under a schedule set months ahead.</p>
+        {(i.people90 ?? []).length > 0 && (
+          <div className="rounded-md bg-muted/30 px-2.5 py-1.5">
+            <p className="mb-0.5 text-[11px] text-muted-foreground">Last 90 days, per person — against what each held</p>
+            {i.people90!.slice(0, 6).map((p) => (
+              <p key={p.name + p.side} className="flex flex-wrap items-baseline gap-x-2">
+                <span>{p.name}{p.role ? <span className="text-muted-foreground"> · {p.role}</span> : null}</span>
+                <span className="font-mono" style={{ color: p.side === "buy" ? CHART.positive : CHART.negative }}>{p.side === "buy" ? "bought" : "sold"} {money(p.value)}</span>
+                <span className={`font-mono ${p.pctOfHolding != null && p.pctOfHolding >= BIG_PART ? "font-semibold text-amber-400" : "text-muted-foreground"}`}>{p.pctOfHolding == null ? "" : p.side === "buy" ? `+${p.pctOfHolding.toFixed(p.pctOfHolding < 1 ? 1 : 0)}% to their shares` : `${p.pctOfHolding < 1 ? "<1" : p.pctOfHolding.toFixed(0)}% of their shares`}</span>
+                {p.heldAfter != null && <span className="text-[11px] text-muted-foreground">still holds {sh(p.heldAfter)}</span>}
+                {p.side === "sell" && p.plannedShare >= 0.5 && <span className="text-[11px] text-muted-foreground">planned ahead</span>}
+              </p>
+            ))}
+          </div>
+        )}
+        <p className="text-[11px] text-muted-foreground">Only buys and sells on the open market; grants, option exercises and tax sales are left out. + bought, − sold; "plan" = sold under a schedule set months ahead. "Of holding" compares the trade with the shares that person held (in that form of ownership); {BIG_PART}%+ is highlighted.</p>
       </div>
     );
   }

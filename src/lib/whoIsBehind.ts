@@ -34,47 +34,69 @@ function funds(o: Owners | null | undefined, sp: SponsorshipRow | null): Finding
   const q = o?.quarters ?? [];
   const last = q.at(-1), prev = q.at(-2), first = q.length >= 3 ? q[0] : null;
   if (last?.funds != null && prev?.funds) {
-    const ch = (last.funds / prev.funds - 1) * 100;
-    const yr = first?.funds ? (last.funds / first.funds - 1) * 100 : null;
+    const cnt = (last.funds / prev.funds - 1) * 100;
+    // what matters most: did funds together hold MORE OF THE COMPANY (shares), not just: are there more funds
+    const held = o!.sharesChangePct ?? (last.shares != null && prev.shares ? (last.shares / prev.shares - 1) * 100 : null);
+    const heldYr = first?.shares && last.shares != null ? (last.shares / first.shares - 1) * 100 : null;
     const b = o!.totalBuyers, s = o!.totalSellers;
-    const side = b != null && s != null && b + s > 0 ? ` ${n0(b)} funds added shares and ${n0(s)} cut or sold out.` : "";
-    const tone: Tone = ch > 2 && (b == null || s == null || b >= s) ? "up" : ch < -2 ? "down" : "flat";
-    const own = o!.instPct != null ? ` Funds own about ${Math.round(o!.instPct)}% of the shares.` : "";
+    const basis = held ?? cnt;
+    const tone: Tone = basis >= 1.5 && (held != null || b == null || s == null || b >= s) ? "up" : basis <= -1.5 ? "down" : "flat";
+    const own = o!.instPct != null ? `Funds own about ${o!.instPct.toFixed(o!.instPct < 10 ? 1 : 0)}% of the company` : "Funds";
+    const heldTxt = held != null ? `${o!.instPct != null ? "; together they held" : " together held"} ${Math.abs(held).toFixed(1)}% ${held >= 0 ? "more" : "fewer"} shares than the quarter before${heldYr != null ? ` (${Math.abs(heldYr) < 0.5 ? "about the same as" : `${pct(heldYr, 0)} vs`} ${q.length - 1} quarters ago)` : ""}.` : ".";
+    const countTxt = ` The number of funds holding it: ${n0(last.funds)} (${pct(cnt)}).${b != null && s != null && b + s > 0 ? ` ${n0(b)} added shares and ${n0(s)} cut or sold out.` : ""}`;
+    const diverge = held != null && Math.sign(held) !== Math.sign(cnt) && Math.abs(held) >= 1 && Math.abs(cnt) >= 1
+      ? ` Note: ${cnt > 0 ? "more funds, but they hold less of it in total — the new holders are small while big ones trimmed" : "fewer funds, but they hold more of it — the remaining holders are adding"}.` : "";
     return {
       area: "funds", tone, asOf: last.date,
-      short: tone === "up" ? "funds are adding" : tone === "down" ? "funds are leaving" : "fund count steady",
-      text: `${n0(last.funds)} funds reported holding it on ${shortDate(last.date)}, ${pct(ch)} vs the quarter before${yr != null ? ` and ${pct(yr, 0)} over ${q.length - 1} quarters` : ""}.${side}${own} (Fund reports arrive up to 45 days after the quarter ends.)`,
+      short: tone === "up" ? "funds own more of it" : tone === "down" ? "funds own less of it" : "fund ownership steady",
+      text: `${own}${heldTxt}${countTxt}${diverge} (Fund reports arrive up to 45 days after the quarter ends.)`,
     };
   }
   if (sp?.filer_count != null && sp.filer_delta != null) {
     const ch = sp.filer_count - sp.filer_delta > 0 ? (sp.filer_delta / (sp.filer_count - sp.filer_delta)) * 100 : null;
     const tone: Tone = ch != null && ch > 2 ? "up" : ch != null && ch < -2 ? "down" : "flat";
-    return { area: "funds", tone, asOf: sp.quarter_end, short: tone === "up" ? "funds are adding" : tone === "down" ? "funds are leaving" : "fund count steady",
-      text: `${n0(sp.filer_count)} funds held it on ${shortDate(sp.quarter_end)}, ${sp.filer_delta >= 0 ? "+" : "−"}${n0(Math.abs(sp.filer_delta))} vs the quarter before${ch != null ? ` (${pct(ch)})` : ""}.` };
+    return { area: "funds", tone, asOf: sp.quarter_end, short: tone === "up" ? "more funds own it" : tone === "down" ? "fewer funds own it" : "fund count steady",
+      text: `${sp.inst_own_pct != null ? `Funds own about ${Math.round(sp.inst_own_pct)}% of the company. ` : ""}${n0(sp.filer_count)} funds held it on ${shortDate(sp.quarter_end)}, ${sp.filer_delta >= 0 ? "+" : "−"}${n0(Math.abs(sp.filer_delta))} vs the quarter before${ch != null ? ` (${pct(ch)})` : ""}. Open the stock's details for how many shares they hold together.` };
   }
   return null;
 }
+
+/** A sale this big a part of someone's holding is worth noticing; smaller ones are usually diversification or taxes. */
+export const BIG_PART = 10;
+const ofHolding = (p: number | null) => (p == null ? "" : p < 1 ? "under 1% of their shares" : `${p.toFixed(0)}% of their shares`);
 
 function insiders(i: Insiders | null | undefined, today: string): Finding | null {
   if (!i) return null;
   const since = new Date(Date.parse(today) - 90 * 864e5).toISOString().slice(0, 10);
   const recent = i.trades.filter((t) => t.date >= since);
   const sells = recent.filter((t) => t.side === "sell"), buys = recent.filter((t) => t.side === "buy");
-  const planned = sells.filter((t) => t.plan).reduce((s, t) => s + (t.value ?? 0), 0);
+  const people = i.people90 ?? [];
   const notices = i.proposed.filter((p) => p.filed >= new Date(Date.parse(today) - 30 * 864e5).toISOString().slice(0, 10));
   const parts: string[] = [];
-  if (buys.length) parts.push(`${i.buyers90} insider${i.buyers90 === 1 ? "" : "s"} bought ${money(i.buyValue90)} with their own money in the last 90 days (latest ${shortDate(buys[0].date)}, ${buys[0].name}${buys[0].role ? `, ${buys[0].role}` : ""}).`);
+  const buyers = people.filter((p) => p.side === "buy"), sellers = people.filter((p) => p.side === "sell");
+  if (buys.length) {
+    const top = buyers[0];
+    parts.push(`${i.buyers90} insider${i.buyers90 === 1 ? "" : "s"} bought ${money(i.buyValue90)} with their own money in the last 90 days${top ? ` — ${top.name}${top.role ? ` (${top.role})` : ""} ${money(top.value)}${top.pctOfHolding != null ? `, adding ${top.pctOfHolding.toFixed(0)}% to their shares` : ""}` : ""}.`);
+  }
+  // sales judged by how much of each seller's holding they sold, and whether it was pre-planned
+  const bigUnplanned = sellers.filter((p) => p.plannedShare < 0.5 && (p.pctOfHolding ?? 0) >= BIG_PART);
+  const bigPlanned = sellers.filter((p) => p.plannedShare >= 0.5 && (p.pctOfHolding ?? 0) >= BIG_PART);
   if (sells.length) {
-    const share = i.sellValue90 > 0 ? Math.round((planned / i.sellValue90) * 100) : 0;
-    parts.push(`${i.sellers90} insider${i.sellers90 === 1 ? "" : "s"} sold ${money(i.sellValue90)} in the last 90 days${share >= 50 ? `, ${share}% of it through sales planned months ahead (10b5-1), which says little about the outlook` : share > 0 ? `; ${share}% of it was planned ahead (10b5-1)` : " — none of it under a pre-set plan"}.`);
+    const lines = sellers.slice(0, 3).map((p) => `${p.name}${p.role ? ` (${p.role})` : ""} ${money(p.value)}${p.pctOfHolding != null ? `, ${ofHolding(p.pctOfHolding)}` : ""}${p.plannedShare >= 0.5 ? ", planned ahead" : ""}`);
+    const known = sellers.filter((p) => p.pctOfHolding != null);
+    const summary = !known.length ? "" : bigUnplanned.length ? ` ${bigUnplanned.length === 1 ? "One" : bigUnplanned.length} sold ${BIG_PART}%+ of their shares outside a pre-set plan — that's the kind of sale worth noticing.`
+      : bigPlanned.length ? ` The larger sales were planned months ahead (10b5-1), so they say little about the outlook.` : ` Each sale was a small part of the seller's holding — routine selling (taxes, diversifying), not a clear warning.`;
+    parts.push(`${i.sellers90} insider${i.sellers90 === 1 ? "" : "s"} sold ${money(i.sellValue90)} in the last 90 days: ${lines.join("; ")}${sellers.length > 3 ? "; …" : ""}.${summary}`);
   }
   if (notices.length) parts.push(`${notices.length} notice${notices.length === 1 ? "" : "s"} of planned sales filed in the last 30 days${notices[0].value ? ` (largest ${money(Math.max(...notices.map((p) => p.value ?? 0)))})` : ""}.`);
   if (!parts.length) return { area: "insiders", tone: "flat", asOf: today, short: "insiders quiet", text: "No open-market insider buying or selling in the last 90 days." };
-  const unplannedSell = i.sellValue90 - planned;
-  const tone: Tone = buys.length && i.buyValue90 >= unplannedSell ? "up" : unplannedSell > 0 && !buys.length ? "down" : "flat";
+  // without holdings (older saved data) fall back to dollars
+  const planned = sells.filter((t) => t.plan).reduce((s, t) => s + (t.value ?? 0), 0), unplannedSell = i.sellValue90 - planned;
+  const sellWorry = people.length ? bigUnplanned.length > 0 : unplannedSell > 0;
+  const tone: Tone = buys.length && (!sellWorry || i.buyValue90 >= unplannedSell) ? "up" : sellWorry && !buys.length ? "down" : "flat";
   return {
     area: "insiders", tone, asOf: recent[0]?.date ?? today,
-    short: tone === "up" ? (i.buyers90 >= 2 ? "several insiders buying" : "an insider is buying") : tone === "down" ? "insiders selling" : buys.length ? "insiders both buying and selling" : "insider sales are planned ones",
+    short: tone === "up" ? (i.buyers90 >= 2 ? "several insiders buying" : "an insider is buying") : tone === "down" ? "an insider sold a big part" : buys.length ? "insiders both buying and selling" : sells.length ? "insider sales are small or planned" : "insiders quiet",
     text: parts.join(" "),
   };
 }

@@ -33,13 +33,15 @@ export function buildTimeline(s: SmartStock | null, reports: PastReport[], bars:
   }
   const p = s?.parts;
   // insider trades, one line per person, day and side
-  const g = new Map<string, { date: string; name: string; role: string | null; side: "buy" | "sell"; value: number; plan: boolean; n: number }>();
+  const g = new Map<string, { date: string; name: string; role: string | null; side: "buy" | "sell"; value: number; plan: boolean; n: number; pct: number | null }>();
   for (const t of p?.insiders?.data.trades ?? []) {
-    const k = `${t.date}|${t.name}|${t.side}`, x = g.get(k) ?? { date: t.date, name: t.name, role: t.role, side: t.side, value: 0, plan: true, n: 0 };
-    x.value += t.value ?? 0; x.plan = x.plan && t.plan; x.n++; g.set(k, x);
+    const k = `${t.date}|${t.name}|${t.side}`, x = g.get(k) ?? { date: t.date, name: t.name, role: t.role, side: t.side, value: 0, plan: true, n: 0, pct: null };
+    x.value += t.value ?? 0; x.plan = x.plan && t.plan; x.n++;
+    if (t.posPct != null) x.pct = (x.pct ?? 0) + t.posPct;
+    g.set(k, x);
   }
   for (const x of g.values()) add({ date: x.date, kind: "insider", tone: x.side === "buy" ? "up" : x.plan ? "flat" : "down",
-    title: `${x.name}${x.role ? ` (${x.role})` : ""} ${x.side === "buy" ? "bought" : "sold"} ${money(x.value)}`, detail: x.side === "sell" ? (x.plan ? "a sale planned months ahead (10b5-1)" : "not a pre-planned sale") : "with their own money, on the open market" });
+    title: `${x.name}${x.role ? ` (${x.role})` : ""} ${x.side === "buy" ? "bought" : "sold"} ${money(x.value)}${x.pct != null ? ` — ${x.pct < 1 ? "under 1" : Math.round(x.pct)}% ${x.side === "buy" ? "added to" : "of"} their shares` : ""}`, detail: x.side === "sell" ? (x.plan ? "a sale planned months ahead (10b5-1)" : "not a pre-planned sale") : "with their own money, on the open market" });
   for (const x of p?.insiders?.data.proposed ?? []) add({ date: x.filed, kind: "insider", tone: "flat", title: `${x.name} filed to sell${x.value ? ` about ${money(x.value)}` : ""}`, detail: "notice of a planned sale (Form 144)" });
   // fund counts by quarter (reported up to 45 days later; dated by the quarter end)
   const q = p?.owners?.data.quarters ?? [];
