@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alertsFor, buildHoldings, closedStats, closedTrades, entryForResult, entryScaleForResult, headline, nextEarnings, pastReports, sessionsUntil, summarize, technicals, type Bars, type PositionRow } from "./engine";
+import { alertsFor, buildHoldings, closedStats, closedTrades, entryForResult, entryScaleForResult, exitForResult, headline, nextEarnings, pastReports, sessionsUntil, summarize, technicals, type Bars, type PositionRow } from "./engine";
 
 // Wed 2026-12-02, 11:00 New York (16:00 UTC)
 const NOW = new Date("2026-12-02T16:00:00Z");
@@ -94,6 +94,11 @@ describe("fixing a closed trade to the real result", () => {
     expect(entryForResult(5000, 110, { pct: 8 })).toBeCloseTo(e, 9);
     expect(entryForResult(5000, 90, { pct: -12.5 })! * (1 - 0.125)).toBeCloseTo(90, 6);
     expect(entryForResult(5000, 110, { usd: -5000 })).toBeNull();
+  });
+  it("or the sale price moves when the price paid is the trusted one", () => {
+    const x = exitForResult(5000, 100, { usd: -120 })!;
+    expect((5000 / 100) * x - 5000).toBeCloseTo(-120, 6);
+    expect(exitForResult(5000, 100, { pct: 8 })).toBeCloseTo(108, 9);
   });
   it("several buys closed together share one factor", () => {
     const lots = [{ amount: 3000, entry: 100 }, { amount: 2000, entry: 105 }];

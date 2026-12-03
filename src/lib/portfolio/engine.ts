@@ -348,3 +348,9 @@ export function entryScaleForResult(lots: { amount: number; entry: number }[], e
   const proceedsAtCurrent = lots.reduce((a, l) => a + (l.amount / l.entry) * exit, 0);
   return proceedsAtCurrent / (invested + r);
 }
+/** Sale price that gives `result` when `amount` dollars were put in at `entry` (for when the price paid is the one you trust). */
+export function exitForResult(amount: number, entry: number, result: ResultInput): number | null {
+  const r = "usd" in result ? result.usd : (amount * result.pct) / 100;
+  if (!(amount > 0) || !(entry > 0) || amount + r <= 0) return null;
+  return (entry * (amount + r)) / amount;
+}
