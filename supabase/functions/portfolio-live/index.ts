@@ -15,6 +15,7 @@ import { consensusAmounts, type ConsensusAmounts } from "../_shared/earningsCons
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 import { cachedEarnings, issuerCalendarActuals, verifiedEarningsSession, type ReportedQuarter } from "../_shared/earningsFacts.ts";
 import { corsHeaders } from "../_shared/cors.ts";
+import { takeApi } from "../_shared/apiBudget.ts";
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
 const FINNHUB_KEY = Deno.env.get("FINNHUB_API_KEY") ?? "";
@@ -136,6 +137,7 @@ let nextEquiblesCall = 0;
 
 async function equiblesData(symbol: string, path: "guidance" | "analyst-estimates", params: Record<string,string>) {
   if (!EQUIBLES_KEY || Date.now() < nextEquiblesCall) return null;
+  if (!(await takeApi("equibles"))) return null; // 100 a day for the whole app
   const url = new URL("https://api.equibles.com/v1/stocks/" + encodeURIComponent(symbol) + "/" + path);
   url.search = new URLSearchParams(params).toString();
   const response = await fetch(url,{headers:{Authorization:"Bearer " + EQUIBLES_KEY},
