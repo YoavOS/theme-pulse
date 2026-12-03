@@ -1,0 +1,219 @@
+import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
+import { corsHeaders } from "../_shared/cors.ts";
+import { eq, ms, smartKeys, td } from "../_shared/smartSources.ts";
+import {
+  parseAnalysts, parseBrief, parseClusters, parseDarkDaily, parseDarkLevels, parseEvents, parseFlowLeaders, parseFundList, parseGamma,
+  parseInsiders, parseOwners, parseScreener, parseSectorFlows, parseShorts, parseSqueeze, parseUnusual, parseVolatility,
+} from "../_shared/smartParse.ts";
+import { nyNow } from "../_shared/usMarketDates.ts";
+import { lastFinishedSession } from "../_shared/fillLogic.ts";
+import { dueListKeys } from "../_shared/smartSchedule.ts";
+
+/**
+ * smart-money — who is behind a stock and where big money is going.
+ *   stock        { symbol }  → funds, insiders, short interest + float, options + dark pool, analysts, last earnings call, 8-K events
+ *                               (each part cached in smart_stocks for as long as it can change)
+ *   lists                    → every whole-market list (13F, insider clusters, squeeze, options flow, dark pool, gamma, breadth…)
+ *   refresh-lists            → background: refresh the lists that are due (Fill missing data)
+ *   sponsorship  { symbols } → background: Equibles screener for up to 1,600 stocks, 200 per request
+ *   short-interest           → background: FINRA short interest for the whole market (Massive), newest settlement
+ */
+// deno-lint-ignore-file no-explicit-any
+const SB_URL = Deno.env.get("SUPABASE_URL")!;
+const SB_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+const H = 3600_000, D = 24 * H;
+const dayAgo = (n: number) => new Date(Date.now() - n * D).toISOString().slice(0, 10);
+const symOk = (s: string) => /^[A-Z][A-Z0-9.-]{0,9}$/.test(s);
+
+// ---------------- one stock ----------------
+type Part = "owners" | "insiders" | "shorts" | "options" | "analysts" | "brief" | "events";
+/** How long each part stays fresh: fund filings are quarterly, insider filings daily, options change every session. */
+const TTL: Record<Part, number> = { owners: 21 * D, insiders: 1 * D, shorts: 3 * D, options: 12 * H, analysts: 3 * D, brief: 21 * D, events: 1 * D };
+const PARTS = Object.keys(TTL) as Part[];
+
+async function fetchPart(sym: string, part: Part): Promise<unknown | null> {
+  const s = encodeURIComponent(sym);
+  switch (part) {
+    case "owners": {
+      const [o, a] = await Promise.all([eq(`/stocks/${s}/institutional-ownership?periods=8`), eq(`/stocks/${s}/institutional-activity?limit=8`)]);
+      return o || a ? parseOwners(o, a) : null;
+    }
+    case "insiders": {
+      const [t, p] = await Promise.all([eq(`/stocks/${s}/insider-transactions?limit=60&startDate=${dayAgo(365)}`), eq(`/stocks/${s}/proposed-sales?limit=10&startDate=${dayAgo(120)}`)]);
+      return t || p ? parseInsiders(t, p, nyNow().date) : null;
+    }
+    case "shorts": {
+      const rows = await ms(`/stocks/v1/short-interest?ticker=${s}&limit=12&sort=settlement_date.desc`);
+      const fl = await ms(`/stocks/vX/float?ticker=${s}`);
+      return rows || fl ? parseShorts(rows, fl) : null;
+    }
+    case "options": {
+      const [v, l] = await Promise.all([td("options/volatility", { symbol: sym }), td("darkpool/levels", { symbol: sym, window: 20, limit: 8 })]);
+      return v || l ? { vol: v ? parseVolatility(v) : null, dark: l ? parseDarkLevels(l) : null } : null;
+    }
+    case "analysts": { const a = await td("fundamentals/analysts", { symbol: sym }); return a ? parseAnalysts(a) : null; }
+    case "brief": {
+      const [b, i] = await Promise.all([eq(`/stocks/${s}/earnings-briefs?limit=1`), eq(`/stocks/${s}/call-insights?limit=1`)]);
+      return b ? parseBrief(b, i) ?? { none: true } : null;
+    }
+    case "events": { const e = await ms(`/stocks/filings/8-K/vX/disclosures?ticker=${s}&limit=12&sort=filing_date.desc`); return e ? parseEvents(e) : null; }
+  }
+}
+
+async function stock(db: SupabaseClient, sym: string, want: Part[]) {
+  const { data: cached } = await db.from("smart_stocks").select("part, data, fetched_at").eq("symbol", sym);
+  const have = new Map(((cached ?? []) as { part: Part; data: unknown; fetched_at: string }[]).map((r) => [r.part, r]));
+  const due = want.filter((p) => { const c = have.get(p); return !c || Date.now() - Date.parse(c.fetched_at) > TTL[p]; });
+  const fresh = await Promise.all(due.map(async (p) => [p, await fetchPart(sym, p).catch(() => null)] as const));
+  const now = new Date().toISOString();
+  const save = fresh.filter(([, d]) => d != null).map(([part, data]) => ({ symbol: sym, part, data, fetched_at: now }));
+  if (save.length) await db.from("smart_stocks").upsert(save, { onConflict: "symbol,part" });
+  const out: Record<string, { data: unknown; fetchedAt: string; stale?: boolean } | null> = {};
+  for (const p of want) {
+    const f = fresh.find(([q]) => q === p)?.[1];
+    if (f != null) out[p] = { data: f, fetchedAt: now };
+    else if (have.get(p)) out[p] = { data: have.get(p)!.data, fetchedAt: have.get(p)!.fetched_at, stale: due.includes(p) };
+    else out[p] = null;
+  }
+  const [{ data: sp }, { data: si }] = await Promise.all([
+    db.from("sponsorship").select("*").eq("symbol", sym).maybeSingle(),
+    db.from("short_interest").select("settlement_date, short_interest, days_to_cover").eq("symbol", sym).order("settlement_date", { ascending: false }).limit(1),
+  ]);
+  return { ok: true, symbol: sym, parts: out, sponsorship: sp ?? null, shortLatest: (si ?? [])[0] ?? null, keys: smartKeys() };
+}
+
+// ---------------- whole-market lists ----------------
+type ListKey = "funds-top-buys" | "funds-new-positions" | "funds-most-new-holders" | "funds-sector-flows" | "insider-clusters" | "squeeze"
+  | "flow-bullish" | "flow-bearish" | "flow-sectors" | "options-unusual" | "darkpool-daily" | "gamma-spy" | "gamma-qqq" | "breadth" | "themes" | "short-volume";
+/** How to fetch each list; when each is due lives in _shared/smartSchedule.ts. */
+const LISTS: { key: ListKey; get: () => Promise<{ data: unknown; asOf: string | null } | null> }[] = [
+  { key: "funds-top-buys", get: async () => { const j = await eq("/13f/market-activity?bucket=top-buys&limit=100", true); return j && { data: parseFundList(j), asOf: j.reportDate ?? null }; } },
+  { key: "funds-new-positions", get: async () => { const j = await eq("/13f/market-activity?bucket=new-positions&limit=100", true); return j && { data: parseFundList(j), asOf: j.reportDate ?? null }; } },
+  { key: "funds-most-new-holders", get: async () => { const j = await eq("/13f/most-held?sort=filersDelta&limit=100", true); return j && { data: parseFundList(j), asOf: j.reportDate ?? null }; } },
+  { key: "funds-sector-flows", get: async () => { const j = await eq("/13f/flows?groupBy=sector", true); return j && { data: parseSectorFlows(j), asOf: j.reportDate ?? null }; } },
+  { key: "insider-clusters", get: async () => { const j = await eq("/insider-sentiment-scores?clusterBuysOnly=true&limit=200", true); return j && { data: parseClusters(j), asOf: nyNow().date }; } },
+  { key: "squeeze", get: async () => { const j = await eq("/short-squeeze-scores?limit=200&minMarketCap=300000000", true); return j && { data: parseSqueeze(j), asOf: j.settlementDate ?? null }; } },
+  { key: "flow-bullish", get: async () => { const j = await td("options/flow/leaders", { direction: "bullish", limit: 100 }, true); return j && { data: parseFlowLeaders(j), asOf: j.meta?.date ?? null }; } },
+  { key: "flow-bearish", get: async () => { const j = await td("options/flow/leaders", { direction: "bearish", limit: 100 }, true); return j && { data: parseFlowLeaders(j), asOf: j.meta?.date ?? null }; } },
+  { key: "flow-sectors", get: async () => { const j = await td("options/flow/leaders", { by: "sector", limit: 20 }, true); return j && { data: parseFlowLeaders(j), asOf: j.meta?.date ?? null }; } },
+  { key: "options-unusual", get: async () => { const j = await td("options/unusual", { limit: 200, min_premium: 250000 }, true); return j && { data: parseUnusual(j), asOf: j.meta?.date ?? null }; } },
+  { key: "darkpool-daily", get: async () => { const j = await td("darkpool/daily", { limit: 200 }, true); return j && { data: parseDarkDaily(j), asOf: j.meta?.date ?? null }; } },
+  { key: "gamma-spy", get: async () => { const j = await td("options/exposure", { symbol: "SPY", limit: 1 }, true); return j?.data && { data: parseGamma(j), asOf: j.data.date ?? null }; } },
+  { key: "gamma-qqq", get: async () => { const j = await td("options/exposure", { symbol: "QQQ", limit: 1 }, true); return j && { data: parseGamma(j), asOf: j.data?.date ?? null }; } },
+  { key: "breadth", get: async () => { const j = await td("market/breadth", {}, true); return j?.data && { data: { up: j.data.up, down: j.data.down, total: j.data.total, strongUp: j.data.strong_up, strongDown: j.data.strong_down, equalWeight: j.data.equal_weight_change_pct, capWeight: j.data.cap_weight_change_pct }, asOf: String(j.meta?.as_of ?? "").slice(0, 10) || null }; } },
+  { key: "themes", get: async () => {
+    const j = await td("market/sectors", { type: "theme", limit: 50 }, true);
+    const rows = ((j?.data ?? []) as any[]).map((t) => ({ name: t.name, basket: t.basket ?? [], change: t.change_pct ?? null, w1: t.return_1w_pct ?? null, m1: t.return_1m_pct ?? null, m3: t.return_3m_pct ?? null, ytd: t.return_ytd_pct ?? null, up: t.members_up ?? null, down: t.members_down ?? null }));
+    return rows.length ? { data: { rows }, asOf: j.meta?.date ?? null } : null;
+  } },
+  { key: "short-volume", get: async () => shortVolume() },
+];
+
+/** Whole-market short-volume ratio for the last session (Massive, one request), plus the per-stock ratios. */
+async function shortVolume() {
+  const date = lastFinishedSession();
+  const j = await ms(`/stocks/v1/short-volume?date=${date}&limit=50000`, true);
+  const rows = (j?.results ?? []) as { ticker: string; short_volume: number; total_volume: number }[];
+  if (!rows.length) return null;
+  let sv = 0, tv = 0;
+  const by: Record<string, number> = {};
+  for (const r of rows) { if (r.total_volume > 0) { sv += r.short_volume; tv += r.total_volume; if (r.total_volume >= 200_000) by[r.ticker] = Math.round((r.short_volume / r.total_volume) * 1000) / 10; } }
+  return { data: { date, marketRatio: tv ? Math.round((sv / tv) * 1000) / 10 : null, bySymbol: by }, asOf: date };
+}
+
+async function lists(db: SupabaseClient) {
+  const { data } = await db.from("smart_lists").select("key, data, as_of, fetched_at");
+  return { ok: true, lists: Object.fromEntries(((data ?? []) as any[]).map((r) => [r.key, { data: r.data, asOf: r.as_of, fetchedAt: r.fetched_at }])), keys: smartKeys() };
+}
+
+async function dueLists(db: SupabaseClient) {
+  const { data } = await db.from("smart_lists").select("key, as_of, fetched_at");
+  return dueListKeys((data ?? []) as any[], smartKeys());
+}
+
+async function refreshLists(db: SupabaseClient) {
+  const started = Date.now();
+  const due = await dueLists(db);
+  const done: string[] = [], failed: string[] = [];
+  for (const key of due) {
+    if (Date.now() - started > 50_000) break;
+    const r = await LISTS.find((l) => l.key === key)!.get().catch(() => null);
+    if (!r) { failed.push(key); continue; }
+    await db.from("smart_lists").upsert({ key, data: r.data, as_of: r.asOf, fetched_at: new Date().toISOString() }, { onConflict: "key" });
+    done.push(key);
+  }
+  return { ok: true, done, failed, left: due.length - done.length - failed.length, ms: Date.now() - started };
+}
+
+// ---------------- sponsorship for the RS list ----------------
+async function sponsorship(db: SupabaseClient, symbols: string[]) {
+  const started = Date.now();
+  const list = [...new Set(symbols.map((s) => s.toUpperCase()).filter(symOk))].slice(0, 800);
+  let saved = 0, asked = 0; const notFound: string[] = [];
+  for (let i = 0; i < list.length; i += 200) {
+    if (Date.now() - started > 50_000) break;
+    const chunk = list.slice(i, i + 200);
+    const j = await eq(`/screener/stocks?tickers=${encodeURIComponent(chunk.join(","))}&limit=200`, true);
+    if (!j) break;
+    asked += chunk.length;
+    const { rows, notFound: nf } = parseScreener(j);
+    notFound.push(...nf);
+    const now = new Date().toISOString();
+    // stocks Equibles doesn't cover get an empty row, so they aren't asked again every day
+    const empty = chunk.filter((s) => !rows.some((r) => r.symbol === s)).map((symbol) => ({ symbol, fetched_at: now }));
+    const { error } = await db.from("sponsorship").upsert([...rows.map((r) => ({ ...r, fetched_at: now })), ...empty], { onConflict: "symbol" });
+    if (!error) saved += rows.length;
+  }
+  return { ok: true, asked, saved, notFound: notFound.length, ms: Date.now() - started };
+}
+
+// ---------------- short interest for the whole market ----------------
+async function shortInterest(db: SupabaseClient) {
+  const started = Date.now();
+  const head = await ms("/stocks/v1/short-interest?limit=1&sort=settlement_date.desc", true);
+  const date: string | undefined = head?.results?.[0]?.settlement_date;
+  if (!date) return { ok: true, saved: 0, note: "no answer" };
+  const { count } = await db.from("short_interest").select("symbol", { count: "exact", head: true }).eq("settlement_date", date);
+  if ((count ?? 0) > 1000) return { ok: true, date, saved: 0, note: "already saved" };
+  let url: string | null = `/stocks/v1/short-interest?settlement_date=${date}&limit=50000`, saved = 0, pages = 0;
+  while (url && pages < 4 && Date.now() - started < 100_000) {
+    const j = await ms(url, true, 60_000);
+    if (!j) break;
+    pages++;
+    const rows = ((j.results ?? []) as any[]).filter((r) => r.ticker && r.short_interest != null)
+      .map((r) => ({ symbol: String(r.ticker).toUpperCase(), settlement_date: r.settlement_date, short_interest: Math.round(r.short_interest), avg_daily_volume: r.avg_daily_volume != null ? Math.round(r.avg_daily_volume) : null, days_to_cover: r.days_to_cover ?? null }));
+    for (let i = 0; i < rows.length; i += 1000) { const { error } = await db.from("short_interest").upsert(rows.slice(i, i + 1000), { onConflict: "symbol,settlement_date" }); if (!error) saved += Math.min(1000, rows.length - i); }
+    url = j.next_url ?? null;
+  }
+  // keep a year
+  await db.from("short_interest").delete().lt("settlement_date", dayAgo(400));
+  return { ok: true, date, saved, pages, ms: Date.now() - started };
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+  const db = createClient(SB_URL, SB_KEY);
+  try {
+    const body = await req.json().catch(() => ({})) as { action?: string; symbol?: string; parts?: string[]; symbols?: string[] };
+    const action = body.action ?? "lists";
+    let result: unknown;
+    if (action === "stock") {
+      const sym = String(body.symbol ?? "").toUpperCase();
+      if (!symOk(sym)) return json({ ok: false, error: "bad symbol" }, 400);
+      const want = (body.parts?.length ? body.parts.filter((p) => (PARTS as string[]).includes(p)) : PARTS) as Part[];
+      return json(await stock(db, sym, want));
+    }
+    if (action === "lists") return json(await lists(db));
+    if (action === "refresh-lists") result = await refreshLists(db);
+    else if (action === "sponsorship") result = await sponsorship(db, body.symbols ?? []);
+    else if (action === "short-interest") result = await shortInterest(db);
+    else return json({ ok: false, error: "unknown action" }, 400);
+    console.log("smart-money " + action + " " + JSON.stringify(result));
+    return json(result);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.error("smart-money", msg);
+    return json({ ok: false, error: msg, setupNeeded: /smart_|sponsorship|short_interest|share_float|does not exist|schema cache/i.test(msg) }, 500);
+  }
+});

@@ -11,6 +11,7 @@ export interface FillGaps {
   industry: number; industryReady: number; stage: number; stageReady: number;
   longRecord: number; longRecordReady: number; noAnnualFilings: number;
   prices: number; pricesReady: number; marketSessions: number;
+  smartLists?: number; sponsorship?: number; sponsorshipReady?: number; shortInterest?: number;
 }
 export interface FillTask { id: string; fn: string; body: Record<string, unknown>; label: string }
 export interface FillUsage { today: number; minute: number; limit: { minute?: number; bgMinute?: number; day?: number; bgDay?: number } }
@@ -29,6 +30,7 @@ export interface FillState {
 export const TASK_GAP: Record<string, keyof FillGaps> = {
   "earnings-bulk": "nextEarnings", "earnings-each": "nextEarningsReady", "last-sec": "lastEarningsReady", sessions: "marketSessions",
   prices: "pricesReady", industry: "industryReady", stages: "stageReady", "long-record": "longRecordReady",
+  "smart-lists": "smartLists", sponsorship: "sponsorshipReady", "short-interest": "shortInterest",
 };
 
 let state: FillState = { running: false, stopping: false, phase: "idle", current: null, plan: null, start: null, log: [], error: null, startedAt: null };
@@ -62,6 +64,9 @@ export function describeResult(id: string, r: Record<string, unknown> | null): s
     case "stages": return `${n("staged")} of ${n("asked")} stocks got a stage`;
     case "industry": { const ran = r.ran as { stage1?: { done?: number }; ai?: { done?: number } } | undefined; return `${(ran?.stage1?.done ?? 0) + (ran?.ai?.done ?? 0)} companies classified`; }
     case "long-record": return `${n("saved")} companies scored`;
+    case "smart-lists": { const d = (r.done as string[] | undefined)?.length ?? 0, f = (r.failed as string[] | undefined)?.length ?? 0; return `${d} list(s) updated${f ? ` · ${f} not answered (allowance or provider)` : ""}`; }
+    case "sponsorship": return `${n("saved")} of ${n("asked")} stocks got fund and short numbers`;
+    case "short-interest": return r.note === "already saved" ? `short interest for ${r.date} already saved` : `${n("saved")} stocks' short interest saved${r.date ? ` (settled ${r.date})` : ""}`;
     default: return "done";
   }
 }
