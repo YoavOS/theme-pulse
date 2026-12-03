@@ -1,4 +1,4 @@
-import type { ClusterRow, DarkDay, FlowRow, FundListRow, Gamma, SectorFlow, SqueezeRow, UnusualRow } from "../../supabase/functions/_shared/smartParse";
+import type { ClusterRow, DarkDay, FamousFund, FlowRow, FundListRow, Gamma, IpoRow, MoverRow, SectorFlow, SqueezeRow, UnusualRow } from "../../supabase/functions/_shared/smartParse";
 import { fundView, type Sponsor } from "./sponsorship";
 
 /**
@@ -24,9 +24,12 @@ export interface SmartLists {
   breadth?: SavedList<{ up: number; down: number; total: number; strongUp: number; strongDown: number; equalWeight: number | null; capWeight: number | null }>;
   themes?: SavedList<{ rows: ThemeRow[] }>;
   "short-volume"?: SavedList<{ date: string; marketRatio: number | null; bySymbol: Record<string, number> }>;
+  ipos?: SavedList<{ rows: IpoRow[] }>;
+  "funds-famous"?: SavedList<{ rows: FamousFund[] }>;
+  movers?: SavedList<{ rows: MoverRow[] }>;
 }
 export interface ThemeRow { name: string; basket: string[]; change: number | null; w1: number | null; m1: number | null; m3: number | null; ytd: number | null; up: number | null; down: number | null }
-export interface RsInfo { rating: number | null; company: string | null; industry: string | null }
+export interface RsInfo { rating: number | null; company: string | null; industry: string | null; price?: number | null; r1m?: number | null }
 
 export type SignalKind = "funds" | "insiders" | "options" | "squeeze" | "darkpool";
 export interface Signal { kind: SignalKind; tone: "up" | "down" | "watch"; text: string }
@@ -126,4 +129,42 @@ export function marketLines(l: SmartLists): { key: string; tone: "up" | "down" |
 export function sectorBars(rows: { name: string; net: number }[]) {
   const max = Math.max(1, ...rows.map((r) => Math.abs(r.net)));
   return rows.map((r) => ({ ...r, w: Math.abs(r.net) / max }));
+}
+
+// ---------- Squeeze watch ----------
+const pctOf = (v: number | null) => (v == null ? null : Math.abs(v) <= 1 ? v * 100 : v);
+export interface SqueezeView { symbol: string; rs: RsInfo | null; score: number | null; shortPct: number | null; daysToCover: number | null; change: number | null; why: string }
+/** Heavily shorted stocks that are also strong: short sellers buying back into a rising stock is what makes a squeeze. */
+export function squeezeWatch(rows: SqueezeRow[], rs: Map<string, RsInfo>, minRs: number): SqueezeView[] {
+  return rows.map((r) => {
+    const info = rs.get(r.symbol) ?? null, sp = pctOf(r.shortPct), ch = pctOf(r.siChangePct);
+    const parts = [sp != null ? `${sp.toFixed(0)}% of shares sold short` : "", r.daysToCover != null ? `${r.daysToCover.toFixed(1)} days to cover` : "",
+      ch != null ? (ch > 5 ? "shorts still adding" : ch < -5 ? "shorts already covering" : "short count steady") : ""].filter(Boolean);
+    return { symbol: r.symbol, rs: info, score: r.score, shortPct: sp, daysToCover: r.daysToCover, change: ch, why: parts.join(" · ") };
+  }).filter((x) => (x.rs?.rating ?? 0) >= minRs).sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || (b.rs?.rating ?? 0) - (a.rs?.rating ?? 0));
+}
+
+// ---------- IPO lab ----------
+export interface IpoView extends IpoRow { days: number; lockup: string; lockupIn: number; vsIpo: number | null; rs: RsInfo | null }
+const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T12:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
+const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / 864e5);
+/** IPOs of the last ~14 months with how they've done since listing and when the usual 180-day lock-up ends. */
+export function ipoLab(rows: IpoRow[], rs: Map<string, RsInfo>, today: string): IpoView[] {
+  return rows.filter((r) => r.listed <= today).map((r) => {
+    const info = rs.get(r.symbol) ?? null, lockup = addDays(r.listed, 180);
+    return { ...r, days: daysBetween(r.listed, today), lockup, lockupIn: daysBetween(today, lockup), vsIpo: r.price && info?.price ? (info.price / r.price - 1) * 100 : null, rs: info };
+  });
+}
+
+// ---------- Fund tracker ----------
+export interface Agreement { symbol: string; funds: string[]; buying: string[]; rs: RsInfo | null }
+/** Stocks held or bought by more than one of the tracked funds. */
+export function fundAgreement(funds: FamousFund[], rs: Map<string, RsInfo>): Agreement[] {
+  const m = new Map<string, Agreement>();
+  for (const f of funds) {
+    for (const h of f.top) { const a = m.get(h.symbol) ?? { symbol: h.symbol, funds: [], buying: [], rs: rs.get(h.symbol) ?? null }; if (!a.funds.includes(f.name)) a.funds.push(f.name); m.set(h.symbol, a); }
+    for (const b of f.buys) { const a = m.get(b.symbol) ?? { symbol: b.symbol, funds: [], buying: [], rs: rs.get(b.symbol) ?? null }; if (!a.buying.includes(f.name)) a.buying.push(f.name); m.set(b.symbol, a); }
+  }
+  return [...m.values()].filter((a) => new Set([...a.funds, ...a.buying]).size >= 2 || (a.buying.length > 0 && (a.rs?.rating ?? 0) >= 80))
+    .sort((a, b) => new Set([...b.funds, ...b.buying]).size - new Set([...a.funds, ...a.buying]).size || (b.rs?.rating ?? 0) - (a.rs?.rating ?? 0));
 }

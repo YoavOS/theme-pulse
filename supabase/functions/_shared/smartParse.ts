@@ -202,3 +202,35 @@ export interface FilingEvent { date: string; category: string; detail: string | 
 export function parseEvents(v: J): FilingEvent[] {
   return arr(v?.results).map((r) => ({ date: day(r.filing_date)!, category: str(r.secondary_category) ?? str(r.primary_category) ?? "other", detail: str(r.tertiary_category), text: str(r.supporting_text), url: str(r.filing_url) })).filter((e) => e.date);
 }
+
+// ---------- IPOs (Massive) ----------
+export interface IpoRow { symbol: string; name: string | null; listed: string; price: number | null; size: number | null; exchange: string | null }
+/** Common-stock IPOs that have listed (SPAC units, rights and warrants left out). */
+export function parseIpos(v: J): IpoRow[] {
+  return arr(v?.results)
+    .filter((r) => str(r.ticker) && day(r.listing_date) && (str(r.security_type) ?? "CS") === "CS" && !/withdrawn|postponed|rumor/i.test(str(r.ipo_status) ?? ""))
+    .map((r) => ({ symbol: String(r.ticker).toUpperCase(), name: str(r.issuer_name), listed: day(r.listing_date)!, price: num(r.final_issue_price), size: num(r.total_offer_size), exchange: str(r.primary_exchange) }))
+    .sort((a, b) => b.listed.localeCompare(a.listed));
+}
+
+// ---------- well-known funds (Tradytics disclosures) ----------
+export interface FundMoveRow { symbol: string; weight: number | null; change: string | null; sharesChange: number | null }
+export interface FamousFund {
+  slug: string; name: string; manager: string | null; quarter: string | null; value: number | null; positions: number | null;
+  cagr: number | null; cagrSpy: number | null; r1y: number | null; r3y: number | null; maxDd: number | null; years: number | null;
+  top: FundMoveRow[]; buys: FundMoveRow[]; sells: FundMoveRow[];
+}
+const moves = (a: unknown): FundMoveRow[] => arr(a).filter((x) => str(x.symbol)).map((x) => ({ symbol: String(x.symbol).toUpperCase(), weight: num(x.weight), change: str(x.change), sharesChange: num(x.shares_change) }));
+export function parseFamousFunds(v: J): FamousFund[] {
+  return arr(v?.data).filter((f) => str(f.slug)).map((f) => ({
+    slug: String(f.slug), name: str(f.name) ?? String(f.slug), manager: str(f.manager), quarter: day(f.quarter), value: num(f.value_usd), positions: num(f.positions),
+    cagr: num(f.cagr), cagrSpy: num(f.cagr_spy), r1y: num(f.return_1y), r3y: num(f.return_3y), maxDd: num(f.max_drawdown), years: num(f.years),
+    top: moves(f.top_holdings), buys: moves(f.top_buys), sells: moves(f.top_sells),
+  }));
+}
+
+// ---------- today's movers explained (Tradytics insights) ----------
+export interface MoverRow { symbol: string; name: string | null; title: string | null; summary: string | null; time: string | null }
+export function parseMovers(v: J): MoverRow[] {
+  return arr(v?.data).filter((r) => str(r.symbol)).map((r) => ({ symbol: String(r.symbol).toUpperCase(), name: str(r.name), title: str(r.title), summary: str(r.summary), time: str(r.time) }));
+}

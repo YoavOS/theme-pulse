@@ -11,6 +11,7 @@ import { getStockBars } from "@/lib/stockBars";
 import type { StockSheetRequest } from "@/lib/chart";
 import { priceSource } from "@/lib/portfolio/engine";
 import { WhoIsBehind, WhoStats } from "@/components/stock/WhoIsBehind";
+import { StockTimeline } from "@/components/stock/StockTimeline";
 import { hasReportedEarnings, bellText, nextEarnings, pastReports, technicals, type Bars, type Context, type EarnRow, type NewsItem, type Quote } from "@/lib/portfolio/engine";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -155,6 +156,7 @@ export function StockSheetHost({ req, onClose }: { req: StockSheetRequest; onClo
               : <p className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground"><Loader2 size={15} className="animate-spin" />{state === "downloading" ? "Downloading 5 years of daily prices (first time only)…" : "Loading…"}</p>}
 
             <PanelBoundary key={`who-${symbol}`}><WhoIsBehind symbol={symbol} price={price} onDarkLevels={onDark} /></PanelBoundary>
+            <PanelBoundary key={`tl-${symbol}`}><StockTimeline symbol={symbol} reports={reports} bars={bars} /></PanelBoundary>
 
             <section>
               <h3 className="mb-2 text-sm font-semibold">Earnings</h3>

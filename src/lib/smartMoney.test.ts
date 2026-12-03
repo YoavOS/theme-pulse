@@ -36,3 +36,32 @@ describe("smart money page", () => {
     expect(m.find((x) => x.key === "flow")).toBeTruthy();
   });
 });
+
+import { fundAgreement, ipoLab, squeezeWatch } from "./smartMoney";
+import { parseFamousFunds, parseIpos } from "../../supabase/functions/_shared/smartParse";
+import funds from "./__fixtures__/smart/td-funds.json";
+describe("squeeze watch, IPO lab, fund tracker", () => {
+  it("squeeze watch keeps strong stocks and explains them", () => {
+    const rs = new Map([["AAA", { rating: 90, company: "A", industry: null }], ["BBB", { rating: 40, company: "B", industry: null }]]);
+    const v = squeezeWatch([{ symbol: "AAA", score: 80, shortPct: 0.22, daysToCover: 6.5, siChangePct: -0.12 }, { symbol: "BBB", score: 95, shortPct: 0.3, daysToCover: 9, siChangePct: 0.1 }], rs, 70);
+    expect(v.map((x) => x.symbol)).toEqual(["AAA"]);
+    expect(v[0].why).toBe("22% of shares sold short · 6.5 days to cover · shorts already covering");
+  });
+  it("IPOs: listed common stock only, lock-up and return since the IPO price", () => {
+    const rows = parseIpos({ results: [
+      { ticker: "NEWX", listing_date: "2026-07-01", security_type: "CS", ipo_status: "history", final_issue_price: 20, issuer_name: "New X" },
+      { ticker: "SPAU", listing_date: "2026-07-01", security_type: "SP", ipo_status: "history" },
+      { ticker: "PEND", listing_date: null, security_type: "CS", ipo_status: "pending" },
+    ] });
+    expect(rows.map((r) => r.symbol)).toEqual(["NEWX"]);
+    const v = ipoLab(rows, new Map([["NEWX", { rating: 95, company: "New X", industry: null, price: 30 }]]), "2026-12-04");
+    expect(v[0]).toMatchObject({ days: 156, lockup: "2026-12-28", lockupIn: 24, vsIpo: 50 });
+  });
+  it("fund tracker finds where funds agree", () => {
+    const f = parseFamousFunds(funds);
+    expect(f.length).toBeGreaterThan(3);
+    expect(f[0].top[0].symbol).toBe("PSX");
+    const a = fundAgreement(f, new Map());
+    for (const x of a) expect(new Set([...x.funds, ...x.buying]).size).toBeGreaterThanOrEqual(2);
+  });
+});

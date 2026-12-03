@@ -25,6 +25,9 @@ export const LIST_SCHEDULE: { key: string; every: Every; source: Source }[] = [
   { key: "breadth", every: "session", source: "tradytics" },
   { key: "themes", every: "session", source: "tradytics" },
   { key: "short-volume", every: "session", source: "massive" },
+  { key: "ipos", every: "3days", source: "massive" },
+  { key: "funds-famous", every: "week", source: "tradytics" },
+  { key: "movers", every: "session", source: "tradytics" },
 ];
 
 const H = 3600_000, D = 24 * H;
