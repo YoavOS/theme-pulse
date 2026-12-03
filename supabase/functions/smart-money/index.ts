@@ -11,8 +11,10 @@ import { dueListKeys } from "../_shared/smartSchedule.ts";
 
 /**
  * smart-money — who is behind a stock and where big money is going.
- *   stock        { symbol }  → funds, insiders, short interest + float, options + dark pool, analysts, last earnings call, 8-K events
- *                               (each part cached in smart_stocks for as long as it can change)
+ *   stock        { symbol, parts? } → funds, insiders, short interest + float, options + dark pool, analysts, last earnings call, 8-K events
+ *                               (each part cached in smart_stocks for as long as it can change; every saved part is
+ *                               returned, only `parts` are fetched when missing or old — the panel asks for the
+ *                               Tradytics parts only when they are opened, since Tradytics allows 50 a day)
  *   lists                    → every whole-market list (13F, insider clusters, squeeze, options flow, dark pool, gamma, breadth…)
  *   refresh-lists            → background: refresh the lists that are due (Fill missing data)
  *   sponsorship  { symbols } → background: Equibles screener for up to 1,600 stocks, 200 per request
@@ -29,7 +31,7 @@ const symOk = (s: string) => /^[A-Z][A-Z0-9.-]{0,9}$/.test(s);
 // ---------------- one stock ----------------
 type Part = "owners" | "insiders" | "shorts" | "options" | "analysts" | "brief" | "events";
 /** How long each part stays fresh: fund filings are quarterly, insider filings daily, options change every session. */
-const TTL: Record<Part, number> = { owners: 21 * D, insiders: 1 * D, shorts: 3 * D, options: 12 * H, analysts: 3 * D, brief: 21 * D, events: 1 * D };
+const TTL: Record<Part, number> = { owners: 21 * D, insiders: 2 * D, shorts: 3 * D, options: 12 * H, analysts: 3 * D, brief: 21 * D, events: 1 * D };
 const PARTS = Object.keys(TTL) as Part[];
 
 async function fetchPart(sym: string, part: Part): Promise<unknown | null> {
@@ -61,10 +63,12 @@ async function fetchPart(sym: string, part: Part): Promise<unknown | null> {
   }
 }
 
-async function stock(db: SupabaseClient, sym: string, want: Part[]) {
+/** Returns every part that is saved; fetches only the parts in `fetchParts` that are missing or old. */
+async function stock(db: SupabaseClient, sym: string, fetchParts: Part[]) {
+  const want = PARTS;
   const { data: cached } = await db.from("smart_stocks").select("part, data, fetched_at").eq("symbol", sym);
   const have = new Map(((cached ?? []) as { part: Part; data: unknown; fetched_at: string }[]).map((r) => [r.part, r]));
-  const due = want.filter((p) => { const c = have.get(p); return !c || Date.now() - Date.parse(c.fetched_at) > TTL[p]; });
+  const due = fetchParts.filter((p) => { const c = have.get(p); return !c || Date.now() - Date.parse(c.fetched_at) > TTL[p]; });
   const fresh = await Promise.all(due.map(async (p) => [p, await fetchPart(sym, p).catch(() => null)] as const));
   const now = new Date().toISOString();
   const save = fresh.filter(([, d]) => d != null).map(([part, data]) => ({ symbol: sym, part, data, fetched_at: now }));
