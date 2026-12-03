@@ -120,7 +120,7 @@ export default function Portfolio() {
         onAddMore={(sym) => { setPrefill(sym); setAddOpen(true); }} onCloseAll={setClosingAll} onDeleteAll={setDeletingAll} />
       <CloseAllDialog open={!!closingAll} onOpenChange={(o) => !o && setClosingAll(null)} symbol={closingAll} lots={p.rows.filter((r) => r.status === "open" && r.symbol === closingAll)}
         price={closingAll ? p.holdings.find((h) => h.symbol === closingAll)?.price ?? null : null}
-        onClose={async (sym, price, date, note) => { const ok = await p.closeSymbol(sym, price, date, note); if (ok) setOpen(null); return ok; }} />
+        onClose={async (sym, price, date, note, scale) => { const ok = await p.closeSymbol(sym, price, date, note, scale); if (ok) setOpen(null); return ok; }} />
       <AlertDialog open={!!deletingAll} onOpenChange={(o) => !o && setDeletingAll(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -135,7 +135,7 @@ export default function Portfolio() {
       </AlertDialog>
       <PositionDialog open={addOpen} onOpenChange={setAddOpen} prefill={prefill ? { symbol: prefill } : undefined} onSave={(np) => p.add(np)} />
       <PositionDialog open={!!edit} onOpenChange={(o) => !o && setEdit(null)} row={edit}
-        onSave={(np, stop) => p.update(edit!.id, { entry_price: np.entry_price, shares: np.shares, entry_date: np.entry_date, initial_stop: np.initial_stop, stop, target: np.target, setup: np.setup, notes: np.notes })} />
+        onSave={(np, stop, exit) => p.update(edit!.id, { entry_price: np.entry_price, shares: np.shares, entry_date: np.entry_date, initial_stop: np.initial_stop, stop, target: np.target, setup: np.setup, notes: np.notes, ...(exit ?? {}) })} />
       <SellDialog open={!!selling} onOpenChange={(o) => !o && setSelling(null)} row={selling} price={selling ? p.holdings.find((h) => h.symbol === selling.symbol)?.price ?? null : null} onSell={p.sell} />
       <AlertDialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)}>
         <AlertDialogContent>

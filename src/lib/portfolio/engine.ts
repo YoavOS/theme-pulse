@@ -329,3 +329,22 @@ export function headline(s: Summary, warnSessions = 5): string {
     : soon.length > 1 ? `; ${soon.length} report within ${warnSessions} sessions` : "";
   return `${s.positions} position${s.positions === 1 ? "" : "s"}, ${pnl}${tail}`;
 }
+
+// ── Fixing a closed trade to the broker's real result ──
+// The dollars put in and the sale price stay; the price paid moves so the record shows the real result.
+// (The fill on the way in matters more than the one on the way out, and it can't flatter the record.)
+export type ResultInput = { usd: number } | { pct: number };
+/** Price paid that gives `result` when `amount` dollars were put in and the stock was sold at `exit`. */
+export function entryForResult(amount: number, exit: number, result: ResultInput): number | null {
+  const r = "usd" in result ? result.usd : (amount * result.pct) / 100;
+  if (!(amount > 0) || !(exit > 0) || amount + r <= 0) return null;
+  return (amount * exit) / (amount + r);
+}
+/** Several buys sold at one price: one factor for every price paid (each buy keeps its dollars) so the total result is `result`. */
+export function entryScaleForResult(lots: { amount: number; entry: number }[], exit: number, result: ResultInput): number | null {
+  const invested = lots.reduce((a, l) => a + l.amount, 0);
+  const r = "usd" in result ? result.usd : (invested * result.pct) / 100;
+  if (!(invested > 0) || !(exit > 0) || invested + r <= 0 || lots.some((l) => !(l.entry > 0))) return null;
+  const proceedsAtCurrent = lots.reduce((a, l) => a + (l.amount / l.entry) * exit, 0);
+  return proceedsAtCurrent / (invested + r);
+}

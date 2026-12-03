@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alertsFor, buildHoldings, closedStats, closedTrades, headline, nextEarnings, pastReports, sessionsUntil, summarize, technicals, type Bars, type PositionRow } from "./engine";
+import { alertsFor, buildHoldings, closedStats, closedTrades, entryForResult, entryScaleForResult, headline, nextEarnings, pastReports, sessionsUntil, summarize, technicals, type Bars, type PositionRow } from "./engine";
 
 // Wed 2026-12-02, 11:00 New York (16:00 UTC)
 const NOW = new Date("2026-12-02T16:00:00Z");
@@ -82,5 +82,24 @@ describe("technicals and alerts", () => {
     const kinds = alertsFor(h, t, null, null, 5, NOW).map((x) => x.kind);
     expect(kinds).toContain("stop");
     expect(kinds).toContain("below50");
+  });
+});
+
+describe("fixing a closed trade to the real result", () => {
+  it("one buy: dollars and sale price stay, the price paid moves", () => {
+    // $5,000 in, sold at 110, the broker says +$400 → paid 110 × 5000 / 5400
+    const e = entryForResult(5000, 110, { usd: 400 })!;
+    expect(e).toBeCloseTo(101.8519, 3);
+    expect((5000 / e) * 110 - 5000).toBeCloseTo(400, 6);
+    expect(entryForResult(5000, 110, { pct: 8 })).toBeCloseTo(e, 9);
+    expect(entryForResult(5000, 90, { pct: -12.5 })! * (1 - 0.125)).toBeCloseTo(90, 6);
+    expect(entryForResult(5000, 110, { usd: -5000 })).toBeNull();
+  });
+  it("several buys closed together share one factor", () => {
+    const lots = [{ amount: 3000, entry: 100 }, { amount: 2000, entry: 105 }];
+    const k = entryScaleForResult(lots, 110, { usd: 300 })!;
+    const total = lots.reduce((a, l) => a + (l.amount / (l.entry * k)) * 110 - l.amount, 0);
+    expect(total).toBeCloseTo(300, 6);
+    expect(entryScaleForResult(lots, 110, { pct: 6 })).toBeCloseTo(k, 9);
   });
 });

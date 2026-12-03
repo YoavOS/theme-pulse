@@ -125,3 +125,5 @@ Calendar and Table share one lazy preview. Hover the logo or ticker for six quar
 - Chart view engine (Dec 3): ProChart now runs on TradingView Lightweight Charts 4.2.3 (package.json; node_modules/lightweight-charts + fancy-canvas copied to the PC — run `npm install` once some day to record it in package-lock). Drawings are an SVG layer kept in step every frame; horizontal lines and AVWAP are native price lines/series. Backup: local/chart-engine-backup-20261203.
 
 - Drawing settings (Dec 3): src/components/chart/DrawingSettings.tsx — floating toolbar and TradingView-style settings window for chart drawings. Backup: local/drawing-settings-backup-20261203.
+
+- Closed trades — real result (Dec 3): Edit (closed trade), Close and Close position dialogs take the broker's result in $ or %; the price paid is worked out from it (amount invested and sale price stay). engine.ts entryForResult / entryScaleForResult. Backup: local/result-fix-backup-20261203.

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { isTradingDay, nyNow, prevTradingDay, type Bars, type PositionRow } from "@/lib/portfolio/engine";
+import { entryForResult, entryScaleForResult, isTradingDay, nyNow, prevTradingDay, type Bars, type PositionRow, type ResultInput } from "@/lib/portfolio/engine";
 import { supabase } from "@/integrations/supabase/client";
 import { TradingDatePicker } from "./TradingDatePicker";
 
@@ -11,15 +11,47 @@ import type { NewPosition } from "@/hooks/usePortfolio";
 const field = "w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm outline-none focus:border-primary";
 const lbl = "mb-1 block text-xs text-muted-foreground";
 const numOrNull = (s: string) => (s.trim() === "" || !Number.isFinite(Number(s)) ? null : Number(s));
+const money = (v: number) => `${v >= 0 ? "+" : "−"}$${Math.abs(v).toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+
+/**
+ * "What the broker shows": the real result of a sale, in dollars or %. When filled in, the price paid is
+ * worked out from it (the dollars put in and the sale price stay), so the record can't look better than it was.
+ */
+export function ResultFix({ value, onChange }: { value: { mode: "usd" | "pct"; text: string }; onChange: (v: { mode: "usd" | "pct"; text: string }) => void }) {
+  return (
+    <div className="col-span-2 rounded-md border border-border bg-muted/20 p-2.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs font-medium">Real result <span className="font-normal text-muted-foreground">(optional — what your broker shows)</span></span>
+        <div className="ms-auto inline-flex overflow-hidden rounded-md border border-border text-xs" role="group" aria-label="Result in">
+          {(["usd", "pct"] as const).map((m) => <button key={m} type="button" onClick={() => onChange({ ...value, mode: m })} aria-pressed={value.mode === m} className={`px-2.5 py-1 font-mono ${value.mode === m ? "bg-primary/15 text-primary" : "text-muted-foreground"}`}>{m === "usd" ? "$" : "%"}</button>)}
+        </div>
+        <input inputMode="decimal" value={value.text} onChange={(e) => onChange({ ...value, text: e.target.value })} placeholder={value.mode === "usd" ? "e.g. -120 or 450" : "e.g. -2.4 or 8.5"} className={`${field} w-32 font-mono`} aria-label="Real result" />
+      </div>
+    </div>
+  );
+}
+/** The typed result as a number input for the engine (null when empty or not a number). */
+function readFix(v: { mode: "usd" | "pct"; text: string }): ResultInput | null {
+  const n = numOrNull(v.text.replace(/[$,%\s+]/g, "").replace(/^[−–]/, "-"));
+  return n == null ? null : v.mode === "usd" ? { usd: n } : { pct: n };
+}
+/** One line saying what the fix does to the price paid. */
+function FixNote({ from, to }: { from: number; to: number | null }) {
+  if (to == null) return <p className="col-span-2 -mt-1 text-[11px] text-amber-200">That result isn't possible with this amount and sale price.</p>;
+  const ch = (to / from - 1) * 100;
+  return <p className="col-span-2 -mt-1 text-[11px] text-muted-foreground">Price paid becomes <b className="font-mono text-foreground">{to.toFixed(4).replace(/0+$/, "").replace(/\.$/, "")}</b> (was {from}, {ch >= 0 ? "+" : ""}{ch.toFixed(2)}%). The amount invested and the sale price stay as they are.</p>;
+}
 
 /** Add a position (dollar amount at a price — shares are worked out), or edit one buy (`row`). */
 export function PositionDialog({ open, onOpenChange, row, onSave, prefill }: {
   open: boolean; onOpenChange: (o: boolean) => void; row?: PositionRow | null;
-  onSave: (p: NewPosition, stop: number | null) => Promise<boolean>; prefill?: Partial<NewPosition>;
+  onSave: (p: NewPosition, stop: number | null, exit?: { exit_price: number; exit_date: string; exit_note: string | null }) => Promise<boolean>; prefill?: Partial<NewPosition>;
 }) {
+  const closed = row?.status === "closed";
   const today = nyNow().date;
   const lastSession = isTradingDay(today) ? today : prevTradingDay(today);
-  const empty = { symbol: "", amount: "", price: "", date: lastSession, stop: "", initialStop: "", target: "", setup: "", notes: "" };
+  const empty = { symbol: "", amount: "", price: "", date: lastSession, stop: "", initialStop: "", target: "", setup: "", notes: "", exitPrice: "", exitDate: lastSession, exitNote: "" };
+  const [fixV, setFixV] = useState<{ mode: "usd" | "pct"; text: string }>({ mode: "usd", text: "" });
   const [f, setF] = useState(empty);
   const [busy, setBusy] = useState(false);
   const [bars, setBars] = useState<Bars | null>(null);
@@ -29,7 +61,9 @@ export function PositionDialog({ open, onOpenChange, row, onSave, prefill }: {
       symbol: row.symbol, amount: (Number(row.shares) * Number(row.entry_price)).toFixed(2), price: String(row.entry_price), date: row.entry_date,
       stop: row.stop != null ? String(row.stop) : "", initialStop: row.initial_stop != null ? String(row.initial_stop) : "",
       target: row.target != null ? String(row.target) : "", setup: row.setup ?? "", notes: row.notes ?? "",
+      exitPrice: row.exit_price != null ? String(row.exit_price) : "", exitDate: row.exit_date ?? lastSession, exitNote: row.exit_note ?? "",
     } : { ...empty, symbol: prefill?.symbol ?? "" });
+    setFixV({ mode: "usd", text: "" });
   }, [open, row, prefill?.symbol]); // eslint-disable-line react-hooks/exhaustive-deps
   // the stock's daily prices, for the date picker (each day's move, that day's open/high/low/close)
   const sym = f.symbol.trim().toUpperCase();
@@ -44,9 +78,14 @@ export function PositionDialog({ open, onOpenChange, row, onSave, prefill }: {
     return () => { live = false; window.clearTimeout(t); };
   }, [sym, open]);
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setF((s) => ({ ...s, [k]: e.target.value }));
-  const amount = numOrNull(f.amount.replace(/[$,]/g, "")), price = numOrNull(f.price), stopN = numOrNull(row ? f.stop : f.initialStop), target = numOrNull(f.target);
+  const amount = numOrNull(f.amount.replace(/[$,]/g, "")), typedPrice = numOrNull(f.price), stopN = numOrNull(row ? f.stop : f.initialStop), target = numOrNull(f.target);
+  const exitPx = closed ? numOrNull(f.exitPrice) : null;
+  const fix = closed ? readFix(fixV) : null;
+  const fixedEntry = fix && amount && exitPx ? entryForResult(amount, exitPx, fix) : null;
+  const price = fix ? fixedEntry : typedPrice;
   const shares = amount && price ? amount / price : null;
-  const valid = /^[A-Za-z][A-Za-z0-9.-]{0,9}$/.test(f.symbol.trim()) && !!amount && amount > 0 && !!price && price > 0 && /^\d{4}-\d{2}-\d{2}$/.test(f.date);
+  const valid = /^[A-Za-z][A-Za-z0-9.-]{0,9}$/.test(f.symbol.trim()) && !!amount && amount > 0 && !!price && price > 0 && /^\d{4}-\d{2}-\d{2}$/.test(f.date)
+    && (!closed || (!!exitPx && exitPx > 0 && f.exitDate >= f.date));
   const risk = shares && price && stopN != null && stopN < price ? { total: (price - stopN) * shares, pct: (1 - stopN / price) * 100 } : null;
   const day = bars ? bars.d.indexOf(f.date) : -1;
   const outside = day >= 0 && price != null && (price > bars!.h[day] * 1.005 || price < bars!.l[day] * 0.995);
@@ -56,7 +95,7 @@ export function PositionDialog({ open, onOpenChange, row, onSave, prefill }: {
     const ok = await onSave({
       symbol: sym, shares: +shares!.toFixed(6), entry_price: price!, entry_date: f.date,
       initial_stop: row ? numOrNull(f.initialStop) : stopN, target, setup: f.setup.trim() || null, notes: f.notes.trim() || null,
-    }, row ? numOrNull(f.stop) : stopN);
+    }, row ? numOrNull(f.stop) : stopN, closed ? { exit_price: exitPx!, exit_date: f.exitDate, exit_note: f.exitNote.trim() || null } : undefined);
     setBusy(false);
     if (ok) onOpenChange(false);
   };
@@ -65,7 +104,7 @@ export function PositionDialog({ open, onOpenChange, row, onSave, prefill }: {
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>{row ? `Edit ${row.symbol}` : "Add a position"}</DialogTitle>
-          <DialogDescription>{row ? "Change this buy. The stop can move as the trade works; the first stop stays for R." : "How much you put in and at what price. Stop and target are optional but unlock risk, R and alerts."}</DialogDescription>
+          <DialogDescription>{closed ? "Change this closed trade. Don't know the exact fills? Type the real result your broker shows below and the price paid is corrected to match." : row ? "Change this buy. The stop can move as the trade works; the first stop stays for R." : "How much you put in and at what price. Stop and target are optional but unlock risk, R and alerts."}</DialogDescription>
         </DialogHeader>
         <form className="grid grid-cols-2 gap-3" onSubmit={(e) => { e.preventDefault(); void save(); }}>
           <label className="col-span-2"><span className={lbl}>Symbol</span>
@@ -73,9 +112,19 @@ export function PositionDialog({ open, onOpenChange, row, onSave, prefill }: {
           <div className="col-span-2"><span className={lbl}>Date bought</span>
             <TradingDatePicker value={f.date} onChange={(d) => setF((s) => ({ ...s, date: d }))} bars={bars} onUsePrice={(p) => setF((s) => ({ ...s, price: String(p) }))} /></div>
           <label><span className={lbl}>Amount invested ($)</span><input inputMode="decimal" className={`${field} font-mono`} value={f.amount} onChange={set("amount")} placeholder="5000" /></label>
-          <label><span className={lbl}>Price paid</span><input inputMode="decimal" className={`${field} font-mono`} value={f.price} onChange={set("price")} placeholder="125.40" /></label>
+          <label><span className={lbl}>Price paid{fix ? " (from the real result)" : ""}</span><input inputMode="decimal" className={`${field} font-mono ${fix ? "opacity-60" : ""}`} value={fix ? (fixedEntry != null ? String(+fixedEntry.toFixed(4)) : "—") : f.price} onChange={set("price")} disabled={!!fix} placeholder="125.40" /></label>
           <p className="col-span-2 -mt-1 text-[11px] text-muted-foreground">{shares ? <>= <b className="font-mono text-foreground">{shares.toLocaleString("en-US", { maximumFractionDigits: 4 })}</b> shares</> : "Shares are worked out from the amount and the price."}
             {outside && <span className="ms-2 text-amber-200">That price is outside the day's range ({bars!.l[day].toFixed(2)}–{bars!.h[day].toFixed(2)}).</span>}</p>
+          {closed && (
+            <>
+              <label><span className={lbl}>Price sold</span><input inputMode="decimal" className={`${field} font-mono`} value={f.exitPrice} onChange={set("exitPrice")} /></label>
+              <div><span className={lbl}>Date sold</span><TradingDatePicker value={f.exitDate} onChange={(d) => setF((s) => ({ ...s, exitDate: d }))} min={f.date} /></div>
+              <ResultFix value={fixV} onChange={setFixV} />
+              {fix && typedPrice != null && <FixNote from={typedPrice} to={fixedEntry} />}
+              {amount && price && exitPx ? (() => { const r = (amount / price) * exitPx - amount; return <p className="col-span-2 -mt-1 text-xs">Recorded result: <b className="font-mono" style={{ color: r >= 0 ? "hsl(var(--up))" : "hsl(var(--down))" }}>{money(r)} ({((r / amount) * 100).toFixed(2)}%)</b></p>; })() : null}
+              <label className="col-span-2"><span className={lbl}>Why I sold (for the record)</span><input className={field} value={f.exitNote} onChange={set("exitNote")} /></label>
+            </>
+          )}
           {row ? (
             <>
               <label><span className={lbl}>Current stop</span><input inputMode="decimal" className={`${field} font-mono`} value={f.stop} onChange={set("stop")} placeholder="optional" /></label>
@@ -101,17 +150,22 @@ export function PositionDialog({ open, onOpenChange, row, onSave, prefill }: {
 /** Sell part or all of one buy, by dollar amount or a share of it. Defaults to everything at the live price, today. */
 export function SellDialog({ open, onOpenChange, row, price, onSell }: {
   open: boolean; onOpenChange: (o: boolean) => void; row: PositionRow | null; price: number | null;
-  onSell: (row: PositionRow, shares: number, price: number, date: string, note: string | null) => Promise<boolean>;
+  onSell: (row: PositionRow, shares: number, price: number, date: string, note: string | null, entry?: number | null) => Promise<boolean>;
 }) {
   const today = nyNow().date;
   const lastSession = isTradingDay(today) ? today : prevTradingDay(today);
   const [f, setF] = useState({ part: 100, price: "", date: lastSession, note: "" });
+  const [fixV, setFixV] = useState<{ mode: "usd" | "pct"; text: string }>({ mode: "usd", text: "" });
+  useEffect(() => { if (open) setFixV({ mode: "usd", text: "" }); }, [open]);
   const [busy, setBusy] = useState(false);
   useEffect(() => { if (open && row) setF({ part: 100, price: price != null ? price.toFixed(2) : "", date: lastSession, note: "" }); }, [open, row, price, lastSession]);
   if (!row) return null;
   const px = numOrNull(f.price), sh = Number(row.shares) * (f.part / 100);
-  const value = px ? sh * px : null, cost = sh * Number(row.entry_price);
-  const valid = f.part > 0 && f.part <= 100 && !!px && px > 0 && f.date >= row.entry_date;
+  const cost = sh * Number(row.entry_price);
+  const fix = readFix(fixV);
+  const entry = fix && px ? entryForResult(cost, px, fix) : null;
+  const value = px ? (cost / (entry ?? Number(row.entry_price))) * px : null;
+  const valid = f.part > 0 && f.part <= 100 && !!px && px > 0 && f.date >= row.entry_date && (!fix || entry != null);
   const pnl = value != null ? value - cost : null;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -120,7 +174,7 @@ export function SellDialog({ open, onOpenChange, row, price, onSell }: {
           <DialogTitle>Close {row.symbol}</DialogTitle>
           <DialogDescription>Bought ${cost.toLocaleString("en-US", { maximumFractionDigits: 0 })} at {row.entry_price} on {row.entry_date}. The sale is recorded in your record; a partial sale keeps the rest open.</DialogDescription>
         </DialogHeader>
-        <form className="grid grid-cols-2 gap-3" onSubmit={async (e) => { e.preventDefault(); if (!valid) return; setBusy(true); const ok = await onSell(row, +sh.toFixed(6), px!, f.date, f.note.trim() || null); setBusy(false); if (ok) onOpenChange(false); }}>
+        <form className="grid grid-cols-2 gap-3" onSubmit={async (e) => { e.preventDefault(); if (!valid) return; setBusy(true); const ok = await onSell(row, +sh.toFixed(6), px!, f.date, f.note.trim() || null, entry); setBusy(false); if (ok) onOpenChange(false); }}>
           <div className="col-span-2"><span className={lbl}>How much</span>
             <div className="flex flex-wrap gap-1">
               {[25, 33, 50, 100].map((k) => <button key={k} type="button" onClick={() => setF({ ...f, part: k })} className={`rounded-md border px-2.5 py-1 font-mono text-xs ${f.part === k ? "border-primary/60 bg-primary/15 text-primary" : "border-border text-muted-foreground hover:text-foreground"}`}>{k === 100 ? "All" : `${k}%`}</button>)}
@@ -130,7 +184,9 @@ export function SellDialog({ open, onOpenChange, row, price, onSell }: {
           <label><span className={lbl}>Price</span><input inputMode="decimal" className={`${field} font-mono`} value={f.price} onChange={(e) => setF({ ...f, price: e.target.value })} /></label>
           <div><span className={lbl}>Date sold</span><TradingDatePicker value={f.date} onChange={(d) => setF({ ...f, date: d })} min={row.entry_date} /></div>
           <label className="col-span-2"><span className={lbl}>Why I sold (for the record)</span><input className={field} value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} placeholder="e.g. before earnings, stop hit, trimmed into strength" /></label>
-          {pnl != null && <p className="col-span-2 text-sm">Sells <b className="font-mono">${value!.toLocaleString("en-US", { maximumFractionDigits: 0 })}</b> worth · result <b className="font-mono" style={{ color: pnl >= 0 ? "hsl(var(--up))" : "hsl(var(--down))" }}>{pnl >= 0 ? "+" : "−"}${Math.abs(pnl).toLocaleString("en-US", { maximumFractionDigits: 0 })} ({((px! / row.entry_price - 1) * 100).toFixed(1)}%)</b></p>}
+          <ResultFix value={fixV} onChange={setFixV} />
+          {fix && px ? <FixNote from={Number(row.entry_price)} to={entry} /> : null}
+          {pnl != null && <p className="col-span-2 text-sm">Sells <b className="font-mono">${value!.toLocaleString("en-US", { maximumFractionDigits: 0 })}</b> worth · result <b className="font-mono" style={{ color: pnl >= 0 ? "hsl(var(--up))" : "hsl(var(--down))" }}>{pnl >= 0 ? "+" : "−"}${Math.abs(pnl).toLocaleString("en-US", { maximumFractionDigits: 0 })} ({((pnl / cost) * 100).toFixed(1)}%)</b></p>}
           <div className="col-span-2 flex justify-end gap-2">
             <button type="button" onClick={() => onOpenChange(false)} className="rounded-md border border-border px-3 py-1.5 text-sm">Cancel</button>
             <button type="submit" disabled={!valid || busy} className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-40">{busy ? "Saving…" : f.part >= 100 ? "Close and record" : "Record partial sale"}</button>
@@ -144,18 +200,22 @@ export function SellDialog({ open, onOpenChange, row, price, onSell }: {
 /** Close a whole position (every buy of the symbol) at one price and date — it goes into your record. */
 export function CloseAllDialog({ open, onOpenChange, symbol, lots, price, onClose }: {
   open: boolean; onOpenChange: (o: boolean) => void; symbol: string | null; lots: PositionRow[]; price: number | null;
-  onClose: (symbol: string, price: number, date: string, note: string | null) => Promise<boolean>;
+  onClose: (symbol: string, price: number, date: string, note: string | null, scale?: number | null) => Promise<boolean>;
 }) {
   const today = nyNow().date;
   const lastSession = isTradingDay(today) ? today : prevTradingDay(today);
   const [f, setF] = useState({ price: "", date: lastSession, note: "" });
+  const [fixV, setFixV] = useState<{ mode: "usd" | "pct"; text: string }>({ mode: "usd", text: "" });
+  useEffect(() => { if (open) setFixV({ mode: "usd", text: "" }); }, [open]);
   const [busy, setBusy] = useState(false);
   useEffect(() => { if (open) setF({ price: price != null ? price.toFixed(2) : "", date: lastSession, note: "" }); }, [open, price, lastSession]);
   if (!symbol) return null;
   const px = numOrNull(f.price), shares = lots.reduce((a, l) => a + Number(l.shares), 0), cost = lots.reduce((a, l) => a + Number(l.shares) * Number(l.entry_price), 0);
   const first = lots.map((l) => l.entry_date).sort()[0] ?? lastSession;
-  const pnl = px ? shares * px - cost : null;
-  const valid = !!px && px > 0 && f.date >= first;
+  const fix = readFix(fixV);
+  const scale = fix && px ? entryScaleForResult(lots.map((l) => ({ amount: Number(l.shares) * Number(l.entry_price), entry: Number(l.entry_price) })), px, fix) : null;
+  const pnl = px ? (scale ? shares / scale : shares) * px - cost : null;
+  const valid = !!px && px > 0 && f.date >= first && (!fix || scale != null);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md">
@@ -163,10 +223,12 @@ export function CloseAllDialog({ open, onOpenChange, symbol, lots, price, onClos
           <DialogTitle>Close the {symbol} position</DialogTitle>
           <DialogDescription>Sells all {lots.length > 1 ? `${lots.length} buys` : "of it"} (${cost.toLocaleString("en-US", { maximumFractionDigits: 0 })} invested) and adds the result to your record.</DialogDescription>
         </DialogHeader>
-        <form className="grid grid-cols-2 gap-3" onSubmit={async (e) => { e.preventDefault(); if (!valid) return; setBusy(true); const ok = await onClose(symbol, px!, f.date, f.note.trim() || null); setBusy(false); if (ok) onOpenChange(false); }}>
+        <form className="grid grid-cols-2 gap-3" onSubmit={async (e) => { e.preventDefault(); if (!valid) return; setBusy(true); const ok = await onClose(symbol, px!, f.date, f.note.trim() || null, scale); setBusy(false); if (ok) onOpenChange(false); }}>
           <label><span className={lbl}>Price</span><input inputMode="decimal" className={`${field} font-mono`} value={f.price} onChange={(e) => setF({ ...f, price: e.target.value })} /></label>
           <div><span className={lbl}>Date sold</span><TradingDatePicker value={f.date} onChange={(d) => setF({ ...f, date: d })} min={first} /></div>
           <label className="col-span-2"><span className={lbl}>Why I sold (for the record)</span><input className={field} value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} placeholder="e.g. before earnings, stop hit, target reached" /></label>
+          <ResultFix value={fixV} onChange={setFixV} />
+          {fix && px ? (scale == null ? <FixNote from={1} to={null} /> : <p className="col-span-2 -mt-1 text-[11px] text-muted-foreground">Every price paid moves {((scale - 1) * 100) >= 0 ? "up" : "down"} {Math.abs((scale - 1) * 100).toFixed(2)}% (e.g. {Number(lots[0]?.entry_price)} → {(Number(lots[0]?.entry_price) * scale).toFixed(2)}). The amounts invested and the sale price stay.</p>) : null}
           {pnl != null && <p className="col-span-2 text-sm">Result <b className="font-mono" style={{ color: pnl >= 0 ? "hsl(var(--up))" : "hsl(var(--down))" }}>{pnl >= 0 ? "+" : "−"}${Math.abs(pnl).toLocaleString("en-US", { maximumFractionDigits: 0 })} ({((pnl / cost) * 100).toFixed(1)}%)</b></p>}
           <div className="col-span-2 flex justify-end gap-2">
             <button type="button" onClick={() => onOpenChange(false)} className="rounded-md border border-border px-3 py-1.5 text-sm">Cancel</button>
