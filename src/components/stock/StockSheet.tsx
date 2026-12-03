@@ -10,7 +10,7 @@ import { StockChart, type Range } from "@/components/chart/StockChart";
 import { getStockBars } from "@/lib/stockBars";
 import type { StockSheetRequest } from "@/lib/chart";
 import { priceSource } from "@/lib/portfolio/engine";
-import { WhoIsBehind } from "@/components/stock/WhoIsBehind";
+import { WhoIsBehind, WhoStats } from "@/components/stock/WhoIsBehind";
 import { hasReportedEarnings, bellText, nextEarnings, pastReports, technicals, type Bars, type Context, type EarnRow, type NewsItem, type Quote } from "@/lib/portfolio/engine";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -52,6 +52,8 @@ export function StockSheetHost({ req, onClose }: { req: StockSheetRequest; onClo
   const [state, setState] = useState<"loading" | "downloading" | "ready" | "none">("loading");
   const [dark, setDark] = useState<{ price: number; label: string }[]>([]);
   const onDark = useCallback((l: { price: number; label: string }[]) => setDark(l), []);
+  const [top, setTopState] = useState<"price" | "money">(() => { try { return localStorage.getItem("sheet-top") === "money" ? "money" : "price"; } catch { return "price"; } });
+  const setTop = (v: "price" | "money") => { setTopState(v); try { localStorage.setItem("sheet-top", v); } catch { /* ignore */ } };
   const [range, setRange] = useState<Range>(() => { try { return (localStorage.getItem("chart-range") as Range) || "6M"; } catch { return "6M"; } });
   useEffect(() => { try { localStorage.setItem("chart-range", range); } catch { /* ignore */ } }, [range]);
 
@@ -125,6 +127,15 @@ export function StockSheetHost({ req, onClose }: { req: StockSheetRequest; onClo
               </div>
             ) : null}
 
+            <div className="flex items-center gap-2">
+              <div className="inline-flex rounded-md border border-border p-0.5 text-[12px]" role="group" aria-label="Top numbers">
+                {([["price", "Price & trend"], ["money", "Who's behind it"]] as const).map(([k, l]) => (
+                  <button key={k} onClick={() => setTop(k)} aria-pressed={top === k} className={`rounded px-2.5 py-1 ${top === k ? "bg-primary/15 font-semibold text-primary" : "text-muted-foreground hover:text-foreground"}`}>{l}</button>
+                ))}
+              </div>
+              <span className="text-[11px] text-muted-foreground">{top === "money" ? "funds, insiders, short sellers, options and analysts" : "RS, stage, distance from the averages"}</span>
+            </div>
+            {top === "money" ? <PanelBoundary key={`ws-${symbol}`}><WhoStats symbol={symbol} price={price} /></PanelBoundary> : (
             <div className="grid grid-cols-2 gap-4 rounded-xl border border-border bg-background/40 p-4 sm:grid-cols-4">
               <Stat k="RS rating" v={ctx?.rs_rating ?? "—"} sub={t?.rs ? (t.rs.newHigh ? "RS line at a new high" : `RS line ${pctS(t.rs.fromHigh)} from its high`) : undefined} />
               <Stat k="Stage" v={ctx?.stage ? `${ctx.stage}${ctx.substage && ctx.substage !== String(ctx.stage) ? ctx.substage.replace(/^\d/, "") : ""}` : "—"} sub={ctx?.weeks_in_stage != null ? `${ctx.weeks_in_stage} weeks` : undefined} />
@@ -135,6 +146,7 @@ export function StockSheetHost({ req, onClose }: { req: StockSheetRequest; onClo
               <Stat k="ATR" v={t?.atrPct != null ? `${t.atrPct.toFixed(1)}%` : "—"} sub={ctx?.adr_percent != null ? `ADR ${Number(ctx.adr_percent).toFixed(1)}%` : undefined} />
               <Stat k="Returns" v={pctS(ctx?.return_1m)} c={tone(ctx?.return_1m)} sub={`1W ${pctS(ctx?.return_1w)} · 3M ${pctS(ctx?.return_3m)}`} />
             </div>
+            )}
 
             {state === "ready" && bars
               ? <PanelBoundary key={symbol}><StockChart bars={bars} height={380} markers={markers} levels={levels} range={range} onRange={setRange}

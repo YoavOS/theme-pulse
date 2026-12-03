@@ -6,7 +6,7 @@ import ThemeDrilldownModal from "@/components/ThemeDrilldownModal";
 import ValidateTickersDialog from "@/components/ValidateTickersDialog";
 import {
   RefreshCw, Download, Wifi, WifiOff, Loader2, Settings, ScanLine, X,
-  ShieldCheck, ChevronDown, LayoutDashboard, AlertTriangle,
+  ShieldCheck, ChevronDown, LayoutDashboard, AlertTriangle, Landmark,
   Zap, Activity, DollarSign, Sun, Trophy, Briefcase,
   Share2, Flag, Layers, Boxes, GraduationCap,
   Bot,
@@ -386,6 +386,7 @@ export default function Index() {
     { to: "/rs-alpha", label: "RS Alpha", icon: <Zap size={14} />, active: false, color: "text-[hsl(280,70%,60%)]" },
     { to: "/stages", label: "Stages", icon: <Layers size={14} />, active: false, color: "text-[hsl(222,82%,64%)]" },
     { to: "/bases", label: "Bases", icon: <Boxes size={14} />, active: false, color: "text-[hsl(222,82%,68%)]" },
+    { to: "/smart-money", label: "Smart Money", icon: <Landmark size={14} />, active: false, color: "text-[hsl(152,60%,52%)]" },
     { to: "/live", label: "Live Execution", icon: <Activity size={14} />, active: false, color: "text-[hsl(222,82%,66%)]" },
     { to: "/ai", label: "AI Analyst", icon: <Bot size={14} />, active: false, color: "text-[hsl(160,70%,50%)]" },
     { to: "/lens", label: "Fundamentals", icon: <GraduationCap size={14} />, active: false, color: "text-[hsl(40,90%,60%)]" },

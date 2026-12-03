@@ -3,22 +3,24 @@ import { ArrowDownRight, ArrowUpRight, ChevronDown, Eye, Loader2, Minus } from "
 import { supabase } from "@/integrations/supabase/client";
 import { CHART } from "@/components/lens/QuarterlyChart";
 import { findings, headline, money, shortDate, type Finding, type SmartStock, type Tone } from "@/lib/whoIsBehind";
+import { AnalystBars, DarkLadder, FundBars, InsiderTimeline, Meter, MoveRange, OwnershipRing, ShortArea, SplitBar } from "@/components/stock/WhoVisuals";
 
 /**
- * "Who's behind it" in the stock panel: funds, insiders, short sellers, options traders, the dark pool,
- * analysts and the last earnings call, each as a sentence with its numbers and a details view.
+ * "Who's behind it": funds, insiders, short sellers, options traders, the dark pool, analysts and the
+ * last earnings call — each as a card with a sentence, a picture and its details.
  * Funds, insiders, short interest and company filings load with the panel (Equibles + Massive);
  * options, dark pool, analysts and the call brief load when asked, because Tradytics allows 50 requests a day.
  * Every part is saved for as long as it can change, so opening the stock again costs nothing.
  */
-const AREA: Record<Finding["area"], string> = { funds: "Funds", insiders: "Insiders", shorts: "Short sellers", options: "Options", dark: "Dark pool", analysts: "Analysts", call: "Last call", events: "Company news" };
+const AREA: Record<Finding["area"], string> = { funds: "Funds", insiders: "Insiders", shorts: "Short sellers", options: "Options", dark: "Dark pool", analysts: "Analysts", call: "Last earnings call", events: "Company news" };
+const FIRST = ["owners", "insiders", "shorts", "events"] as const;
 const LATER = ["options", "analysts", "brief"] as const;
 
-function ToneIcon({ t }: { t: Tone }) {
-  if (t === "up") return <ArrowUpRight size={14} style={{ color: CHART.positive }} aria-label="supportive" />;
-  if (t === "down") return <ArrowDownRight size={14} style={{ color: CHART.negative }} aria-label="against" />;
-  if (t === "watch") return <Eye size={14} className="text-amber-500" aria-label="worth watching" />;
-  return <Minus size={14} className="text-muted-foreground" aria-label="neutral" />;
+export function ToneIcon({ t, size = 14 }: { t: Tone; size?: number }) {
+  if (t === "up") return <ArrowUpRight size={size} style={{ color: CHART.positive }} aria-label="supportive" />;
+  if (t === "down") return <ArrowDownRight size={size} style={{ color: CHART.negative }} aria-label="against" />;
+  if (t === "watch") return <Eye size={size} className="text-amber-500" aria-label="worth watching" />;
+  return <Minus size={size} className="text-muted-foreground" aria-label="neutral" />;
 }
 
 async function load(symbol: string, parts: readonly string[]): Promise<SmartStock> {
@@ -31,29 +33,105 @@ async function load(symbol: string, parts: readonly string[]): Promise<SmartStoc
   return data as SmartStock;
 }
 
-export function WhoIsBehind({ symbol, price, onDarkLevels }: { symbol: string; price: number | null; onDarkLevels?: (l: { price: number; label: string }[]) => void }) {
-  const [data, setData] = useState<SmartStock | null>(null);
-  const [state, setState] = useState<"loading" | "ready" | "more" | "error">("loading");
-  const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState<string | null>(null);
+// One copy per stock for every part of the app that shows it (the panel's top stats and its cards).
+const cache = new Map<string, { at: number; data: SmartStock }>();
+const inflight = new Map<string, Promise<SmartStock>>();
+const listeners = new Map<string, Set<(d: SmartStock) => void>>();
+const publish = (sym: string, d: SmartStock) => { cache.set(sym, { at: Date.now(), data: d }); listeners.get(sym)?.forEach((f) => f(d)); };
+function fetchShared(sym: string, parts: readonly string[]) {
+  const key = `${sym}|${parts.join(",")}`;
+  let p = inflight.get(key);
+  if (!p) { p = load(sym, parts).then((d) => { publish(sym, d); return d; }).finally(() => inflight.delete(key)); inflight.set(key, p); }
+  return p;
+}
 
+/** The smart-money parts of one stock, shared by every component that asks for the same symbol. */
+export function useSmartStock(symbol: string) {
+  const [data, setData] = useState<SmartStock | null>(() => cache.get(symbol)?.data ?? null);
+  const [state, setState] = useState<"loading" | "ready" | "more" | "error">(cache.has(symbol) ? "ready" : "loading");
+  const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    setData(null); setState("loading"); setError(null); setOpen(null);
-    load(symbol, ["owners", "insiders", "shorts", "events"]).then((d) => { if (live) { setData(d); setState("ready"); } })
-      .catch((e) => { if (live) { setState("error"); setError((e as { setupNeeded?: boolean }).setupNeeded ? "This part needs one restart of Theme Pulse (Stop, then Start) to install its tables." : "Couldn't reach the smart-money data right now."); } });
-    return () => { live = false; };
+    const on = (d: SmartStock) => { if (live) { setData(d); setState("ready"); } };
+    const set = listeners.get(symbol) ?? new Set(); set.add(on); listeners.set(symbol, set);
+    const c = cache.get(symbol);
+    if (c && Date.now() - c.at < 10 * 60_000) { setData(c.data); setState("ready"); }
+    else {
+      setData(null); setState("loading"); setError(null);
+      fetchShared(symbol, FIRST).catch((e) => { if (live) { setState("error"); setError((e as { setupNeeded?: boolean }).setupNeeded ? "This part needs one restart of Theme Pulse (Stop, then Start) to install its tables." : "Couldn't reach the smart-money data right now."); } });
+    }
+    return () => { live = false; set.delete(on); };
   }, [symbol]);
+  const more = () => { setState("more"); fetchShared(symbol, LATER).catch(() => setState("ready")); };
+  const missingLater = data ? LATER.filter((p) => !data.parts[p]) : [];
+  const canMore = missingLater.length > 0 && data?.keys?.tradytics !== false;
+  return { data, state, error, more, canMore };
+}
 
-  const more = () => {
-    setState("more");
-    load(symbol, LATER).then((d) => { setData(d); setState("ready"); }).catch(() => setState("ready"));
-  };
+function MoreButton({ s }: { s: ReturnType<typeof useSmartStock> }) {
+  if (!s.canMore) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <button onClick={s.more} disabled={s.state === "more"} className="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-[12px] hover:text-primary disabled:opacity-60">
+        {s.state === "more" && <Loader2 size={12} className="animate-spin" />}Add options, dark pool, analysts and the last earnings call
+      </button>
+      <span className="text-[11px] text-muted-foreground">uses 3–5 of today's 50 Tradytics requests; saved afterwards</span>
+    </div>
+  );
+}
 
+/** The panel's top grid in "Who's behind it" mode: the institutional numbers at a glance. */
+export function WhoStats({ symbol, price }: { symbol: string; price: number | null }) {
+  const s = useSmartStock(symbol);
+  const d = s.data, p = d?.parts;
+  const f = useMemo(() => findings(d, price), [d, price]);
+  const head = headline(f);
+  const tone = (a: Finding["area"]) => f.find((x) => x.area === a)?.tone ?? "flat";
+  if (s.state === "loading") return <p className="flex items-center gap-2 rounded-xl border border-border p-4 text-sm text-muted-foreground"><Loader2 size={13} className="animate-spin" />Reading fund filings, insider trades and short interest…</p>;
+  if (s.state === "error") return <p className="rounded-xl border border-border p-4 text-sm text-muted-foreground">{s.error}</p>;
+  const o = p?.owners?.data, ins = p?.insiders?.data, sh = p?.shorts?.data, op = p?.options?.data, an = p?.analysts?.data;
+  const q = o?.quarters ?? [], last = q.at(-1), prev = q.at(-2);
+  const fundCh = last?.funds != null && prev?.funds ? (last.funds / prev.funds - 1) * 100 : null;
+  const sp = d?.sponsorship;
+  const lastShort = sh?.history.at(-1);
+  const topDark = op?.dark?.levels.slice().sort((a, b) => b.notional - a.notional)[0];
+  const unplanned = ins ? ins.trades.filter((t) => t.side === "sell" && !t.plan && Date.parse(t.date) > Date.now() - 90 * 864e5).reduce((a, t) => a + (t.value ?? 0), 0) : 0;
+  const cells: { k: string; v: string; sub?: string; t: Tone }[] = [
+    { k: "Funds holding", v: last?.funds != null ? last.funds.toLocaleString("en-US") : sp?.filer_count?.toLocaleString("en-US") ?? "—", sub: fundCh != null ? `${fundCh >= 0 ? "+" : ""}${fundCh.toFixed(1)}% vs last quarter` : sp?.filer_delta != null ? `${sp.filer_delta >= 0 ? "+" : ""}${sp.filer_delta} vs last quarter` : undefined, t: tone("funds") },
+    { k: "Funds' share of the company", v: o?.instPct != null ? `${Math.round(o.instPct)}%` : sp?.inst_own_pct != null ? `${Math.round(sp.inst_own_pct)}%` : "—", sub: o?.totalBuyers != null ? `${o.totalBuyers.toLocaleString("en-US")} added · ${o.totalSellers?.toLocaleString("en-US") ?? "—"} cut` : undefined, t: "flat" },
+    { k: "Insiders, 90 days", v: ins ? (ins.buyValue90 ? `+${money(ins.buyValue90)}` : ins.sellValue90 ? `−${money(ins.sellValue90)}` : "none") : "—", sub: ins ? (ins.buyers90 ? `${ins.buyers90} bought${ins.sellers90 ? `, ${ins.sellers90} sold` : ""}` : ins.sellValue90 ? (unplanned ? `${money(unplanned)} not pre-planned` : "all pre-planned sales") : "no open-market trades") : undefined, t: tone("insiders") },
+    { k: "Short interest", v: sh?.pctFloat != null ? `${sh.pctFloat.toFixed(1)}% of float` : sp?.short_pct != null ? `${sp.short_pct.toFixed(1)}%` : "—", sub: lastShort ? `${lastShort.daysToCover?.toFixed(1) ?? "—"} days to cover${sh?.changePct != null ? ` · ${sh.changePct >= 0 ? "+" : ""}${sh.changePct.toFixed(0)}%` : ""}` : undefined, t: tone("shorts") },
+    { k: "Options expect", v: op?.vol?.expectedMovePct != null ? `±${op.vol.expectedMovePct.toFixed(1)}%` : "—", sub: op?.vol ? `${op.vol.expectedMoveExpiry ? `by ${shortDate(op.vol.expectedMoveExpiry).replace(/, \d{4}$/, "")} · ` : ""}IV rank ${op.vol.ivRank != null ? Math.round(op.vol.ivRank) : "—"}` : "not loaded", t: tone("options") },
+    { k: "Biggest dark-pool price", v: topDark ? topDark.price.toFixed(2) : "—", sub: topDark ? `${money(topDark.notional)}${price ? ` · ${((topDark.price / price - 1) * 100).toFixed(1)}% from price` : ""}` : "not loaded", t: "flat" },
+    { k: "Analysts", v: an ? `${an.buy} · ${an.hold} · ${an.sell}` : "—", sub: an ? `positive · neutral · negative${an.targetMedian != null && price ? ` · target ${((an.targetMedian / price - 1) * 100).toFixed(0)}%` : ""}` : "not loaded", t: tone("analysts") },
+    { k: "Last call tone", v: p?.brief?.data && !("none" in p.brief.data) && p.brief.data.tone != null ? `${Math.round(p.brief.data.tone)}/100` : "—", sub: p?.brief?.data && !("none" in p.brief.data) ? (p.brief.data.callDate ? shortDate(p.brief.data.callDate) : undefined) : "not loaded", t: tone("call") },
+  ];
+  return (
+    <div className="rounded-xl border border-border bg-background/40">
+      {head && <p className="border-b border-border/60 px-4 py-2 text-[13px] font-medium">{head}</p>}
+      <div className="grid grid-cols-2 gap-4 p-4 sm:grid-cols-4">
+        {cells.map((c) => (
+          <div key={c.k}>
+            <p className="flex items-center gap-1 text-[11px] text-muted-foreground">{c.t !== "flat" && <ToneIcon t={c.t} size={12} />}{c.k}</p>
+            <p className="font-mono text-base">{c.v}</p>
+            {c.sub && <p className="text-[10.5px] text-muted-foreground">{c.sub}</p>}
+          </div>
+        ))}
+      </div>
+      {s.canMore && <div className="border-t border-border/60 px-4 py-2"><MoreButton s={s} /></div>}
+    </div>
+  );
+}
+
+/** The full section: one card per kind of money, with a picture each. */
+export function WhoIsBehind({ symbol, price, onDarkLevels }: { symbol: string; price: number | null; onDarkLevels?: (l: { price: number; label: string }[]) => void }) {
+  const s = useSmartStock(symbol);
+  const data = s.data;
+  const [open, setOpen] = useState<string | null>(null);
+  useEffect(() => setOpen(null), [symbol]);
   const f = useMemo(() => findings(data, price), [data, price]);
   const head = headline(f);
-  const missingLater = data ? LATER.filter((p) => !data.parts[p]) : [];
-  const tdOff = data?.keys && data.keys.tradytics === false;
+  const today = new Date().toISOString().slice(0, 10);
 
   const dark = data?.parts.options?.data?.dark?.levels;
   useEffect(() => {
@@ -62,39 +140,49 @@ export function WhoIsBehind({ symbol, price, onDarkLevels }: { symbol: string; p
     onDarkLevels(top.map((l) => ({ price: l.price, label: `dark pool ${money(l.notional)}` })));
   }, [dark, onDarkLevels]);
 
+  const visual = (a: Finding["area"]) => {
+    const p = data?.parts;
+    if (!p) return null;
+    switch (a) {
+      case "funds": { const o = p.owners?.data; if (!o) return null; return <div className="space-y-3"><FundBars o={o} />{o.totalBuyers != null && o.totalSellers != null && <SplitBar left={o.totalBuyers} right={o.totalSellers} leftLabel={`${o.totalBuyers.toLocaleString("en-US")} funds added`} rightLabel={`${o.totalSellers.toLocaleString("en-US")} cut or sold`} />}<OwnershipRing inst={o.instPct} insider={o.insiderPct} /></div>; }
+      case "insiders": return p.insiders?.data ? <InsiderTimeline i={p.insiders.data} today={today} /> : null;
+      case "shorts": return p.shorts?.data ? <ShortArea s={p.shorts.data} /> : null;
+      case "options": { const v = p.options?.data?.vol; if (!v) return null; return <div className="space-y-3"><MoveRange v={v} price={price} />{v.ivRank != null && <Meter v={v.ivRank} label="Option prices vs their past year (IV rank)" lowText="cheap" highText="expensive" />}</div>; }
+      case "dark": return p.options?.data?.dark ? <DarkLadder levels={p.options.data.dark.levels} price={price} /> : null;
+      case "analysts": return p.analysts?.data ? <AnalystBars a={p.analysts.data} price={price} /> : null;
+      case "call": { const b = p.brief?.data; return b && !("none" in b) && b.tone != null ? <Meter v={b.tone} label="How management sounded" lowText="cautious" highText="confident" /> : null; }
+      default: return null;
+    }
+  };
+
   return (
     <section>
       <div className="mb-2 flex items-baseline gap-2">
         <h3 className="text-sm font-semibold">Who's behind it</h3>
         <span className="text-[11px] text-muted-foreground">funds, insiders, short sellers and options traders</span>
       </div>
-      {state === "loading" && <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 size={13} className="animate-spin" />Reading fund filings, insider trades and short interest…</p>}
-      {state === "error" && <p className="text-sm text-muted-foreground">{error}</p>}
+      {s.state === "loading" && <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 size={13} className="animate-spin" />Reading fund filings, insider trades and short interest…</p>}
+      {s.state === "error" && <p className="text-sm text-muted-foreground">{s.error}</p>}
       {data && (
-        <div className="rounded-xl border border-border bg-background/40">
-          {head && <p className="border-b border-border/60 px-4 py-2.5 text-[13.5px] font-medium">{head}</p>}
-          {f.length === 0 && <p className="px-4 py-3 text-sm text-muted-foreground">No fund, insider or short-interest data found for {symbol} yet.</p>}
-          <ul className="divide-y divide-border/50">
+        <div className="space-y-3">
+          {head && <p className="text-[13.5px] font-medium">{head}</p>}
+          {f.length === 0 && <p className="text-sm text-muted-foreground">No fund, insider or short-interest data found for {symbol} yet.</p>}
+          <div className="grid gap-3 sm:grid-cols-2">
             {f.map((x) => (
-              <li key={x.area} className="px-4 py-2">
-                <button onClick={() => setOpen(open === x.area ? null : x.area)} className="flex w-full flex-wrap items-start gap-x-2 gap-y-0.5 text-start sm:flex-nowrap" aria-expanded={open === x.area}>
-                  <span className="mt-0.5"><ToneIcon t={x.tone} /></span>
-                  <span className="flex-1 text-[12px] font-medium text-muted-foreground sm:w-[92px] sm:flex-none sm:shrink-0">{AREA[x.area]}</span>
-                  <span className="order-last w-full text-[13px] leading-snug sm:order-none sm:w-auto sm:flex-1">{x.text}</span>
-                  {hasDetails(data, x.area) && <ChevronDown size={14} className={`mt-0.5 shrink-0 text-muted-foreground transition-transform ${open === x.area ? "rotate-180" : ""}`} />}
-                </button>
-                {open === x.area && <div className="mt-2 sm:ms-[118px]"><Details s={data} area={x.area} /></div>}
-              </li>
+              <div key={x.area} className={`rounded-xl border border-border bg-background/40 p-3 ${x.area === "call" || x.area === "events" ? "sm:col-span-2" : ""}`}>
+                <p className="mb-1 flex items-center gap-1.5 text-[12px] font-semibold"><ToneIcon t={x.tone} />{AREA[x.area]}{x.asOf && <span className="ms-auto text-[10.5px] font-normal text-muted-foreground">{shortDate(x.asOf)}</span>}</p>
+                <p className="mb-2 text-[12.5px] leading-snug text-muted-foreground">{x.text}</p>
+                {visual(x.area)}
+                {hasDetails(data, x.area) && (
+                  <button onClick={() => setOpen(open === x.area ? null : x.area)} className="mt-2 inline-flex items-center gap-1 text-[11.5px] text-primary hover:underline" aria-expanded={open === x.area}>
+                    {open === x.area ? "Hide details" : "Details"}<ChevronDown size={12} className={open === x.area ? "rotate-180" : ""} />
+                  </button>
+                )}
+                {open === x.area && <div className="mt-2 border-t border-border/60 pt-2"><Details s={data} area={x.area} /></div>}
+              </div>
             ))}
-          </ul>
-          {missingLater.length > 0 && !tdOff && (
-            <div className="border-t border-border/60 px-4 py-2">
-              <button onClick={more} disabled={state === "more"} className="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-[12px] hover:text-primary disabled:opacity-60">
-                {state === "more" && <Loader2 size={12} className="animate-spin" />}Add options, dark pool, analysts and the last earnings call
-              </button>
-              <span className="ms-2 text-[11px] text-muted-foreground">uses 3–5 of today's 50 Tradytics requests; saved afterwards</span>
-            </div>
-          )}
+          </div>
+          <MoreButton s={s} />
         </div>
       )}
     </section>
@@ -140,26 +228,15 @@ function Details({ s, area }: { s: SmartStock; area: Finding["area"] }) {
   const p = s.parts;
   if (area === "funds" && p.owners?.data) {
     const o = p.owners.data;
-    const counts = o.quarters.map((q) => q.funds ?? 0);
-    const lo = Math.min(...counts) * 0.97, hi = Math.max(...counts, lo + 1);
-    const w = (v: number | null) => 12 + (((v ?? lo) - lo) / (hi - lo)) * 88;
     return (
-      <div className="grid gap-3 text-[12px] sm:grid-cols-2">
+      <div className="grid gap-x-4 text-[12px] sm:grid-cols-2">
         <div>
-          <p className="mb-1 text-[11px] text-muted-foreground">Funds holding it, by quarter (bars zoomed in on the change)</p>
-          {o.quarters.map((q) => (
-            <div key={q.date} className="flex items-center gap-2">
-              <span className="w-20 font-mono text-[11px]">{shortDate(q.date).replace(/, \d{4}$/, "")} {q.date.slice(2, 4)}</span>
-              <span className="h-2 rounded-sm bg-primary/60" style={{ width: `${w(q.funds)}px` }} />
-              <span className="font-mono text-[11px]">{q.funds?.toLocaleString() ?? "—"}</span>
-            </div>
-          ))}
+          <p className="mb-1 text-[11px] text-muted-foreground">Biggest buyers last quarter</p>
+          {o.buyers.slice(0, 6).map((m, i) => <p key={i} className="truncate"><span className="font-mono" style={{ color: CHART.positive }}>{m.deltaValue != null ? `+${money(Math.abs(m.deltaValue))}` : "+"}</span> {m.name}{m.isNew ? " (new)" : ""}</p>)}
         </div>
         <div>
-          <p className="mb-1 text-[11px] text-muted-foreground">Biggest moves last quarter</p>
-          {[...o.buyers.slice(0, 4).map((m) => ({ ...m, side: "+" })), ...o.sellers.slice(0, 3).map((m) => ({ ...m, side: "−" }))].map((m, i) => (
-            <p key={i} className="truncate"><span className="font-mono" style={{ color: m.side === "+" ? CHART.positive : CHART.negative }}>{m.deltaValue != null ? `${m.side}${money(Math.abs(m.deltaValue))}` : m.side}</span> {m.name}{m.isNew ? " (new)" : m.soldOut ? " (sold out)" : ""}</p>
-          ))}
+          <p className="mb-1 text-[11px] text-muted-foreground">Biggest sellers</p>
+          {o.sellers.slice(0, 6).map((m, i) => <p key={i} className="truncate"><span className="font-mono" style={{ color: CHART.negative }}>{m.deltaValue != null ? `−${money(Math.abs(m.deltaValue))}` : "−"}</span> {m.name}{m.soldOut ? " (sold out)" : ""}</p>)}
         </div>
       </div>
     );
