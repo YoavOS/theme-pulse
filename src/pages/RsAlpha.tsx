@@ -58,6 +58,7 @@ const Clean21EmaScanModal = lazyPage(() => import("@/components/rs/Clean21EmaSca
 const SuperperformanceScanModal = lazyPage(() => import("@/components/rs/SuperperformanceScanModal"));
 const LeadersShortlistModal = lazyPage(() => import("@/components/rs/LeadersShortlistModal"));
 const IndustryLeadersModal = lazyPage(() => import("@/components/rs/IndustryLeadersModal"));
+const ChartView = lazyPage(() => import("@/components/rs/ChartView"));
 const SectorDistributionModal = lazyPage(() => import("@/components/rs/SectorDistributionModal"));
 const ThemeDistributionModal = lazyPage(() => import("@/components/rs/ThemeDistributionModal"));
 const FundamentalsCoverageModal = lazyPage(() => import("@/components/rs/FundamentalsCoverageModal"));
@@ -276,12 +277,16 @@ export default function RsAlpha() {
   // Days-ago cutoff for the chosen window (see hlWindowDays).
   const nh52wWindowDays = useMemo(() => hlWindowDays(hlRange), [hlRange]);
 
+  const [chartView, setChartViewState] = useState<boolean>(() => { try { return localStorage.getItem("rs-chart-view") === "1"; } catch { return false; } });
+  const setChartViewOn = (v: boolean) => { setChartViewState(v); try { localStorage.setItem("rs-chart-view", v ? "1" : "0"); } catch { /* ignore */ } };
+
   const { highsMap: nh52wMap, loading: nh52wLoading } = useFiftyTwoWeekHighs(
     useMemo(() => stocks.map(s => s.symbol), [stocks]),
     // Always on once the list is loaded: the side panel, the small-screen sheet and the collapsed rail
     // all show these numbers (it used to wait for the wide panel to be open, so the sheet stayed empty).
     stocks.length > 0,
   );
+  const nhDaysMap = useMemo(() => new Map([...nh52wMap.entries()].map(([k, v]) => [k, v.lastHighDaysAgo ?? null])), [nh52wMap]);
 
   useEffect(() => { setShowAll(false); }, [activeTab]);
   useEffect(() => { localStorage.setItem(RS_WEIGHTS_KEY, JSON.stringify(weights)); }, [weights]);
@@ -575,6 +580,7 @@ export default function RsAlpha() {
 
   return (
     <div className="flex min-h-screen bg-background">
+    {chartView && stocks.length > 0 && <ChartView stocks={stocks} nhDays={nhDaysMap} onExit={() => setChartViewOn(false)} />}
     <div className="min-w-0 flex-1">
       <header className="z-30 border-b border-border bg-background/80 backdrop-blur-md md:sticky md:top-0">
         <div className="container flex flex-wrap items-center justify-between gap-y-2 py-3">
@@ -583,6 +589,10 @@ export default function RsAlpha() {
               <ArrowLeft size={16} />
             </Link>
             <h1 className="font-['Syne',sans-serif] text-xl font-bold tracking-tight text-foreground">RS Alpha Watchlist</h1>
+            <div className="inline-flex rounded-md border border-border p-0.5 text-[12px]" role="group" aria-label="View">
+              <span className="rounded bg-primary/15 px-2.5 py-1 font-semibold text-primary">Table</span>
+              <button onClick={() => setChartViewOn(true)} disabled={!stocks.length} className="flex items-center gap-1 rounded px-2.5 py-1 text-muted-foreground hover:text-foreground disabled:opacity-40" title="Walk through a list stock by stock with a full chart, like TradingView"><BarChart3 size={13} />Chart view</button>
+            </div>
             <TooltipProvider delayDuration={200}>
               <Tooltip>
                 <TooltipTrigger asChild>

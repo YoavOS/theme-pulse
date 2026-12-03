@@ -34,19 +34,19 @@ async function load(symbol: string, parts: readonly string[]): Promise<SmartStoc
 }
 
 // One copy per stock for every part of the app that shows it (the panel's top stats and its cards).
-const cache = new Map<string, { at: number; data: SmartStock }>();
+const cache = new Map<string, { at: number; data: SmartStock; full: boolean }>();
 const inflight = new Map<string, Promise<SmartStock>>();
 const listeners = new Map<string, Set<(d: SmartStock) => void>>();
-const publish = (sym: string, d: SmartStock) => { cache.set(sym, { at: Date.now(), data: d }); listeners.get(sym)?.forEach((f) => f(d)); };
+const publish = (sym: string, d: SmartStock, full: boolean) => { cache.set(sym, { at: Date.now(), data: d, full: full || !!cache.get(sym)?.full }); listeners.get(sym)?.forEach((f) => f(d)); };
 function fetchShared(sym: string, parts: readonly string[]) {
   const key = `${sym}|${parts.join(",")}`;
   let p = inflight.get(key);
-  if (!p) { p = load(sym, parts).then((d) => { publish(sym, d); return d; }).finally(() => inflight.delete(key)); inflight.set(key, p); }
+  if (!p) { p = load(sym, parts).then((d) => { publish(sym, d, parts.length > 0); return d; }).finally(() => inflight.delete(key)); inflight.set(key, p); }
   return p;
 }
 
 /** The smart-money parts of one stock, shared by every component that asks for the same symbol. */
-export function useSmartStock(symbol: string) {
+export function useSmartStock(symbol: string, auto = true) {
   const [data, setData] = useState<SmartStock | null>(() => cache.get(symbol)?.data ?? null);
   const [state, setState] = useState<"loading" | "ready" | "more" | "error">(cache.has(symbol) ? "ready" : "loading");
   const [error, setError] = useState<string | null>(null);
@@ -55,20 +55,30 @@ export function useSmartStock(symbol: string) {
     const on = (d: SmartStock) => { if (live) { setData(d); setState("ready"); } };
     const set = listeners.get(symbol) ?? new Set(); set.add(on); listeners.set(symbol, set);
     const c = cache.get(symbol);
-    if (c && Date.now() - c.at < 10 * 60_000) { setData(c.data); setState("ready"); }
+    if (c && Date.now() - c.at < 10 * 60_000 && (c.full || !auto)) { setData(c.data); setState("ready"); }
     else {
       setData(null); setState("loading"); setError(null);
-      fetchShared(symbol, FIRST).catch((e) => { if (live) { setState("error"); setError((e as { setupNeeded?: boolean }).setupNeeded ? "This part needs one restart of Theme Pulse (Stop, then Start) to install its tables." : "Couldn't reach the smart-money data right now."); } });
+      fetchShared(symbol, auto ? FIRST : []).catch((e) => { if (live) { setState("error"); setError((e as { setupNeeded?: boolean }).setupNeeded ? "This part needs one restart of Theme Pulse (Stop, then Start) to install its tables." : "Couldn't reach the smart-money data right now."); } });
     }
     return () => { live = false; set.delete(on); };
-  }, [symbol]);
+  }, [symbol, auto]);
+  const first = () => { setState("more"); fetchShared(symbol, FIRST).catch(() => setState("ready")); };
+  const canFirst = !!data && FIRST.some((p) => !data.parts[p]);
   const more = () => { setState("more"); fetchShared(symbol, LATER).catch(() => setState("ready")); };
   const missingLater = data ? LATER.filter((p) => !data.parts[p]) : [];
   const canMore = missingLater.length > 0 && data?.keys?.tradytics !== false;
-  return { data, state, error, more, canMore };
+  return { data, state, error, more, canMore, first, canFirst };
 }
 
 function MoreButton({ s }: { s: ReturnType<typeof useSmartStock> }) {
+  if (s.canFirst) return (
+    <div className="flex flex-wrap items-center gap-2">
+      <button onClick={s.first} disabled={s.state === "more"} className="inline-flex items-center gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-2.5 py-1 text-[12px] text-primary hover:bg-primary/20 disabled:opacity-60">
+        {s.state === "more" && <Loader2 size={12} className="animate-spin" />}Load funds, insiders and short interest
+      </button>
+      <span className="text-[11px] text-muted-foreground">about 4 of today's 100 Equibles requests; saved for days</span>
+    </div>
+  );
   if (!s.canMore) return null;
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -81,8 +91,8 @@ function MoreButton({ s }: { s: ReturnType<typeof useSmartStock> }) {
 }
 
 /** The panel's top grid in "Who's behind it" mode: the institutional numbers at a glance. */
-export function WhoStats({ symbol, price }: { symbol: string; price: number | null }) {
-  const s = useSmartStock(symbol);
+export function WhoStats({ symbol, price, auto = true, compact = false }: { symbol: string; price: number | null; auto?: boolean; compact?: boolean }) {
+  const s = useSmartStock(symbol, auto);
   const d = s.data, p = d?.parts;
   const f = useMemo(() => findings(d, price), [d, price]);
   const head = headline(f);
@@ -109,7 +119,7 @@ export function WhoStats({ symbol, price }: { symbol: string; price: number | nu
   return (
     <div className="rounded-xl border border-border bg-background/40">
       {head && <p className="border-b border-border/60 px-4 py-2 text-[13px] font-medium">{head}</p>}
-      <div className="grid grid-cols-2 gap-4 p-4 sm:grid-cols-4">
+      <div className={`grid grid-cols-2 gap-4 p-4 ${compact ? "" : "sm:grid-cols-4"}`}>
         {cells.map((c) => (
           <div key={c.k}>
             <p className="flex items-center gap-1 text-[11px] text-muted-foreground">{c.t !== "flat" && <ToneIcon t={c.t} size={12} />}{c.k}</p>
@@ -118,14 +128,14 @@ export function WhoStats({ symbol, price }: { symbol: string; price: number | nu
           </div>
         ))}
       </div>
-      {s.canMore && <div className="border-t border-border/60 px-4 py-2"><MoreButton s={s} /></div>}
+      {(s.canMore || s.canFirst) && <div className="border-t border-border/60 px-4 py-2"><MoreButton s={s} /></div>}
     </div>
   );
 }
 
 /** The full section: one card per kind of money, with a picture each. */
-export function WhoIsBehind({ symbol, price, onDarkLevels }: { symbol: string; price: number | null; onDarkLevels?: (l: { price: number; label: string }[]) => void }) {
-  const s = useSmartStock(symbol);
+export function WhoIsBehind({ symbol, price, onDarkLevels, auto = true, compact = false }: { symbol: string; price: number | null; onDarkLevels?: (l: { price: number; label: string }[]) => void; auto?: boolean; compact?: boolean }) {
+  const s = useSmartStock(symbol, auto);
   const data = s.data;
   const [open, setOpen] = useState<string | null>(null);
   useEffect(() => setOpen(null), [symbol]);
@@ -157,7 +167,7 @@ export function WhoIsBehind({ symbol, price, onDarkLevels }: { symbol: string; p
 
   return (
     <section>
-      <div className="mb-2 flex items-baseline gap-2">
+      <div className={`mb-2 flex items-baseline gap-2 ${compact ? "hidden" : ""}`}>
         <h3 className="text-sm font-semibold">Who's behind it</h3>
         <span className="text-[11px] text-muted-foreground">funds, insiders, short sellers and options traders</span>
       </div>
@@ -165,11 +175,11 @@ export function WhoIsBehind({ symbol, price, onDarkLevels }: { symbol: string; p
       {s.state === "error" && <p className="text-sm text-muted-foreground">{s.error}</p>}
       {data && (
         <div className="space-y-3">
-          {head && <p className="text-[13.5px] font-medium">{head}</p>}
-          {f.length === 0 && <p className="text-sm text-muted-foreground">No fund, insider or short-interest data found for {symbol} yet.</p>}
-          <div className="grid gap-3 sm:grid-cols-2">
+          {head && !compact && <p className="text-[13.5px] font-medium">{head}</p>}
+          {f.length === 0 && !compact && <p className="text-sm text-muted-foreground">No fund, insider or short-interest data found for {symbol} yet.</p>}
+          <div className={`grid gap-3 ${compact ? "" : "sm:grid-cols-2"}`}>
             {f.map((x) => (
-              <div key={x.area} className={`rounded-xl border border-border bg-background/40 p-3 ${x.area === "call" || x.area === "events" ? "sm:col-span-2" : ""}`}>
+              <div key={x.area} className={`rounded-xl border border-border bg-background/40 p-3 ${!compact && (x.area === "call" || x.area === "events") ? "sm:col-span-2" : ""}`}>
                 <p className="mb-1 flex items-center gap-1.5 text-[12px] font-semibold"><ToneIcon t={x.tone} />{AREA[x.area]}{x.asOf && <span className="ms-auto text-[10.5px] font-normal text-muted-foreground">{shortDate(x.asOf)}</span>}</p>
                 <p className="mb-2 text-[12.5px] leading-snug text-muted-foreground">{x.text}</p>
                 {visual(x.area)}
@@ -182,7 +192,7 @@ export function WhoIsBehind({ symbol, price, onDarkLevels }: { symbol: string; p
               </div>
             ))}
           </div>
-          <MoreButton s={s} />
+          {!compact && <MoreButton s={s} />}
         </div>
       )}
     </section>

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, Crown, Download, ExternalLink, LayoutList, Search } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -161,6 +161,13 @@ export default function IndustryLeadersModal({ open, onOpenChange, stocks, isOtc
       && (!confirmedOnly || f.leaders[0].bucket === "confirmed")
       && (!needle || g.group.toLowerCase().includes(needle) || f.leaders.slice(0, 3).some((r) => r.symbol.toLowerCase().startsWith(needle))));
   }, [industries, q, leadingOnly, confirmedOnly, leadingCut]);
+
+  // the chart view in RS Alpha can walk through each industry's leader, strongest industries first
+  useEffect(() => {
+    if (!open || !industries.length) return;
+    const symbols = industries.filter(({ f }) => f.leaders.length > 0).map(({ f }) => f.leaders[0].symbol.toUpperCase());
+    try { localStorage.setItem("chartview-list-industry", JSON.stringify({ at: new Date().toISOString(), symbols })); } catch { /* ignore */ }
+  }, [open, industries]);
 
   const sel = view ? industries.find((x) => x.g.group === view) ?? null : null;
   const current = sel?.f ?? null;

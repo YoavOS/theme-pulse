@@ -196,6 +196,12 @@ export default function LeadersShortlistModal({ open, onOpenChange, stocks, isOt
     return { rows: st.maxSize > 0 ? capped.slice(0, st.maxSize) : capped, counts };
   }, [stocks, isOtcSymbol, savedBy, st, thresholds, rating, stages, insiders, sponsors, sponsorScore]);
 
+  // the chart view in RS Alpha can walk through the last shortlist built here
+  useEffect(() => {
+    if (!open || !rows.length) return;
+    try { localStorage.setItem("chartview-list-leaders", JSON.stringify({ at: new Date().toISOString(), symbols: rows.map((r) => r.s.symbol.toUpperCase()) })); } catch { /* ignore */ }
+  }, [open, rows]);
+
   const copy = async (text: string, msg: string) => {
     try { await navigator.clipboard.writeText(text); toast.success(msg); } catch { toast.error("Copy failed"); }
   };
