@@ -1,58 +1,63 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ColorType, CrosshairMode, LineStyle, PriceScaleMode, createChart,
+  type IChartApi, type IPriceLine, type ISeriesApi, type Logical, type Time, type UTCTimestamp,
+} from "lightweight-charts";
 import { Eraser, Magnet, Minus, MousePointer2, MoveDiagonal, MoveRight, Ruler, Square, Trash2, Waves } from "lucide-react";
-import { CHART } from "@/components/lens/QuarterlyChart";
 import { emaSeries, smaSeries, type Bars } from "@/lib/portfolio/engine";
-import { anchoredVwap, distToSegment, measure, niceTicks, pointAt, pointIndex, rayEnd, rsLine, toWeekly, weeklyRs, type ChartPoint } from "@/lib/proChart";
+import { anchoredVwap, distToSegment, measure, pointAt, pointIndex, rayEnd, rsLine, toWeekly, weeklyRs, type ChartPoint } from "@/lib/proChart";
 
 /**
- * TradingView-style chart for the RS Alpha chart view.
- *   Move: drag the chart · scroll to zoom where the mouse is · drag the price axis to stretch prices ·
- *         drag the time axis to zoom time · double-click the price axis for auto-scale · double-click the chart to reset.
- *   Draw: trend line, extended line, horizontal line, rectangle, anchored VWAP, measure. Click a drawing to select it,
- *         drag it or its ends to move, Delete to remove. Drawings are saved per stock on this device.
- * Daily or weekly bars, 9/21 EMA, 50/200 SMA, volume, RS line vs SPY, earnings marks and extra levels.
+ * TradingView-style chart for the RS Alpha chart view, built on TradingView's own open-source chart
+ * engine (lightweight-charts), so moving it feels the same: drag with momentum, scroll to zoom,
+ * drag the price or time axis to stretch, double-click an axis to reset, crosshair on every bar.
+ * Drawings sit on top in an SVG layer and follow the chart:
+ *   trend line, extended line, horizontal line, rectangle, anchored VWAP, measure.
+ *   Click–click or click-and-drag to draw; click a drawing to select it, drag it or its ends;
+ *   Delete removes it, Esc drops the tool. The magnet snaps points to the candle's open/high/low/close.
+ * Drawings are saved per stock on this device.
  */
 export type Tool = "cursor" | "trend" | "ray" | "hline" | "rect" | "avwap" | "measure";
 type Draw = { id: string; type: Exclude<Tool, "cursor" | "measure">; a: ChartPoint; b?: ChartPoint; color: string };
 export interface ProLevel { price: number; label: string; color: string }
 export interface ProMarker { date: string; label: string; title?: string; color?: string }
 
-const AX_R = 62, AX_B = 22, TOOLBAR = 36;
-const UP = CHART.positive, DN = CHART.negative;
-const COLORS = ["hsl(222 82% 66%)", "hsl(38 90% 58%)", "hsl(152 60% 50%)", "hsl(330 72% 62%)", "hsl(265 70% 68%)"];
+const COLORS = ["#5b8def", "#f0a830", "#2fbf71", "#e0558f", "#a173e6"];
+const AVWAP_COLOR = "#20b2aa";
 const IND = [
-  { key: "e9", label: "9 EMA", color: "hsl(190 85% 60%)" },
-  { key: "e21", label: "21 EMA", color: "hsl(38 90% 58%)" },
-  { key: "s50", label: "50 SMA", color: "hsl(200 80% 62%)" },
-  { key: "s200", label: "200 SMA", color: "hsl(330 70% 62%)" },
+  { key: "e9", label: "9 EMA", color: "#3cc6e8" },
+  { key: "e21", label: "21 EMA", color: "#f0a830" },
+  { key: "s50", label: "50 SMA", color: "#4aa8e8" },
+  { key: "s200", label: "200 SMA", color: "#e0558f" },
 ] as const;
 type IndKey = (typeof IND)[number]["key"] | "vol" | "rs";
 const RANGES = [["1M", 21], ["3M", 63], ["6M", 126], ["1Y", 252], ["2Y", 504], ["All", 99999]] as const;
 const store = { get<T>(k: string, d: T): T { try { const v = localStorage.getItem(k); return v ? (JSON.parse(v) as T) : d; } catch { return d; } }, set(k: string, v: unknown) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } } };
 const fmtP = (v: number) => (Math.abs(v) >= 1000 ? v.toFixed(0) : Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(2));
 const uid = () => Math.random().toString(36).slice(2, 9);
+const ts = (d: string) => (Date.parse(`${d}T00:00:00Z`) / 1000) as UTCTimestamp;
+/** The app's theme colours as rgb() strings (the chart engine can't read CSS variables). */
+function cssColor(expr: string) {
+  const el = document.createElement("span");
+  el.style.color = expr; el.style.display = "none"; document.body.appendChild(el);
+  const c = getComputedStyle(el).color; el.remove();
+  return c || "#888";
+}
 
 export function ProChart({ symbol, daily, spy, markers = [], levels = [], className = "" }: {
   symbol: string; daily: Bars; spy?: Bars | null; markers?: ProMarker[]; levels?: ProLevel[]; className?: string;
 }) {
-  // ---- size ----
-  const box = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState({ w: 800, h: 500 });
-  useLayoutEffect(() => {
-    const el = box.current; if (!el) return;
-    const ro = new ResizeObserver(([e]) => setSize({ w: Math.max(320, e.contentRect.width), h: Math.max(240, e.contentRect.height) }));
-    ro.observe(el); return () => ro.disconnect();
-  }, []);
-
   // ---- settings ----
   const [interval, setIntervalS] = useState<"D" | "W">(() => store.get("pc-interval", "D"));
-  const [ind, setInd] = useState<Record<IndKey, boolean>>(() => store.get("pc-ind", { e9: false, e21: true, s50: true, s200: true, vol: true, rs: true }));
+  const [ind, setInd] = useState<Record<IndKey, boolean>>(() => ({ e9: false, e21: true, s50: true, s200: true, vol: true, rs: true, ...store.get("pc-ind", {}) }));
   const [log, setLog] = useState<boolean>(() => store.get("pc-log", false));
   const [magnet, setMagnet] = useState<boolean>(() => store.get("pc-magnet", true));
+  const [rangeKey, setRangeKey] = useState<string>(() => store.get("pc-range", "6M"));
   useEffect(() => store.set("pc-interval", interval), [interval]);
   useEffect(() => store.set("pc-ind", ind), [ind]);
   useEffect(() => store.set("pc-log", log), [log]);
   useEffect(() => store.set("pc-magnet", magnet), [magnet]);
+  useEffect(() => store.set("pc-range", rangeKey), [rangeKey]);
 
   // ---- data ----
   const bars = useMemo(() => (interval === "W" ? toWeekly(daily) : daily), [daily, interval]);
@@ -61,101 +66,276 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
     e9: emaSeries(bars.c, 9), e21: emaSeries(bars.c, 21), s50: smaSeries(bars.c, 50), s200: smaSeries(bars.c, 200),
     rs: interval === "W" ? weeklyRs(bars, spy ?? null) : rsLine(bars, spy ?? null),
   }), [bars, spy, interval]);
+  const hasRs = ind.rs && !!spy && series.rs.some((v) => v != null);
 
   // ---- drawings ----
   const dkey = `pc-draw-${symbol}`;
   const [draws, setDraws] = useState<Draw[]>(() => store.get(dkey, []));
+  const [sel, setSel] = useState<string | null>(null);
+  const [hoverHit, setHoverHit] = useState<string | null>(null);
   useEffect(() => { setDraws(store.get(dkey, [])); setSel(null); }, [dkey]);
   const saveDraws = useCallback((f: (d: Draw[]) => Draw[]) => setDraws((d) => { const n = f(d); store.set(dkey, n); return n; }), [dkey]);
   const [tool, setTool] = useState<Tool>("cursor");
-  const [sel, setSel] = useState<string | null>(null);
-  const [pending, setPending] = useState<{ a: ChartPoint; b: ChartPoint; type: Tool } | null>(null);
-  const [meas, setMeas] = useState<{ a: { i: number; p: number }; b: { i: number; p: number } } | null>(null);
-  const avwaps = useMemo(() => {
-    const m = new Map<string, (number | null)[]>();
-    for (const d of draws) if (d.type === "avwap") m.set(d.id, anchoredVwap(bars, pointIndex(bars.d, d.a)));
-    return m;
-  }, [draws, bars]);
+  const [pending, setPending] = useState<{ type: Tool; a: ChartPoint; b: ChartPoint } | null>(null);
+  const [meas, setMeas] = useState<{ a: { i: number; p: number }; b: { i: number; p: number }; done: boolean } | null>(null);
 
-  // ---- view: bar width in px and the (fractional) bar index at the right edge of the plot ----
-  const plotW = size.w - AX_R - TOOLBAR;
-  const rsH = ind.rs && spy ? Math.round(size.h * 0.17) : 0;
-  const mainH = size.h - AX_B - rsH;
-  const [view, setView] = useState({ barW: 7, end: N + 3 });
-  const fit = useCallback((n: number) => { const count = Math.min(N, n); setView({ barW: Math.max(1.2, Math.min(40, (plotW - 40) / Math.max(10, count))), end: N + 3 }); }, [N, plotW]);
-  const [rangeKey, setRangeKey] = useState<string>(() => store.get("pc-range", "6M"));
-  useEffect(() => { const r = RANGES.find((x) => x[0] === rangeKey) ?? RANGES[2]; fit(interval === "W" ? Math.ceil(r[1] / 5) : r[1]); store.set("pc-range", rangeKey); }, [rangeKey, interval, symbol, fit]);
-  const start = view.end - plotW / view.barW;
-  const xOf = (i: number) => TOOLBAR + (i - start + 0.5) * view.barW;
-  const iOf = (x: number) => (x - TOOLBAR) / view.barW + start - 0.5;
-  const i0 = Math.max(0, Math.floor(start)), i1 = Math.min(N - 1, Math.ceil(view.end));
+  // ---- chart engine ----
+  const wrap = useRef<HTMLDivElement>(null);
+  const mainEl = useRef<HTMLDivElement>(null);
+  const rsEl = useRef<HTMLDivElement>(null);
+  const chart = useRef<IChartApi | null>(null);
+  const rsChart = useRef<IChartApi | null>(null);
+  const candle = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const vol = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const lines = useRef<Record<string, ISeriesApi<"Line">>>({});
+  const rsSeries = useRef<ISeriesApi<"Line"> | null>(null);
+  const avwapSeries = useRef<Map<string, ISeriesApi<"Line">>>(new Map());
+  const priceLines = useRef<IPriceLine[]>([]);
+  const [tick, setTick] = useState(0); // re-draw the overlay when the chart moves
+  const [legendI, setLegendI] = useState<number | null>(null);
+  const theme = useMemo(() => ({
+    up: cssColor("hsl(var(--up))"), down: cssColor("hsl(var(--down))"), text: cssColor("hsl(var(--muted-foreground))"),
+    grid: cssColor("hsl(var(--border) / 0.45)"), border: cssColor("hsl(var(--border))"), fg: cssColor("hsl(var(--foreground))"), bg: cssColor("hsl(var(--card))"),
+  }), []);
 
-  // ---- price scale ----
-  const [manual, setManual] = useState<{ lo: number; hi: number } | null>(null);
-  useEffect(() => setManual(null), [symbol, interval]);
-  const auto = useMemo(() => {
-    let lo = Infinity, hi = -Infinity;
-    for (let i = i0; i <= i1; i++) { lo = Math.min(lo, bars.l[i]); hi = Math.max(hi, bars.h[i]); }
-    if (!Number.isFinite(lo)) { lo = Math.min(...bars.l.slice(-50)); hi = Math.max(...bars.h.slice(-50)); }
-    const pad = (hi - lo) * 0.08 || hi * 0.05;
-    return { lo: Math.max(log ? hi * 0.01 : -Infinity, lo - pad), hi: hi + pad };
-  }, [bars, i0, i1, log]);
-  const sc = manual ?? auto;
-  const volTop = mainH * 0.8;
-  const T = (v: number) => (log ? Math.log(Math.max(v, 1e-9)) : v);
-  const yOf = (v: number) => 6 + (1 - (T(v) - T(sc.lo)) / (T(sc.hi) - T(sc.lo))) * (mainH - 12);
-  const pOf = (y: number) => { const t = T(sc.lo) + (1 - (y - 6) / (mainH - 12)) * (T(sc.hi) - T(sc.lo)); return log ? Math.exp(t) : t; };
+  useEffect(() => {
+    if (!mainEl.current) return;
+    const base = {
+      autoSize: true,
+      layout: { attributionLogo: false, background: { type: ColorType.Solid, color: theme.bg }, textColor: theme.text, fontSize: 11, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" },
+      grid: { vertLines: { color: theme.grid }, horzLines: { color: theme.grid } },
+      rightPriceScale: { borderColor: theme.border, minimumWidth: 64 },
+      timeScale: { borderColor: theme.border, rightOffset: 8, barSpacing: 7, minBarSpacing: 0.6, timeVisible: false },
+      crosshair: { mode: CrosshairMode.Normal, vertLine: { labelBackgroundColor: theme.fg }, horzLine: { labelBackgroundColor: theme.fg } },
+      kineticScroll: { mouse: true, touch: true },
+      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
+      handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: { time: true, price: true } },
+      localization: { priceFormatter: fmtP },
+    };
+    const c = createChart(mainEl.current, base);
+    chart.current = c;
+    candle.current = c.addCandlestickSeries({ upColor: theme.up, downColor: theme.down, wickUpColor: theme.up, wickDownColor: theme.down, borderVisible: false });
+    vol.current = c.addHistogramSeries({ priceFormat: { type: "volume" }, priceScaleId: "vol", lastValueVisible: false, priceLineVisible: false });
+    c.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+    for (const x of IND) lines.current[x.key] = c.addLineSeries({ color: x.color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+    c.subscribeCrosshairMove((p) => setLegendI(p.logical != null && p.point ? Math.round(p.logical) : null));
+    // RS line in its own pane, kept in step with the main chart
+    let rc: IChartApi | null = null;
+    if (rsEl.current) {
+      rc = createChart(rsEl.current, { ...base, timeScale: { ...base.timeScale, visible: false }, crosshair: { mode: CrosshairMode.Normal, vertLine: { visible: true, labelVisible: false }, horzLine: { visible: false } }, handleScroll: false, handleScale: false });
+      rsChart.current = rc;
+      rsSeries.current = rc.addLineSeries({ color: "#5b8def", lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+      rc.priceScale("right").applyOptions({ scaleMargins: { top: 0.12, bottom: 0.08 } });
+      c.timeScale().subscribeVisibleLogicalRangeChange((r) => { if (r) rc!.timeScale().setVisibleLogicalRange(r); });
+    }
+    return () => { c.remove(); rc?.remove(); chart.current = null; rsChart.current = null; avwapSeries.current.clear(); priceLines.current = []; };
+  }, [theme]);
 
-  // ---- interaction ----
-  const svg = useRef<SVGSVGElement>(null);
-  const [hover, setHover] = useState<{ x: number; y: number } | null>(null);
-  const drag = useRef<null | { kind: "pan" | "price" | "time" | "move" | "end-a" | "end-b" | "draw" | "measure"; x: number; y: number; view: typeof view; sc: { lo: number; hi: number }; id?: string; orig?: Draw }>(null);
-  const local = (e: { clientX: number; clientY: number }) => { const r = svg.current!.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
-  const snap = (i: number, p: number) => {
+  // data
+  useEffect(() => {
+    const c = chart.current; if (!c || !candle.current) return;
+    const t = bars.d.map(ts);
+    candle.current.setData(bars.c.map((_, i) => ({ time: t[i], open: bars.o[i], high: bars.h[i], low: bars.l[i], close: bars.c[i] })));
+    vol.current!.setData(bars.v.map((v, i) => ({ time: t[i], value: v, color: bars.c[i] >= bars.o[i] ? `${theme.up.replace("rgb", "rgba").replace(")", ", 0.28)")}` : `${theme.down.replace("rgb", "rgba").replace(")", ", 0.28)")}` })));
+    for (const x of IND) lines.current[x.key].setData(series[x.key].map((v, i) => (v == null ? { time: t[i] } : { time: t[i], value: v })));
+    rsSeries.current?.setData(series.rs.map((v, i) => (v == null ? { time: t[i] } : { time: t[i], value: v })));
+    const mk = markers.map((m) => ({ i: Math.max(0, pointIndex(bars.d, { t: m.date, p: 0 })), m })).filter((x) => x.i < N).sort((a, b) => a.i - b.i);
+    candle.current.setMarkers(mk.map(({ i, m }) => ({ time: t[i], position: "belowBar" as const, color: m.color ?? "#5b8def", shape: "circle" as const, text: m.label })));
+  }, [bars, series, markers, theme, N]);
+
+  // visible range: a fresh stock, interval or range button starts at the right edge
+  const fit = useCallback((key: string) => {
+    const r = RANGES.find((x) => x[0] === key) ?? RANGES[2];
+    const n = Math.min(N, interval === "W" ? Math.ceil(r[1] / 5) : r[1]);
+    chart.current?.timeScale().setVisibleLogicalRange({ from: N - n - 0.5, to: N + 6 } as never);
+    chart.current?.priceScale("right").applyOptions({ autoScale: true });
+  }, [N, interval]);
+  useEffect(() => { fit(rangeKey); }, [symbol, interval, fit]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // indicators, log scale, levels
+  useEffect(() => {
+    for (const x of IND) lines.current[x.key]?.applyOptions({ visible: ind[x.key] });
+    vol.current?.applyOptions({ visible: ind.vol });
+  }, [ind]);
+  useEffect(() => { chart.current?.priceScale("right").applyOptions({ mode: log ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal }); }, [log]);
+  useEffect(() => {
+    const s = candle.current; if (!s) return;
+    for (const p of priceLines.current) s.removePriceLine(p);
+    priceLines.current = levels.map((l) => s.createPriceLine({ price: l.price, color: l.color, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: l.label }));
+  }, [levels]);
+  // horizontal lines are the chart's own price lines (label on the price axis, like TradingView)
+  const hlinePL = useRef<Map<string, IPriceLine>>(new Map());
+  useEffect(() => {
+    const c = candle.current; if (!c) return;
+    for (const [, pl] of hlinePL.current) c.removePriceLine(pl);
+    hlinePL.current.clear();
+    for (const d of draws) if (d.type === "hline") hlinePL.current.set(d.id, c.createPriceLine({ price: d.a.p, color: d.color, lineWidth: sel === d.id || hoverHit === d.id ? 2 : 1, lineStyle: LineStyle.Solid, axisLabelVisible: true, title: "" }));
+  }, [draws, sel, hoverHit]); // eslint-disable-line react-hooks/exhaustive-deps
+  // anchored VWAP lines are real chart lines (they scale and show on the price axis like any study)
+  const avwapData = useMemo(() => new Map(draws.filter((d) => d.type === "avwap").map((d) => [d.id, anchoredVwap(bars, pointIndex(bars.d, d.a))])), [draws, bars]);
+  useEffect(() => {
+    const c = chart.current; if (!c) return;
+    const t = bars.d.map(ts);
+    for (const [id, s] of avwapSeries.current) if (!avwapData.has(id)) { c.removeSeries(s); avwapSeries.current.delete(id); }
+    for (const [id, data] of avwapData) {
+      const d = draws.find((x) => x.id === id)!;
+      let s = avwapSeries.current.get(id);
+      if (!s) { s = c.addLineSeries({ lineWidth: 2, priceLineVisible: false, crosshairMarkerVisible: false, lastValueVisible: true, title: "AVWAP" }); avwapSeries.current.set(id, s); }
+      s.applyOptions({ color: d.color, lineWidth: sel === id ? 3 : 2 });
+      s.setData(data.map((v, i) => (v == null ? { time: t[i] } : { time: t[i], value: v })).filter((p, i) => i >= pointIndex(bars.d, d.a)));
+    }
+  }, [avwapData, draws, bars, sel]);
+
+  // follow the chart every frame it moves (scroll, zoom, price-axis drag have no single event)
+  useEffect(() => {
+    let raf = 0, last = "";
+    const loop = () => {
+      const c = chart.current, s = candle.current;
+      if (c && s) {
+        const r = c.timeScale().getVisibleLogicalRange();
+        const sig = `${r?.from.toFixed(3)}|${r?.to.toFixed(3)}|${s.priceToCoordinate(bars.c[N - 1])?.toFixed(2)}|${s.priceToCoordinate(bars.c[N - 1] * 1.1)?.toFixed(2)}|${mainEl.current?.clientWidth}|${mainEl.current?.clientHeight}`;
+        if (sig !== last) { last = sig; setTick((x) => x + 1); }
+      }
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [bars, N]);
+
+  // ---- coordinates ----
+  const xOfI = (i: number) => chart.current?.timeScale().logicalToCoordinate(i as Logical) ?? -9999;
+  const iOfX = (x: number) => chart.current?.timeScale().coordinateToLogical(x) ?? 0;
+  const yOfP = (p: number) => candle.current?.priceToCoordinate(p) ?? -9999;
+  const pOfY = (y: number) => candle.current?.coordinateToPrice(y) ?? 0;
+  const paneW = chart.current ? chart.current.timeScale().width() : 0;
+  const paneH = chart.current && mainEl.current ? mainEl.current.clientHeight - chart.current.timeScale().height() : 0;
+  /** Magnet: the nearest open/high/low/close of the bar under the mouse. */
+  const snap = (i: number, y: number) => {
+    const p = pOfY(y);
     if (!magnet) return p;
     const k = Math.round(i); if (k < 0 || k >= N) return p;
-    const c = [bars.o[k], bars.h[k], bars.l[k], bars.c[k]];
-    const best = c.reduce((a, b) => (Math.abs(yOf(b) - yOf(p)) < Math.abs(yOf(a) - yOf(p)) ? b : a));
-    return Math.abs(yOf(best) - yOf(p)) < 14 ? best : p;
+    return [bars.o[k], bars.h[k], bars.l[k], bars.c[k]].reduce((a, b) => (Math.abs(yOfP(b) - y) < Math.abs(yOfP(a) - y) ? b : a));
   };
+  const ptAt = (x: number, y: number) => { const i = iOfX(x); return pointAt(bars.d, i, snap(i, y)); };
+  const xy = (pt: ChartPoint) => ({ x: xOfI(pointIndex(bars.d, pt)), y: yOfP(pt.p) });
 
-  const handles = (d: Draw) => {
-    const ax = xOf(pointIndex(bars.d, d.a)), ay = yOf(d.a.p);
-    const b = d.b ? { x: xOf(pointIndex(bars.d, d.b)), y: yOf(d.b.p) } : null;
-    return { ax, ay, b };
-  };
   const hit = (x: number, y: number): { id: string; part: "a" | "b" | "body" } | null => {
     for (const d of [...draws].reverse()) {
-      const { ax, ay, b } = handles(d);
-      if (Math.hypot(x - ax, y - ay) < 7 && d.type !== "hline") return { id: d.id, part: "a" };
-      if (b && Math.hypot(x - b.x, y - b.y) < 7) return { id: d.id, part: "b" };
-      if (d.type === "hline" && Math.abs(y - ay) < 5) return { id: d.id, part: "body" };
-      if ((d.type === "trend" || d.type === "ray") && b && distToSegment(x, y, ax, ay, b.x, b.y, d.type === "ray") < 5) return { id: d.id, part: "body" };
-      if (d.type === "rect" && b && x >= Math.min(ax, b.x) && x <= Math.max(ax, b.x) && y >= Math.min(ay, b.y) && y <= Math.max(ay, b.y)) return { id: d.id, part: "body" };
-      if (d.type === "avwap") {
-        const s = avwaps.get(d.id), k = Math.round(iOf(x));
-        if (s && k >= 0 && k < N && s[k] != null && Math.abs(yOf(s[k]!) - y) < 5) return { id: d.id, part: "body" };
-      }
+      const A = xy(d.a), B = d.b ? xy(d.b) : null;
+      if (d.type !== "hline" && Math.hypot(x - A.x, y - (d.type === "avwap" ? yOfP(avwapData.get(d.id)?.[pointIndex(bars.d, d.a)] ?? d.a.p) : A.y)) < 8) return { id: d.id, part: "a" };
+      if (B && Math.hypot(x - B.x, y - B.y) < 8) return { id: d.id, part: "b" };
+      if (d.type === "hline" && Math.abs(y - A.y) < 5) return { id: d.id, part: "body" };
+      if ((d.type === "trend" || d.type === "ray") && B && distToSegment(x, y, A.x, A.y, B.x, B.y, d.type === "ray") < 5) return { id: d.id, part: "body" };
+      if (d.type === "rect" && B && x >= Math.min(A.x, B.x) - 3 && x <= Math.max(A.x, B.x) + 3 && y >= Math.min(A.y, B.y) - 3 && y <= Math.max(A.y, B.y) + 3) return { id: d.id, part: "body" };
+      if (d.type === "avwap") { const v = avwapData.get(d.id)?.[Math.round(iOfX(x))]; if (v != null && Math.abs(yOfP(v) - y) < 5) return { id: d.id, part: "body" }; }
     }
     return null;
   };
 
-  // wheel: zoom where the mouse is (shift = pan)
-  const viewRef = useRef(view); viewRef.current = view;
+  // ---- pointer handling on the overlay ----
+  const [hover, setHover] = useState<{ x: number; y: number } | null>(null);
+  const drag = useRef<null | { id: string; part: "a" | "b" | "body"; x: number; y: number; orig: Draw; moved: boolean }>(null);
+  const placing = useRef<{ x: number; y: number; t: number } | null>(null);
+  const local = (e: { clientX: number; clientY: number }) => { const r = mainEl.current!.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  const inPane = (x: number, y: number) => x >= 0 && x <= paneW && y >= 0 && y <= paneH;
+
+  // Watch the mouse over the chart (without taking it from the chart) to know when it is over a drawing.
   useEffect(() => {
-    const el = svg.current; if (!el) return;
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      const { x } = local(e), v = viewRef.current;
-      if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) { const d = (e.deltaX || e.deltaY) / v.barW; setView({ ...v, end: Math.min(N + plotW / v.barW - 5, Math.max(10, v.end + d)) }); return; }
-      const f = e.deltaY > 0 ? 1 / 1.12 : 1.12, barW = Math.max(1, Math.min(60, v.barW * f));
-      const st = v.end - plotW / v.barW, at = (x - TOOLBAR) / v.barW + st; // bar under the mouse stays put
-      const nst = at - (x - TOOLBAR) / barW;
-      setView({ barW, end: nst + plotW / barW });
+    const el = mainEl.current; if (!el) return;
+    const onMove = (e: MouseEvent) => {
+      if (drag.current || tool !== "cursor") return;
+      const { x, y } = local(e);
+      setHoverHit(inPane(x, y) ? hit(x, y)?.id ?? null : null);
     };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, [N, plotW]);
+    el.addEventListener("mousemove", onMove);
+    return () => el.removeEventListener("mousemove", onMove);
+  });
+
+  const finishPending = (b: ChartPoint) => {
+    if (!pending) return;
+    const d: Draw = { id: uid(), type: pending.type as Draw["type"], a: pending.a, b, color: COLORS[draws.length % COLORS.length] };
+    saveDraws((ds) => [...ds, d]); setSel(d.id); setPending(null); setTool("cursor");
+  };
+  const onDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.button !== 0) return;
+    const { x, y } = local(e);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    if (tool === "measure") {
+      const i = iOfX(x), p = pOfY(y);
+      if (meas && !meas.done) { setMeas({ ...meas, b: { i, p }, done: true }); setTool("cursor"); }
+      else { setMeas({ a: { i, p }, b: { i, p }, done: false }); placing.current = { x, y, t: Date.now() }; }
+      return;
+    }
+    if (tool === "hline") { const d: Draw = { id: uid(), type: "hline", a: ptAt(x, y), color: COLORS[draws.length % COLORS.length] }; saveDraws((ds) => [...ds, d]); setSel(d.id); setTool("cursor"); return; }
+    if (tool === "avwap") { const i = Math.max(0, Math.min(N - 1, Math.round(iOfX(x)))); const d: Draw = { id: uid(), type: "avwap", a: pointAt(bars.d, i, bars.l[i]), color: AVWAP_COLOR }; saveDraws((ds) => [...ds, d]); setSel(d.id); setTool("cursor"); return; }
+    if (tool === "trend" || tool === "ray" || tool === "rect") {
+      // click–click (TradingView's way) or press–drag–release
+      if (pending) { finishPending(ptAt(x, y)); return; }
+      const a = ptAt(x, y);
+      setPending({ type: tool, a, b: a }); placing.current = { x, y, t: Date.now() };
+      return;
+    }
+    const h = hit(x, y);
+    if (h) startDrag(h, x, y);
+    else { setSel(null); setMeas(null); }
+  };
+  const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const { x, y } = local(e);
+    setHover({ x, y });
+    if (tool === "cursor" && !drag.current) setHoverHit(hit(x, y)?.id ?? null);
+    if (pending) setPending({ ...pending, b: ptAt(x, y) });
+    if (meas && !meas.done) setMeas({ ...meas, b: { i: iOfX(x), p: pOfY(y) } });
+  };
+  /** Moving a drawing (or one of its ends): follows the mouse anywhere on the page until the button is released. */
+  const moveDrag = (x: number, y: number) => {
+    const g = drag.current; if (!g) return;
+    g.moved = true;
+    const o = g.orig, di = Math.round(iOfX(x) - iOfX(g.x));
+    const shift = (pt: ChartPoint) => pointAt(bars.d, pointIndex(bars.d, pt) + di, pOfY(yOfP(pt.p) + (y - g.y)));
+    const next: Draw = g.part === "body"
+      ? { ...o, a: o.type === "hline" ? { ...o.a, p: snap(iOfX(x), yOfP(o.a.p) + (y - g.y)) } : shift(o.a), b: o.b ? shift(o.b) : undefined }
+      : g.part === "a" ? { ...o, a: o.type === "avwap" ? (() => { const i = Math.max(0, Math.min(N - 1, Math.round(iOfX(x)))); return pointAt(bars.d, i, bars.l[i]); })() : ptAt(x, y) }
+      : { ...o, b: ptAt(x, y) };
+    setDraws((ds) => ds.map((d) => (d.id === g.id ? next : d)));
+  };
+  const moveRef = useRef(moveDrag); moveRef.current = moveDrag;
+  const startDrag = (h: { id: string; part: "a" | "b" | "body" }, x: number, y: number) => {
+    setSel(h.id); setMeas(null);
+    drag.current = { ...h, x, y, orig: draws.find((d) => d.id === h.id)!, moved: false };
+    const mv = (e: PointerEvent) => { const p = local(e); moveRef.current(p.x, p.y); };
+    const upFn = () => {
+      window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", upFn);
+      if (drag.current?.moved) setDraws((ds) => { store.set(dkey, ds); return ds; });
+      drag.current = null; setHoverHit(null);
+    };
+    window.addEventListener("pointermove", mv); window.addEventListener("pointerup", upFn);
+  };
+  // A press on a drawing is taken before the chart sees it (so the chart doesn't scroll instead).
+  const paneBox = useRef<HTMLDivElement>(null);
+  const startRef = useRef(startDrag); startRef.current = startDrag;
+  const hitRef = useRef(hit); hitRef.current = hit;
+  const toolRef = useRef(tool); toolRef.current = tool;
+  useEffect(() => {
+    const el = paneBox.current; if (!el) return;
+    const onDownCap = (e: PointerEvent | MouseEvent) => {
+      if (toolRef.current !== "cursor" || ("button" in e && e.button !== 0) || drag.current) { if (drag.current && e.type === "mousedown") e.stopPropagation(); return; }
+      const { x, y } = local(e);
+      const h = hitRef.current(x, y);
+      if (!h) { if (e.type === "pointerdown") { setSel(null); setMeas((m) => (m && m.done ? null : m)); } return; }
+      e.stopPropagation(); e.preventDefault();
+      if (e.type === "pointerdown") startRef.current(h, x, y);
+    };
+    el.addEventListener("pointerdown", onDownCap, true);
+    el.addEventListener("mousedown", onDownCap, true);
+    return () => { el.removeEventListener("pointerdown", onDownCap, true); el.removeEventListener("mousedown", onDownCap, true); };
+  }, []);
+  const onUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    const { x, y } = local(e);
+    const p0 = placing.current; placing.current = null;
+    const dragged = p0 && Math.hypot(x - p0.x, y - p0.y) > 6;
+    if (pending && dragged) finishPending(ptAt(x, y));
+    if (meas && !meas.done && dragged) { setMeas({ ...meas, b: { i: iOfX(x), p: pOfY(y) }, done: true }); setTool("cursor"); }
+  };
 
   // keys: Delete removes the selected drawing, Escape drops the tool
   useEffect(() => {
@@ -168,225 +348,105 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
     return () => window.removeEventListener("keydown", onKey);
   }, [sel, saveDraws]);
 
-  const onDown = (e: React.PointerEvent) => {
-    const { x, y } = local(e);
-    (e.target as Element).setPointerCapture?.(e.pointerId);
-    const base = { x, y, view, sc: { ...sc } };
-    if (x > TOOLBAR + plotW) { drag.current = { kind: "price", ...base }; return; }
-    if (y > size.h - AX_B) { drag.current = { kind: "time", ...base }; return; }
-    if (y > mainH) { drag.current = { kind: "pan", ...base }; return; }
-    const i = iOf(x), p = pOf(y);
-    if (tool === "measure") { setMeas({ a: { i, p }, b: { i, p } }); drag.current = { kind: "measure", ...base }; return; }
-    if (tool !== "cursor") {
-      const pt = pointAt(bars.d, i, snap(i, p));
-      if (tool === "hline" || tool === "avwap") {
-        const d: Draw = { id: uid(), type: tool, a: tool === "avwap" ? pointAt(bars.d, i, bars.l[Math.max(0, Math.min(N - 1, Math.round(i)))]) : pt, color: tool === "avwap" ? "hsl(175 70% 50%)" : COLORS[draws.length % COLORS.length] };
-        saveDraws((ds) => [...ds, d]); setSel(d.id); setTool("cursor"); return;
-      }
-      setPending({ a: pt, b: pt, type: tool }); drag.current = { kind: "draw", ...base }; return;
-    }
-    const h = hit(x, y);
-    setMeas(null);
-    if (h) { setSel(h.id); const orig = draws.find((d) => d.id === h.id)!; drag.current = { kind: h.part === "a" ? "end-a" : h.part === "b" ? "end-b" : "move", ...base, id: h.id, orig }; return; }
-    setSel(null);
-    drag.current = { kind: "pan", ...base };
-  };
-
-  const onMove = (e: React.PointerEvent) => {
-    const { x, y } = local(e);
-    setHover({ x, y });
-    const g = drag.current; if (!g) return;
-    const dx = x - g.x, dy = y - g.y;
-    if (g.kind === "pan") {
-      setView({ ...g.view, end: Math.min(N + plotW / g.view.barW - 5, Math.max(10, g.view.end - dx / g.view.barW)) });
-      if (manual) { const span = g.sc.hi - g.sc.lo, sh = (dy / (mainH - 12)) * span; setManual({ lo: g.sc.lo + sh, hi: g.sc.hi + sh }); }
-    } else if (g.kind === "price") {
-      const f = Math.exp(dy * 0.005), mid = (g.sc.lo + g.sc.hi) / 2, half = ((g.sc.hi - g.sc.lo) / 2) * f;
-      setManual({ lo: mid - half, hi: mid + half });
-    } else if (g.kind === "time") {
-      const barW = Math.max(1, Math.min(60, g.view.barW * Math.exp(dx * 0.006)));
-      setView({ barW, end: g.view.end });
-    } else if (g.kind === "draw" && pending) {
-      const i = iOf(x); setPending({ ...pending, b: pointAt(bars.d, i, snap(i, pOf(y))) });
-    } else if (g.kind === "measure" && meas) {
-      setMeas({ a: meas.a, b: { i: iOf(x), p: pOf(y) } });
-    } else if (g.orig && g.id) {
-      const o = g.orig;
-      const shiftPt = (pt: ChartPoint) => { const i = pointIndex(bars.d, pt) + Math.round(dx / view.barW); return pointAt(bars.d, i, pOf(yOf(pt.p) + dy)); };
-      const at = (pt: ChartPoint) => { const i = iOf(x); return pointAt(bars.d, i, snap(i, pOf(y))); };
-      const next: Draw = g.kind === "move" ? { ...o, a: o.type === "hline" ? { ...o.a, p: pOf(yOf(o.a.p) + dy) } : shiftPt(o.a), b: o.b ? shiftPt(o.b) : undefined }
-        : g.kind === "end-a" ? { ...o, a: o.type === "avwap" ? (() => { const i = Math.round(iOf(x)); return pointAt(bars.d, i, bars.l[Math.max(0, Math.min(N - 1, i))]); })() : at(o.a) } : { ...o, b: at(o.b!) };
-      setDraws((ds) => ds.map((d) => (d.id === g.id ? next : d)));
-    }
-  };
-
-  const onUp = () => {
-    const g = drag.current; drag.current = null;
-    if (!g) return;
-    if (g.kind === "draw" && pending) {
-      const moved = Math.abs(xOf(pointIndex(bars.d, pending.b)) - xOf(pointIndex(bars.d, pending.a))) + Math.abs(yOf(pending.b.p) - yOf(pending.a.p)) > 6;
-      if (moved) { const d: Draw = { id: uid(), type: pending.type as Draw["type"], a: pending.a, b: pending.b, color: COLORS[draws.length % COLORS.length] }; saveDraws((ds) => [...ds, d]); setSel(d.id); }
-      setPending(null); setTool("cursor");
-    }
-    if (g.kind === "measure") setTool("cursor");
-    if (g.id) store.set(dkey, draws);
-  };
-
-  const onDbl = (e: React.MouseEvent) => {
-    const { x } = local(e);
-    if (x > TOOLBAR + plotW) { setManual(null); return; }
-    setManual(null); const r = RANGES.find((q) => q[0] === rangeKey) ?? RANGES[2]; fit(interval === "W" ? Math.ceil(r[1] / 5) : r[1]);
-  };
-
-  // ---- drawing helpers ----
-  const pricePath = (s: (number | null)[], yf = yOf) => { let d = "", pen = false; for (let i = i0; i <= i1; i++) { const v = s[i]; if (v == null) { pen = false; continue; } d += `${pen ? "L" : "M"}${xOf(i).toFixed(1)},${yf(v).toFixed(1)}`; pen = true; } return d; };
-  const hi = hover && hover.x > TOOLBAR && hover.x < TOOLBAR + plotW ? Math.round(iOf(hover.x)) : null;
-  const hb = hi != null && hi >= 0 && hi < N ? hi : N - 1;
-  const chg = hb > 0 ? (bars.c[hb] / bars.c[hb - 1] - 1) * 100 : null;
-  const maxV = Math.max(1, ...bars.v.slice(i0, i1 + 1));
-  const bw = Math.max(1, view.barW * 0.7);
-  const ticks = niceTicks(sc.lo, sc.hi, Math.max(3, Math.round(mainH / 70)));
-  const timeTicks = useMemo(() => {
-    const out: { i: number; label: string }[] = [];
-    let last = "";
-    const every = view.barW < 2.5 ? (interval === "W" ? 12 : 3) : view.barW < 5 ? (interval === "W" ? 6 : 1) : 1;
-    let n = 0;
-    for (let i = i0; i <= i1; i++) {
-      const m = bars.d[i].slice(0, 7);
-      if (m !== last) { last = m; if (n++ % every === 0) { const dt = new Date(`${bars.d[i]}T12:00:00Z`); out.push({ i, label: m.endsWith("-01") ? String(dt.getUTCFullYear()) : dt.toLocaleDateString("en-US", { month: "short", timeZone: "UTC" }) }); } }
-    }
-    return out;
-  }, [bars, i0, i1, view.barW, interval]);
-  const rsVis = series.rs.slice(i0, i1 + 1).filter((v): v is number => v != null);
-  const rsLo = Math.min(...rsVis), rsHi = Math.max(...rsVis);
-  const yRs = (v: number) => mainH + 6 + (1 - (v - rsLo) / (rsHi - rsLo || 1)) * (rsH - 12);
-  const rsNewHigh = rsVis.length > 0 && series.rs[N - 1] != null && series.rs[N - 1]! >= Math.max(...series.rs.slice(Math.max(0, N - (interval === "W" ? 52 : 252))).filter((v): v is number => v != null));
-  const lastUp = bars.c[N - 1] >= (bars.c[N - 2] ?? bars.c[N - 1]);
-
+  // ---- overlay drawing ----
+  void tick;
+  const drawing = tool !== "cursor";
+  const overlayActive = drawing || !!hoverHit || !!drag.current;
+  const handle = (x: number, y: number, color: string, k: string) => <circle key={k} cx={x} cy={y} r={4.5} fill={theme.bg} stroke={color} strokeWidth={1.8} />;
   const renderDraw = (d: Draw, preview = false) => {
-    const { ax, ay, b } = handles(d), on = sel === d.id || preview, w = on ? 2 : 1.4;
-    const H = on && !preview ? <>{d.type !== "hline" && <circle cx={ax} cy={ay} r={4} fill="hsl(var(--background))" stroke={d.color} strokeWidth={1.5} />}{b && <circle cx={b.x} cy={b.y} r={4} fill="hsl(var(--background))" stroke={d.color} strokeWidth={1.5} />}</> : null;
-    if (d.type === "hline") return <g key={d.id}><line x1={TOOLBAR} x2={TOOLBAR + plotW} y1={ay} y2={ay} stroke={d.color} strokeWidth={w} /></g>;
+    const on = preview || sel === d.id || hoverHit === d.id, w = on ? 2 : 1.5;
+    const A = xy(d.a);
+    if (d.type === "hline") return on ? <g key={d.id}>{handle(paneW / 2, A.y, d.color, "h")}</g> : null;
     if (d.type === "avwap") {
-      const s = avwaps.get(d.id) ?? [];
-      return <g key={d.id}><path d={pricePath(s)} fill="none" stroke={d.color} strokeWidth={w} /><circle cx={ax} cy={yOf(bars.l[Math.min(N - 1, pointIndex(bars.d, d.a))]) + 8} r={3.5} fill={d.color} />{on && <text x={ax + 6} y={yOf(bars.l[Math.min(N - 1, pointIndex(bars.d, d.a))]) + 20} fontSize={10} fill={d.color}>AVWAP from {d.a.t}</text>}</g>;
+      const i = pointIndex(bars.d, d.a), v = avwapData.get(d.id)?.[i];
+      return on && v != null ? <g key={d.id}>{handle(xOfI(i), yOfP(v), d.color, "a")}<text x={xOfI(i) + 8} y={yOfP(v) + 16} fontSize={10.5} fill={d.color}>AVWAP from {bars.d[Math.min(N - 1, i)]}</text></g> : null;
     }
-    if (!b) return null;
-    if (d.type === "rect") return <g key={d.id}><rect x={Math.min(ax, b.x)} y={Math.min(ay, b.y)} width={Math.abs(b.x - ax)} height={Math.abs(b.y - ay)} fill={d.color} fillOpacity={0.12} stroke={d.color} strokeWidth={w * 0.8} />{H}</g>;
-    const e = d.type === "ray" ? rayEnd(ax, ay, b.x, b.y, TOOLBAR + plotW, mainH) : b;
-    return <g key={d.id}><line x1={ax} y1={ay} x2={e.x} y2={e.y} stroke={d.color} strokeWidth={w} />{H}</g>;
+    if (!d.b) return null;
+    const B = xy(d.b);
+    if (d.type === "rect") return <g key={d.id}><rect x={Math.min(A.x, B.x)} y={Math.min(A.y, B.y)} width={Math.abs(B.x - A.x)} height={Math.abs(B.y - A.y)} fill={d.color} fillOpacity={0.12} stroke={d.color} strokeWidth={w * 0.8} />{on && <>{handle(A.x, A.y, d.color, "a")}{handle(B.x, B.y, d.color, "b")}</>}</g>;
+    const E = d.type === "ray" ? rayEnd(A.x, A.y, B.x, B.y, paneW, paneH) : B;
+    return <g key={d.id}><line x1={A.x} y1={A.y} x2={E.x} y2={E.y} stroke={d.color} strokeWidth={w} strokeLinecap="round" />{on && <>{handle(A.x, A.y, d.color, "a")}{handle(B.x, B.y, d.color, "b")}</>}</g>;
   };
-
+  const snapDot = drawing && hover && inPane(hover.x, hover.y) && tool !== "measure" ? (() => { const i = iOfX(hover.x), p = tool === "avwap" ? bars.l[Math.max(0, Math.min(N - 1, Math.round(i)))] : snap(i, hover.y); return { x: xOfI(Math.round(i)), y: yOfP(p), p }; })() : null;
+  const m = meas ? measure(meas.a, meas.b) : null;
+  const li = legendI != null && legendI >= 0 && legendI < N ? legendI : N - 1;
+  const chg = li > 0 ? (bars.c[li] / bars.c[li - 1] - 1) * 100 : null;
+  const selDraw = draws.find((d) => d.id === sel);
   const btn = (on: boolean) => `flex h-7 w-7 items-center justify-center rounded ${on ? "bg-primary/20 text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`;
   const TOOLS: [Tool, string, JSX.Element][] = [
-    ["cursor", "Move and select (Esc)", <MousePointer2 size={15} />], ["trend", "Trend line — drag from one point to another", <MoveDiagonal size={15} />],
-    ["ray", "Extended line — a trend line that continues to the right", <MoveRight size={15} />], ["hline", "Horizontal line — click a price", <Minus size={15} />],
-    ["rect", "Rectangle — drag over a zone", <Square size={14} />], ["avwap", "Anchored VWAP — click the day to start from", <Waves size={15} />],
-    ["measure", "Measure — drag to see % change and bars", <Ruler size={15} />],
+    ["cursor", "Move and select (Esc)", <MousePointer2 size={15} />], ["trend", "Trend line — click the start, then click the end (or drag)", <MoveDiagonal size={15} />],
+    ["ray", "Extended line — a trend line that keeps going right", <MoveRight size={15} />], ["hline", "Horizontal line — click a price", <Minus size={15} />],
+    ["rect", "Rectangle — click two corners (or drag)", <Square size={14} />], ["avwap", "Anchored VWAP — click the bar to start from", <Waves size={15} />],
+    ["measure", "Measure — click two points (or drag) for % change and bars", <Ruler size={15} />],
   ];
-  const selDraw = draws.find((d) => d.id === sel);
-  const m = meas ? measure(meas.a, meas.b) : null;
 
   return (
     <div className={`flex min-h-0 flex-col ${className}`} dir="ltr">
-      {/* top bar */}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 pb-1.5 text-[11.5px]">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 pb-1.5 text-[11.5px]">
         <div className="flex overflow-hidden rounded-md border border-border">
           {(["D", "W"] as const).map((k) => <button key={k} onClick={() => setIntervalS(k)} className={`px-2 py-0.5 font-mono ${interval === k ? "bg-primary/20 font-semibold text-primary" : "text-muted-foreground hover:text-foreground"}`}>{k === "D" ? "Daily" : "Weekly"}</button>)}
         </div>
         <div className="flex overflow-hidden rounded-md border border-border">
-          {RANGES.map(([k]) => <button key={k} onClick={() => { setRangeKey(k); const r = RANGES.find((q) => q[0] === k)!; fit(interval === "W" ? Math.ceil(r[1] / 5) : r[1]); setManual(null); }} className={`px-1.5 py-0.5 font-mono ${rangeKey === k ? "bg-primary/20 font-semibold text-primary" : "text-muted-foreground hover:text-foreground"}`}>{k}</button>)}
+          {RANGES.map(([k]) => <button key={k} onClick={() => { setRangeKey(k); fit(k); }} className={`px-1.5 py-0.5 font-mono ${rangeKey === k ? "bg-primary/20 font-semibold text-primary" : "text-muted-foreground hover:text-foreground"}`}>{k}</button>)}
         </div>
         <div className="flex flex-wrap gap-1">
-          {[...IND, { key: "vol", label: "Volume", color: "hsl(var(--muted-foreground))" }, { key: "rs", label: "RS line", color: "hsl(222 82% 66%)" }].map((x) => (
+          {[...IND, { key: "vol", label: "Volume", color: theme.text }, { key: "rs", label: "RS line", color: "#5b8def" }].map((x) => (
             <button key={x.key} onClick={() => setInd((s) => ({ ...s, [x.key]: !s[x.key as IndKey] }))} aria-pressed={ind[x.key as IndKey]}
               className={`rounded border px-1.5 py-0.5 ${ind[x.key as IndKey] ? "border-border" : "border-transparent text-muted-foreground line-through opacity-60"}`} style={ind[x.key as IndKey] ? { color: x.color } : undefined}>{x.label}</button>
           ))}
         </div>
         <div className="ms-auto flex gap-1">
-          <button onClick={() => setManual(null)} className={`rounded border px-1.5 py-0.5 font-mono ${!manual ? "border-primary/50 bg-primary/15 text-primary" : "border-border text-muted-foreground"}`} title="Auto-scale: prices fit the visible bars (or double-click the price axis)">Auto</button>
+          <button onClick={() => chart.current?.priceScale("right").applyOptions({ autoScale: true })} className="rounded border border-border px-1.5 py-0.5 font-mono text-muted-foreground hover:text-foreground" title="Fit prices to the visible bars (or double-click the price axis)">Auto</button>
           <button onClick={() => setLog((v) => !v)} className={`rounded border px-1.5 py-0.5 font-mono ${log ? "border-primary/50 bg-primary/15 text-primary" : "border-border text-muted-foreground"}`} title="Log scale: equal % moves look the same size">Log</button>
         </div>
       </div>
-      {/* legend */}
-      <div className="flex flex-wrap items-center gap-x-3 px-2 pb-1 font-mono text-[11px]">
-        <span className="text-muted-foreground">{bars.d[hb]}</span>
-        <span>O {fmtP(bars.o[hb])} H {fmtP(bars.h[hb])} L {fmtP(bars.l[hb])} C {fmtP(bars.c[hb])}{chg != null && <span className="ms-1" style={{ color: chg >= 0 ? UP : DN }}>{chg >= 0 ? "+" : ""}{chg.toFixed(2)}%</span>}</span>
-        <span className="text-muted-foreground">Vol {Intl.NumberFormat("en-US", { notation: "compact" }).format(bars.v[hb])}</span>
-        {IND.filter((x) => ind[x.key]).map((x) => <span key={x.key} style={{ color: x.color }}>{x.label} {series[x.key][hb] != null ? fmtP(series[x.key][hb]!) : "—"}</span>)}
+      <div className="flex flex-wrap items-center gap-x-3 px-1 pb-1 font-mono text-[11px]">
+        <span className="text-muted-foreground">{bars.d[li]}</span>
+        <span>O {fmtP(bars.o[li])} H {fmtP(bars.h[li])} L {fmtP(bars.l[li])} C {fmtP(bars.c[li])}{chg != null && <span className="ms-1" style={{ color: chg >= 0 ? theme.up : theme.down }}>{chg >= 0 ? "+" : ""}{chg.toFixed(2)}%</span>}</span>
+        <span className="text-muted-foreground">Vol {Intl.NumberFormat("en-US", { notation: "compact" }).format(bars.v[li])}</span>
+        {IND.filter((x) => ind[x.key]).map((x) => <span key={x.key} style={{ color: x.color }}>{x.label} {series[x.key][li] != null ? fmtP(series[x.key][li]!) : "—"}</span>)}
         {selDraw && <span className="ms-auto flex items-center gap-1 font-sans">
-          {COLORS.map((c) => <button key={c} onClick={() => saveDraws((ds) => ds.map((d) => (d.id === sel ? { ...d, color: c } : d)))} className="h-3.5 w-3.5 rounded-full border border-background" style={{ background: c }} aria-label="Color" />)}
+          {[...COLORS, AVWAP_COLOR].map((c) => <button key={c} onClick={() => saveDraws((ds) => ds.map((d) => (d.id === sel ? { ...d, color: c } : d)))} className="h-3.5 w-3.5 rounded-full border border-background" style={{ background: c }} aria-label="Color" />)}
           <button onClick={() => { saveDraws((ds) => ds.filter((d) => d.id !== sel)); setSel(null); }} className="ms-1 inline-flex items-center gap-1 rounded border border-border px-1.5 text-[11px] text-muted-foreground hover:text-foreground"><Trash2 size={11} />Delete</button>
         </span>}
       </div>
 
-      <div ref={box} className="relative min-h-0 flex-1">
-        {/* drawing tools */}
-        <div className="absolute left-0 top-0 z-10 flex flex-col gap-0.5 rounded-md border border-border bg-card p-0.5" style={{ width: TOOLBAR - 4 }}>
-          {TOOLS.map(([k, title, icon]) => <button key={k} title={title} aria-label={title} onClick={() => { setTool(k); setPending(null); }} className={btn(tool === k)}>{icon}</button>)}
+      <div ref={wrap} className="flex min-h-0 flex-1 gap-1">
+        <div className="flex shrink-0 flex-col gap-0.5 rounded-md border border-border bg-card p-0.5">
+          {TOOLS.map(([k, title, icon]) => <button key={k} title={title} aria-label={title} onClick={() => { setTool(k); setPending(null); if (k !== "measure") setMeas(null); }} className={btn(tool === k)}>{icon}</button>)}
           <span className="my-0.5 h-px bg-border" />
-          <button title={magnet ? "Magnet on: points snap to the candle's open, high, low or close" : "Magnet off"} onClick={() => setMagnet((v) => !v)} className={btn(magnet)}><Magnet size={14} /></button>
-          <button title="Remove every drawing on this stock" onClick={() => { if (draws.length) { saveDraws(() => []); setSel(null); } }} className={btn(false)}><Eraser size={14} /></button>
+          <button title={magnet ? "Magnet on: points snap to the candle's open, high, low or close" : "Magnet off: points go exactly where you click"} aria-label="Magnet" aria-pressed={magnet} onClick={() => setMagnet((v) => !v)} className={btn(magnet)}><Magnet size={14} /></button>
+          <button title="Remove every drawing on this stock" aria-label="Remove every drawing" onClick={() => { if (draws.length) { saveDraws(() => []); setSel(null); } }} className={btn(false)}><Eraser size={14} /></button>
         </div>
-        <svg ref={svg} width={size.w} height={size.h} className={`absolute inset-0 touch-none select-none ${tool !== "cursor" ? "cursor-crosshair" : drag.current?.kind === "pan" ? "cursor-grabbing" : "cursor-crosshair"}`}
-          onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerLeave={() => setHover(null)} onDoubleClick={onDbl}>
-          <defs><clipPath id={`pc-clip-${symbol}`}><rect x={TOOLBAR} y={0} width={plotW} height={mainH} /></clipPath><clipPath id={`pc-clip-rs-${symbol}`}><rect x={TOOLBAR} y={mainH} width={plotW} height={rsH} /></clipPath></defs>
-          {/* grid */}
-          {ticks.map((v) => <line key={v} x1={TOOLBAR} x2={TOOLBAR + plotW} y1={yOf(v)} y2={yOf(v)} stroke="hsl(var(--border))" strokeWidth={0.6} opacity={0.7} />)}
-          {timeTicks.map((t) => <line key={t.i} x1={xOf(t.i)} x2={xOf(t.i)} y1={0} y2={size.h - AX_B} stroke="hsl(var(--border))" strokeWidth={0.6} opacity={0.45} />)}
-          <g clipPath={`url(#pc-clip-${symbol})`}>
-            {ind.vol && Array.from({ length: i1 - i0 + 1 }, (_, k) => { const i = i0 + k, h = (bars.v[i] / maxV) * (mainH - volTop); return <rect key={`v${i}`} x={xOf(i) - bw / 2} y={mainH - h} width={bw} height={h} fill={bars.c[i] >= bars.o[i] ? UP : DN} opacity={0.18} />; })}
-            {levels.map((l, k) => <line key={`lv${k}`} x1={TOOLBAR} x2={TOOLBAR + plotW} y1={yOf(l.price)} y2={yOf(l.price)} stroke={l.color} strokeDasharray="6 4" strokeWidth={1}><title>{l.label}</title></line>)}
-            {Array.from({ length: i1 - i0 + 1 }, (_, k) => {
-              const i = i0 + k, up = bars.c[i] >= bars.o[i], col = up ? UP : DN;
-              return <g key={i}><line x1={xOf(i)} x2={xOf(i)} y1={yOf(bars.h[i])} y2={yOf(bars.l[i])} stroke={col} strokeWidth={1} />
-                <rect x={xOf(i) - bw / 2} y={yOf(Math.max(bars.o[i], bars.c[i]))} width={bw} height={Math.max(1, Math.abs(yOf(bars.o[i]) - yOf(bars.c[i])))} fill={col} /></g>;
-            })}
-            {IND.filter((x) => ind[x.key]).map((x) => <path key={x.key} d={pricePath(series[x.key])} fill="none" stroke={x.color} strokeWidth={1.3} />)}
-            {markers.map((mk, k) => { const i = Math.max(0, pointIndex(bars.d, { t: mk.date, p: 0 })); if (i < i0 || i > i1) return null; return <g key={`mk${k}`}><title>{mk.title ?? mk.label}</title><circle cx={xOf(i)} cy={mainH - 10} r={7} fill={mk.color ?? "hsl(var(--primary))"} /><text x={xOf(i)} y={mainH - 6.5} fontSize={9} textAnchor="middle" fill="#fff" fontWeight={700}>{mk.label}</text></g>; })}
-            {draws.map((d) => renderDraw(d))}
-            {pending && renderDraw({ id: "pending", type: pending.type as Draw["type"], a: pending.a, b: pending.b, color: COLORS[draws.length % COLORS.length] }, true)}
-            {meas && m && (() => {
-              const ax = xOf(meas.a.i), bx = xOf(meas.b.i), ay = yOf(meas.a.p), by = yOf(meas.b.p), up = m.diff >= 0, col = up ? "hsl(222 82% 66%)" : DN;
-              return <g><rect x={Math.min(ax, bx)} y={Math.min(ay, by)} width={Math.abs(bx - ax)} height={Math.abs(by - ay)} fill={col} fillOpacity={0.15} stroke={col} strokeDasharray="3 2" />
-                <rect x={(ax + bx) / 2 - 62} y={(up ? Math.min(ay, by) - 40 : Math.max(ay, by) + 6)} width={124} height={34} rx={4} fill={col} />
-                <text x={(ax + bx) / 2} y={(up ? Math.min(ay, by) - 26 : Math.max(ay, by) + 20)} fontSize={11} textAnchor="middle" fill="#fff" className="font-mono">{`${m.diff >= 0 ? "+" : ""}${fmtP(m.diff)} (${m.pct >= 0 ? "+" : ""}${m.pct.toFixed(2)}%)`}</text>
-                <text x={(ax + bx) / 2} y={(up ? Math.min(ay, by) - 12 : Math.max(ay, by) + 34)} fontSize={10.5} textAnchor="middle" fill="#fff" className="font-mono">{`${m.bars} ${interval === "W" ? "weeks" : "bars"}`}</text></g>;
-            })()}
-          </g>
-          {/* RS pane */}
-          {rsH > 0 && rsVis.length > 1 && <g clipPath={`url(#pc-clip-rs-${symbol})`}>
-            <line x1={TOOLBAR} x2={TOOLBAR + plotW} y1={mainH} y2={mainH} stroke="hsl(var(--border))" />
-            <text x={TOOLBAR + 6} y={mainH + 14} fontSize={10} fill="hsl(var(--muted-foreground))">RS line vs SPY{rsNewHigh ? " — at a 52-week high" : ""}</text>
-            <path d={pricePath(series.rs, yRs)} fill="none" stroke="hsl(222 82% 66%)" strokeWidth={1.4} />
-            {rsNewHigh && series.rs[N - 1] != null && N - 1 >= i0 && N - 1 <= i1 && <circle cx={xOf(N - 1)} cy={yRs(series.rs[N - 1]!)} r={3.5} fill={UP} />}
-          </g>}
-          {/* price axis */}
-          <rect x={TOOLBAR + plotW} y={0} width={AX_R} height={size.h - AX_B} fill="hsl(var(--background))" className="cursor-ns-resize" />
-          <line x1={TOOLBAR + plotW} x2={TOOLBAR + plotW} y1={0} y2={size.h - AX_B} stroke="hsl(var(--border))" />
-          {ticks.map((v) => yOf(v) > 4 && yOf(v) < mainH - 4 && <text key={`t${v}`} x={TOOLBAR + plotW + 6} y={yOf(v) + 3.5} fontSize={10.5} fill="hsl(var(--muted-foreground))" className="pointer-events-none font-mono">{fmtP(v)}</text>)}
-          {levels.map((l, k) => yOf(l.price) > 0 && yOf(l.price) < mainH && <g key={`lt${k}`} className="pointer-events-none"><rect x={TOOLBAR + plotW + 1} y={yOf(l.price) - 8} width={AX_R - 2} height={16} rx={3} fill={l.color} opacity={0.85} /><text x={TOOLBAR + plotW + 5} y={yOf(l.price) + 4} fontSize={10.5} fill="#fff" className="font-mono">{fmtP(l.price)}</text></g>)}
-          <g className="pointer-events-none"><rect x={TOOLBAR + plotW + 1} y={yOf(bars.c[N - 1]) - 8} width={AX_R - 2} height={16} rx={3} fill={lastUp ? UP : DN} /><text x={TOOLBAR + plotW + 5} y={yOf(bars.c[N - 1]) + 4} fontSize={10.5} fill="#fff" className="font-mono">{fmtP(bars.c[N - 1])}</text>
-            <line x1={TOOLBAR} x2={TOOLBAR + plotW} y1={yOf(bars.c[N - 1])} y2={yOf(bars.c[N - 1])} stroke={lastUp ? UP : DN} strokeDasharray="1 3" opacity={0.8} /></g>
-          {draws.map((d) => {
-            const v = d.type === "hline" ? d.a.p : d.type === "avwap" ? avwaps.get(d.id)?.[N - 1] ?? null : null;
-            if (v == null || yOf(v) < 0 || yOf(v) > mainH) return null;
-            return <g key={`ax${d.id}`} className="pointer-events-none"><rect x={TOOLBAR + plotW + 1} y={yOf(v) - 8} width={AX_R - 2} height={16} rx={3} fill={d.color} /><text x={TOOLBAR + plotW + 5} y={yOf(v) + 4} fontSize={10.5} fill="#fff" className="font-mono">{fmtP(v)}</text></g>;
-          })}
-          {/* time axis */}
-          <rect x={TOOLBAR} y={size.h - AX_B} width={plotW} height={AX_B} fill="hsl(var(--background))" className="cursor-ew-resize" />
-          <line x1={TOOLBAR} x2={TOOLBAR + plotW + AX_R} y1={size.h - AX_B} y2={size.h - AX_B} stroke="hsl(var(--border))" />
-          {timeTicks.map((t) => xOf(t.i) > TOOLBAR + 10 && xOf(t.i) < TOOLBAR + plotW - 10 && <text key={`x${t.i}`} x={xOf(t.i)} y={size.h - 7} fontSize={10.5} textAnchor="middle" fill="hsl(var(--muted-foreground))" className="pointer-events-none">{t.label}</text>)}
-          {/* crosshair */}
-          {hover && hover.x > TOOLBAR && hover.x < TOOLBAR + plotW && hover.y < size.h - AX_B && (
-            <g className="pointer-events-none">
-              <line x1={xOf(Math.round(iOf(hover.x)))} x2={xOf(Math.round(iOf(hover.x)))} y1={0} y2={size.h - AX_B} stroke="hsl(var(--muted-foreground))" strokeDasharray="4 4" strokeWidth={0.8} />
-              {hover.y < mainH && <><line x1={TOOLBAR} x2={TOOLBAR + plotW} y1={hover.y} y2={hover.y} stroke="hsl(var(--muted-foreground))" strokeDasharray="4 4" strokeWidth={0.8} />
-                <rect x={TOOLBAR + plotW + 1} y={hover.y - 9} width={AX_R - 2} height={18} rx={3} fill="hsl(var(--foreground))" /><text x={TOOLBAR + plotW + 5} y={hover.y + 4} fontSize={10.5} fill="hsl(var(--background))" className="font-mono">{fmtP(pOf(hover.y))}</text></>}
-              {hb >= 0 && <><rect x={xOf(Math.round(iOf(hover.x))) - 40} y={size.h - AX_B + 2} width={80} height={18} rx={3} fill="hsl(var(--foreground))" /><text x={xOf(Math.round(iOf(hover.x)))} y={size.h - 7} fontSize={10.5} textAnchor="middle" fill="hsl(var(--background))" className="font-mono">{Math.round(iOf(hover.x)) < N ? bars.d[Math.max(0, Math.round(iOf(hover.x)))] : "—"}</text></>}
-            </g>
-          )}
-        </svg>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div ref={paneBox} className="relative min-h-0 flex-1">
+            <div ref={mainEl} className="absolute inset-0" />
+            <svg className="absolute left-0 top-0 z-[5]" width={paneW} height={paneH}
+              style={{ pointerEvents: overlayActive ? "auto" : "none", cursor: drawing ? "crosshair" : drag.current ? "grabbing" : hoverHit ? "move" : "default" }}
+              onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerLeave={() => { setHover(null); if (!drag.current) setHoverHit(null); }}>
+              {draws.map((d) => renderDraw(d))}
+              {pending && renderDraw({ id: "pending", type: pending.type as Draw["type"], a: pending.a, b: pending.b, color: COLORS[draws.length % COLORS.length] }, true)}
+              {drawing && hover && inPane(hover.x, hover.y) && <g pointerEvents="none">
+                <line x1={0} x2={paneW} y1={snapDot?.y ?? hover.y} y2={snapDot?.y ?? hover.y} stroke={theme.text} strokeDasharray="4 4" strokeWidth={0.8} />
+                <line x1={snapDot?.x ?? hover.x} x2={snapDot?.x ?? hover.x} y1={0} y2={paneH} stroke={theme.text} strokeDasharray="4 4" strokeWidth={0.8} />
+                {snapDot && <circle cx={snapDot.x} cy={snapDot.y} r={4} fill={theme.fg} />}
+              </g>}
+              {meas && m && (() => {
+                const ax = xOfI(meas.a.i), bx = xOfI(meas.b.i), ay = yOfP(meas.a.p), by = yOfP(meas.b.p), up = m.diff >= 0, col = up ? "#5b8def" : theme.down;
+                const top = Math.min(ay, by), bot = Math.max(ay, by), cx = (ax + bx) / 2;
+                return <g pointerEvents="none"><rect x={Math.min(ax, bx)} y={top} width={Math.abs(bx - ax)} height={bot - top} fill={col} fillOpacity={0.15} stroke={col} strokeDasharray="3 2" />
+                  <line x1={cx} x2={cx} y1={ay} y2={by} stroke={col} markerEnd="" /><rect x={cx - 66} y={up ? top - 40 : bot + 6} width={132} height={34} rx={4} fill={col} />
+                  <text x={cx} y={up ? top - 26 : bot + 20} fontSize={11} textAnchor="middle" fill="#fff" fontFamily="ui-monospace,monospace">{`${m.diff >= 0 ? "+" : ""}${fmtP(m.diff)} (${m.pct >= 0 ? "+" : ""}${m.pct.toFixed(2)}%)`}</text>
+                  <text x={cx} y={up ? top - 12 : bot + 34} fontSize={10.5} textAnchor="middle" fill="#fff" fontFamily="ui-monospace,monospace">{`${m.bars} ${interval === "W" ? "weeks" : "bars"}`}</text></g>;
+              })()}
+            </svg>
+          </div>
+          <div className="relative shrink-0" style={{ height: hasRs ? "17%" : 0, display: hasRs ? undefined : "none" }}>
+            <div ref={rsEl} className="absolute inset-0" />
+            <span className="pointer-events-none absolute left-2 top-1 z-[2] text-[10.5px] text-muted-foreground">RS line vs SPY</span>
+          </div>
+          <p className="pt-0.5 text-end text-[9.5px] text-muted-foreground">Chart engine: <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer" className="hover:underline">TradingView Lightweight Charts™</a></p>
+        </div>
       </div>
     </div>
   );
