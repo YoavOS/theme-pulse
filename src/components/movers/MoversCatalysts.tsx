@@ -26,6 +26,21 @@ const TYPE_COLOR: Record<CatType, string> = {
 const CAPS: [number, string][] = [[3e8, "$300M+"], [1e9, "$1B+"], [2e9, "$2B+"], [1e10, "$10B+"]];
 const SESSION_TAG: Record<MoverSession, string> = { pre: "PRE", regular: "", post: "POST" };
 // compact: one line per stock (symbol · % · chart+volume · sentiment · catalyst); comfortable: the full rows
+const groupOf = (r: MoverRow) => r.industry ?? r.sector ?? "Other";
+type Sections = Prefs["sections"];
+const TYPE_ORDER: CatType[] = ["EARNINGS", "GUIDANCE", "DEAL", "ANALYST", "INDEX", "FDA", "PRODUCT", "OFFERING", "SECTOR", "MACRO", "NO NEWS"];
+/** Split the rows into sections (like the TradingView-style lists): by group, catalyst type, direction or session. */
+function sectionize(rows: Row[], by: Sections, live: Tab): { key: string; label: string; rows: Row[] }[] {
+  if (by === "none") return [{ key: "all", label: "", rows }];
+  const keyOf = (r: Row) => by === "group" ? groupOf(r) : by === "type" ? (r.type ?? "WRITING…") : by === "direction" ? (r.chg >= 0 ? "Gainers" : "Losers") : (r.session ?? (live === "all" ? "regular" : live));
+  const m = new Map<string, Row[]>();
+  for (const r of rows) m.set(keyOf(r), [...(m.get(keyOf(r)) ?? []), r]);
+  const order = (k: string) => by === "type" ? (TYPE_ORDER.indexOf(k as CatType) + 1 || 99) : by === "direction" ? (k === "Gainers" ? 0 : 1) : by === "session" ? ["pre", "regular", "post"].indexOf(k) : 0;
+  const label = (k: string) => by === "session" ? ({ pre: "Pre-market", regular: "Regular session", post: "After hours" } as Record<string, string>)[k] ?? k : k;
+  return [...m].map(([k, v]) => ({ key: k, label: label(k), rows: v }))
+    .sort((a, b) => order(a.key) - order(b.key) || b.rows.length - a.rows.length || Math.abs(avgOf(b.rows)) - Math.abs(avgOf(a.rows)));
+}
+const avgOf = (rows: MoverRow[]) => rows.reduce((a, r) => a + r.chg, 0) / (rows.length || 1);
 const GRID = { dense: "grid-cols-[minmax(96px,128px)_74px_92px_74px_1fr]", full: "grid-cols-[minmax(130px,170px)_118px_92px_1fr]" };
 const dayLabel = (iso: string) => new Date(iso + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 const etTime = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/New_York" }) + " ET";
@@ -42,7 +57,8 @@ function useRows(tab: Tab, prefs: Prefs, sortDesc = true) {
     const d = res?.day;
     if (!d) return [] as Row[];
     const base: Row[] = tab === "all" ? allSessions(d) : (d.sessions[tab] ?? []);
-    return filterRows(base, prefs).sort((a, b) => (sortDesc ? b.chg - a.chg : a.chg - b.chg));
+    // RS is the 1–99 rating; lists saved before it was a rating show none until the next refresh
+    return filterRows(base, prefs).map((r) => (r.rs != null && (r.rs < 1 || r.rs > 99) ? { ...r, rs: null } : r)).sort((a, b) => (sortDesc ? b.chg - a.chg : a.chg - b.chg));
   }, [res, tab, prefs, sortDesc]);
 }
 
@@ -128,7 +144,10 @@ export default function MoversWorkspace({ onClose }: { onClose: () => void }) {
   const [tab, setTab] = useState<Tab>(() => st.res?.live ?? "all");
   const [sortDesc, setSortDesc] = useState(true);
   const [drawer, setDrawer] = useState<Drawer>(null);
-  const rows = useRows(tab, prefs, sortDesc);
+  const listed = useRows(tab, prefs, sortDesc);
+  const [group, setGroup] = useState<string | null>(null);
+  const rows = useMemo(() => group ? listed.filter((r) => groupOf(r) === group) : listed, [listed, group]);
+  const [closed, setClosed] = useState<Set<string>>(new Set());
   // the PRE / POST tag only helps when the list mixes sessions
   const mixedSessions = new Set(rows.map((r) => r.session ?? tab)).size > 1;
   const [pane, setPane] = useState<Pane | null>(null);
@@ -157,7 +176,7 @@ export default function MoversWorkspace({ onClose }: { onClose: () => void }) {
       </nav>
       {drawer && <aside className="w-[290px] shrink-0 overflow-y-auto rounded-xl border border-border bg-card/70">
         {drawer === "market" && <MarketDrawer drivers={drivers} onPick={(i) => setPane({ kind: "driver", i })} />}
-        {drawer === "groups" && <GroupsDrawer rows={rows} />}
+        {drawer === "groups" && <GroupsDrawer rows={listed} active={group} onPick={(g) => setGroup(group === g ? null : g)} />}
         {drawer === "earnings" && <EarningsDrawer rows={rows} onPick={(s) => setPane({ kind: "stock", symbol: s })} />}
         {drawer === "filters" && <div className="space-y-3 p-3 text-[12.5px]"><h3 className="font-semibold">Filters</h3><Options prefs={prefs} setPrefs={setPrefs} /></div>}
       </aside>}
@@ -172,12 +191,18 @@ export default function MoversWorkspace({ onClose }: { onClose: () => void }) {
                 className={`border-b-2 px-2.5 pb-1 pt-1.5 text-[13px] font-semibold transition-colors ${tab === k ? "border-[hsl(222_82%_64%)] text-[hsl(222_82%_68%)]" : "border-transparent text-muted-foreground hover:text-foreground"}`}>{label}</button>
             ))}
           </nav>
+          {group && <button onClick={() => setGroup(null)} className="flex max-w-[260px] items-center gap-1.5 rounded-md border border-[hsl(222_82%_64%)]/60 bg-[hsl(222_82%_64%)]/15 px-2 py-0.5 text-[12px] font-semibold text-[hsl(222_82%_75%)]" title="Show all groups">
+            <span className="truncate">{group}</span> <span aria-hidden="true">✕</span></button>}
           <div className="ms-auto flex items-center gap-3 text-[13px]">
             <div className="flex items-center gap-1.5">
               <button aria-label="Previous day" disabled={!prevDay || st.loading} onClick={() => prevDay && movers.open(prevDay)} className="grid size-6 place-items-center rounded text-muted-foreground hover:text-foreground disabled:opacity-30"><ChevronLeft size={15} /></button>
               <span className="min-w-[92px] text-center font-semibold tabular-nums text-foreground/80">{day ? dayLabel(day.date) : "—"}</span>
               <button aria-label="Next day" disabled={!nextDay || st.loading} onClick={() => nextDay && movers.open(nextDay)} className="grid size-6 place-items-center rounded text-muted-foreground hover:text-foreground disabled:opacity-30"><ChevronRight size={15} /></button>
             </div>
+            <label className="flex items-center gap-1.5 text-[11.5px] font-semibold text-muted-foreground">Sections
+              <select value={prefs.sections} onChange={(e) => setPrefs({ sections: e.target.value as Sections })} className="h-6 rounded border border-white/10 bg-background px-1 text-[11.5px] text-foreground">
+                <option value="none">None</option><option value="group">Group</option><option value="type">Catalyst type</option><option value="direction">Gainers / losers</option><option value="session">Session</option>
+              </select></label>
             <div className="flex overflow-hidden rounded-md border border-white/10 text-[11.5px] font-semibold" role="group" aria-label="Row size">
               {([[true, "Compact"], [false, "Full"]] as const).map(([v, l]) => <button key={l} onClick={() => setPrefs({ dense: v })} aria-pressed={prefs.dense === v}
                 className={`px-2 py-0.5 ${prefs.dense === v ? "bg-white/10 text-foreground" : "text-muted-foreground hover:text-foreground"}`}>{l}</button>)}
@@ -221,8 +246,19 @@ export default function MoversWorkspace({ onClose }: { onClose: () => void }) {
             : st.err ? <p className="px-4 py-6 text-sm text-destructive">{st.err}</p>
             : !rows.length ? <p className="px-4 py-6 text-sm text-muted-foreground">{st.refreshing ? "Finding the movers, their earnings and news…" : day?.updatedAt ? "No stock matches the options for this session." : isToday ? "Nothing saved for today yet — press the blue refresh button (works 4:00 AM–8:00 PM ET on trading days)." : "Nothing was saved for this day."}</p>
             : <>
-              {(prefs.dense ? rows.filter((r) => r.type !== "NO NEWS") : rows).map((r) => (mixedSessions ? r : { ...r, session: undefined })).map((r) => <TableRow key={r.symbol + (r.session ?? "")} r={r} dense={prefs.dense} sel={pane?.kind === "stock" && pane.symbol === r.symbol} onPick={() => setPane({ kind: "stock", symbol: r.symbol })} />)}
-              {prefs.dense && <NoNewsRow rows={rows.filter((r) => r.type === "NO NEWS")} sel={pane?.kind === "stock" ? pane.symbol : null} onPick={(s) => setPane({ kind: "stock", symbol: s })} />}
+              {sectionize(prefs.dense && prefs.sections !== "type" ? rows.filter((r) => r.type !== "NO NEWS") : rows, prefs.sections, tab).map((sec) => (
+                <div key={sec.key}>
+                  {sec.label && <button onClick={() => setClosed((c) => { const n = new Set(c); n.has(sec.key) ? n.delete(sec.key) : n.add(sec.key); return n; })} aria-expanded={!closed.has(sec.key)}
+                    className="sticky top-0 z-[1] flex w-full items-center gap-2 border-b border-white/[0.06] bg-[hsl(222_22%_11%)]/95 px-4 py-1.5 text-start text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground backdrop-blur hover:text-foreground">
+                    <ChevronDown size={12} className={closed.has(sec.key) ? "-rotate-90" : ""} />
+                    {prefs.sections === "type" ? <TypeChip t={sec.key as CatType} /> : <span className="truncate">{sec.label}</span>}
+                    <span className="font-normal normal-case tracking-normal">{sec.rows.length}</span>
+                    <span className="ms-auto font-semibold normal-case tracking-normal tabular-nums" style={{ color: avgOf(sec.rows) >= 0 ? UP : DOWN }}>avg {pct(avgOf(sec.rows), 1)}</span>
+                  </button>}
+                  {!closed.has(sec.key) && sec.rows.map((r) => (mixedSessions || prefs.sections === "session" ? r : { ...r, session: undefined })).map((r) => <TableRow key={r.symbol + (r.session ?? "")} r={prefs.sections === "session" ? { ...r, session: undefined } : r} dense={prefs.dense} sel={pane?.kind === "stock" && pane.symbol === r.symbol} onPick={() => setPane({ kind: "stock", symbol: r.symbol })} />)}
+                </div>
+              ))}
+              {prefs.dense && prefs.sections !== "type" && <NoNewsRow rows={rows.filter((r) => r.type === "NO NEWS")} sel={pane?.kind === "stock" ? pane.symbol : null} onPick={(s) => setPane({ kind: "stock", symbol: s })} />}
             </>}
           {st.note && <p className="px-4 py-2 text-[11.5px] text-muted-foreground">{st.note}</p>}
         </div>
@@ -256,7 +292,7 @@ function TableRow({ r, sel, dense, onPick }: { r: Row; sel: boolean; dense: bool
           {r.inRs && <span className="size-1.5 shrink-0 rounded-full bg-[hsl(222_82%_64%)]" title="In your RS list" />}
         </div>
         <span className="text-end text-[13.5px] font-semibold tabular-nums" style={{ color: up ? UP : DOWN }}>{pct(r.chg)}</span>
-        <span className="flex items-center justify-end gap-1.5"><Spark v={r.spark} up={up} />{r.rvol != null && <span className="w-7 text-end text-[10.5px] text-muted-foreground">{r.rvol.toFixed(1)}x</span>}</span>
+        <span className="flex items-center justify-end gap-1.5"><Spark v={r.spark} up={up} />{r.rvol != null && r.rvol >= 0.1 && <span className="w-7 text-end text-[10.5px] text-muted-foreground" title="Volume vs. its 20-day average">{r.rvol.toFixed(1)}x</span>}</span>
         <span className="flex justify-center"><span className="rounded px-2 py-px text-[11.5px]" style={{ color: up ? UP : DOWN, background: `color-mix(in srgb, ${up ? UP : DOWN} 12%, transparent)` }}>{r.sentiment}</span></span>
         <div className={`min-w-0 text-[13px] leading-[1.45] text-foreground/90 ${sel ? "" : "truncate"}`}><Catalyst r={r} /></div>
       </div>
@@ -275,7 +311,7 @@ function TableRow({ r, sel, dense, onPick }: { r: Row; sel: boolean; dense: bool
       </div>
       <div className="text-end">
         <div className="text-[15px] font-semibold tabular-nums" style={{ color: up ? UP : DOWN }}>{pct(r.chg)}</div>
-        <div className="mt-0.5 flex items-center justify-end gap-1.5"><Spark v={r.spark} up={up} />{r.rvol != null && <span className="text-[11px] text-muted-foreground" title="Volume vs. its 20-day average">{r.rvol.toFixed(1)}x</span>}</div>
+        <div className="mt-0.5 flex items-center justify-end gap-1.5"><Spark v={r.spark} up={up} />{r.rvol != null && r.rvol >= 0.1 && <span className="text-[11px] text-muted-foreground" title="Volume vs. its 20-day average">{r.rvol.toFixed(1)}x</span>}</div>
       </div>
       <span className="flex justify-center pt-0.5"><span className="rounded-md px-3 py-1 text-[12.5px]" style={{ color: up ? UP : DOWN, background: `color-mix(in srgb, ${up ? UP : DOWN} 12%, transparent)` }}>{r.sentiment}</span></span>
       <div className="text-[14px] leading-[1.55] text-foreground/90">
@@ -383,20 +419,22 @@ function MarketDrawer({ drivers, onPick }: { drivers: Driver[]; onPick: (i: numb
     </div>
   );
 }
-function GroupsDrawer({ rows }: { rows: Row[] }) {
+function GroupsDrawer({ rows, active, onPick }: { rows: Row[]; active: string | null; onPick: (g: string) => void }) {
   const g = new Map<string, number[]>();
-  for (const r of rows) { const k = r.industry ?? r.sector ?? "Other"; g.set(k, [...(g.get(k) ?? []), r.chg]); }
-  const list = [...g].map(([k, v]) => ({ k, n: v.length, avg: v.reduce((a, b) => a + b, 0) / v.length })).sort((a, b) => b.n - a.n || Math.abs(b.avg) - Math.abs(a.avg)).slice(0, 16);
+  for (const r of rows) { const k = groupOf(r); g.set(k, [...(g.get(k) ?? []), r.chg]); }
+  const list = [...g].map(([k, v]) => ({ k, n: v.length, avg: v.reduce((a, b) => a + b, 0) / v.length })).sort((a, b) => b.n - a.n || Math.abs(b.avg) - Math.abs(a.avg));
   const mx = Math.max(1, ...list.map((x) => Math.abs(x.avg)));
   return (
     <div className="p-3">
-      <h3 className="mb-2 text-[13px] font-semibold">Movers by group</h3>
+      <h3 className="text-[13px] font-semibold">Movers by group</h3>
+      <p className="mb-2 text-[11px] text-muted-foreground">Click a group to show only its stocks; click again for all.</p>
       {list.map((x) => (
-        <div key={x.k} className="grid grid-cols-[1fr_70px_48px] items-center gap-2 py-1 text-[12px]">
+        <button key={x.k} onClick={() => onPick(x.k)} aria-pressed={active === x.k}
+          className={`grid w-full grid-cols-[1fr_70px_48px] items-center gap-2 rounded px-1.5 py-1 text-start text-[12px] ${active === x.k ? "bg-[hsl(222_82%_64%)]/15 ring-1 ring-[hsl(222_82%_64%)]/60" : "hover:bg-white/5"}`}>
           <span className="truncate" title={x.k}>{x.k} <span className="text-muted-foreground">{x.n}</span></span>
           <span className="h-1.5 overflow-hidden rounded bg-muted"><i className="block h-full" style={{ width: `${(Math.abs(x.avg) / mx) * 100}%`, background: x.avg >= 0 ? UP : DOWN }} /></span>
           <b className="text-end tabular-nums" style={{ color: x.avg >= 0 ? UP : DOWN }}>{pct(x.avg, 1)}</b>
-        </div>
+        </button>
       ))}
     </div>
   );
