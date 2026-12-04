@@ -7,12 +7,15 @@
 //   { action: "ripple", symbol, date? } related stocks: why linked, moving now, how they moved on past reports
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 import { corsHeaders } from "../_shared/cors.ts";
-import { sessionMoves, sessionNow, peerEvidence, pathFrom, reactionIndex, type Bar, type Session } from "../_shared/moversLogic.ts";
+import { sessionNow, peerEvidence, pathFrom, reactionIndex, type Bar, type Session } from "../_shared/moversLogic.ts";
 import { td } from "../_shared/smartSources.ts";
 import { nyNow, isTradingDay, prevTradingDay } from "../_shared/usMarketDates.ts";
 import { extractJson, hasAnyLlm, llmFetch } from "../_shared/llm.ts";
 import { tradyticsHistory } from "../_shared/tradytics.ts";
 import { paceApi } from "../_shared/apiBudget.ts";
+import { yahooQuotes, yMoves } from "../_shared/yahooQuote.ts";
+
+const maxAbs = (m: { pre?: number; regular?: number; post?: number }) => Math.max(Math.abs(m.pre ?? 0), Math.abs(m.regular ?? 0), Math.abs(m.post ?? 0));
 
 type CatType = "EARNINGS" | "GUIDANCE" | "ANALYST" | "DEAL" | "INDEX" | "FDA" | "OFFERING" | "PRODUCT" | "SECTOR" | "MACRO" | "NO NEWS";
 interface Source { title: string; url: string | null; source: string | null; time: string | null }
@@ -20,6 +23,8 @@ interface Earn { date: string; time: string | null; epsA: number | null; epsE: n
 export interface MoverRow {
   symbol: string; name: string | null; chg: number; price: number | null; marketCap: number | null; sector: string | null; industry: string | null;
   rvol: number | null; rs: number | null; stage: number | null; inRs: boolean; spark: number[];
+  /** the last closes before today, and today's base (yesterday's close) — for "+35% in 2 days" */
+  hist?: { d: string; c: number }[]; prevClose?: number | null;
   sentiment: "Bullish" | "Bearish"; type: CatType | null; catalyst: string | null; sources: Source[]; earnings: Earn | null;
   search: boolean; at: string;
 }
@@ -90,31 +95,39 @@ async function refresh(db: SupabaseClient, minCap: number) {
   if (!isTradingDay(date) || !live) return { day, note: "The market is closed now; showing the last saved list." };
   if (day.updatedAt && Date.now() - Date.parse(day.updatedAt) < MIN_GAP_MS) return { day, note: "Updated less than 10 minutes ago." };
 
+  // 1) candidates: your whole RS universe, plus the market's biggest movers from Tradytics when available
+  const { data: uniRows } = await db.from("qualified_rs_universe").select("symbol, rs_overall").limit(20000);
   const params = { sort: "change_pct", kind: "stock", min_market_cap_usd: minCap, limit: 40 };
-  const up = await td("stocks/snapshot", { ...params, order: "desc" }, true), down = await td("stocks/snapshot", { ...params, order: "asc" }, true);
-  const snap = [...(up?.data ?? []), ...(down?.data ?? [])] as Record<string, unknown>[];
-  if (!snap.length) return { day, note: "Couldn't reach the market data (Tradytics may be at its daily limit)." };
-  const info = new Map(snap.map((r) => [String(r.symbol).toUpperCase(), r]));
-  const symbols = [...info.keys()].filter((s) => Math.abs(num(info.get(s)!.change_pct) ?? 0) >= MIN_MOVE).slice(0, 60);
-  const quotes = symbols.length ? await td("stocks/quotes", { symbol: symbols.join(",") }, true) : null;
-  const qBy = new Map(((quotes?.data ?? []) as Record<string, unknown>[]).map((q) => [String(q.symbol).toUpperCase(), q]));
+  const [up, down] = [await td("stocks/snapshot", { ...params, order: "desc" }, true).catch(() => null), await td("stocks/snapshot", { ...params, order: "asc" }, true).catch(() => null)];
+  const snap = new Map((([...(up?.data ?? []), ...(down?.data ?? [])]) as Record<string, unknown>[]).map((r) => [String(r.symbol).toUpperCase(), r]));
+  const cands = [...new Set([...((uniRows ?? []) as any[]).map((r) => String(r.symbol).toUpperCase()), ...snap.keys()])];
+  // 2) the real move per session from live Yahoo quotes (Tradytics' change can be yesterday's move before the open)
+  const yq = await yahooQuotes(cands);
+  if (!yq.size) return { day, note: "Couldn't get live quotes (Yahoo) — try again in a minute." };
+  const movesBy = new Map<string, ReturnType<typeof yMoves>>();
+  for (const [sym, q] of yq) {
+    if (q.marketCap != null && q.marketCap < minCap) continue;
+    const m = yMoves(q, date);
+    if (SESSIONS.some((ses) => Math.abs(m[ses] ?? 0) >= MIN_MOVE)) movesBy.set(sym, m);
+  }
+  const symbols = [...movesBy.keys()].sort((a, b) => maxAbs(movesBy.get(b)!) - maxAbs(movesBy.get(a)!)).slice(0, 90);
 
   // the app's own data about each stock
   const since = day10(Date.now() - 20 * 86400_000);
-  const [cls, rsu, stg, bars, earn] = await Promise.all([
+  const [cls, stg, bars, earn] = await Promise.all([
     db.from("ticker_classification").select("symbol, industry, sub_industry, sector, company_name").in("symbol", symbols),
-    db.from("qualified_rs_universe").select("symbol, rs_overall").not("rs_overall", "is", null).limit(20000),
     db.from("stock_stages").select("symbol, stage").in("symbol", symbols),
     db.from("daily_bars").select("symbol, d, c").in("symbol", symbols).gte("d", since).order("d"),
     earningsFor(symbols, date),
   ]);
   const clsBy = new Map(((cls.data ?? []) as any[]).map((r) => [r.symbol, r]));
   // RS rating 1–99: the stock's rank across the whole universe (as RS Alpha shows it)
-  const ranked = ((rsu.data ?? []) as any[]).map((r) => ({ s: r.symbol as string, v: Number(r.rs_overall) })).filter((r) => Number.isFinite(r.v)).sort((a, b) => a.v - b.v);
+  const ranked = ((uniRows ?? []) as any[]).map((r) => ({ s: String(r.symbol).toUpperCase(), v: Number(r.rs_overall) })).filter((r) => r.v != null && Number.isFinite(r.v)).sort((a, b) => a.v - b.v);
   const rsBy = new Map(ranked.map((r, i) => [r.s, ranked.length > 1 ? Math.round(1 + (98 * i) / (ranked.length - 1)) : 50]));
+  const inUni = new Set(((uniRows ?? []) as any[]).map((r) => String(r.symbol).toUpperCase()));
   const stBy = new Map(((stg.data ?? []) as any[]).map((r) => [r.symbol, r.stage as number]));
-  const closes = new Map<string, number[]>();
-  for (const b of (bars.data ?? []) as any[]) if (b.d < date) closes.set(b.symbol, [...(closes.get(b.symbol) ?? []), Number(b.c)]);
+  const closes = new Map<string, { d: string; c: number }[]>();
+  for (const b of (bars.data ?? []) as any[]) if (b.d < date) closes.set(b.symbol, [...(closes.get(b.symbol) ?? []), { d: b.d, c: Number(b.c) }]);
 
   // company news, last 2 days (Finnhub, 60 a minute)
   const from = day10(Date.now() - 2 * 86400_000), to = day10(Date.now());
@@ -126,17 +139,18 @@ async function refresh(db: SupabaseClient, minCap: number) {
   const at = new Date().toISOString();
   const fresh: Record<Session, MoverRow[]> = { pre: [], regular: [], post: [] };
   for (const s of symbols) {
-    const r = info.get(s)!, q = qBy.get(s), o = old.get(s), c = clsBy.get(s);
-    const moves: Partial<Record<Session, number>> = q ? sessionMoves(q) : { [live]: num(r.change_pct) ?? undefined };
-    const price = num(q?.price) ?? num(r.price);
-    const spark = [...(closes.get(s) ?? []).slice(-9), ...(price ? [price] : [])];
+    const q = yq.get(s)!, m = movesBy.get(s)!, r = snap.get(s), o = old.get(s), c = clsBy.get(s);
+    const price = q.price ?? num(r?.price);
+    const hist = (closes.get(s) ?? []).slice(-4);
+    const spark = [...(closes.get(s) ?? []).slice(-9).map((x) => x.c), ...(price ? [price] : [])];
+    const rvol = q.volume != null && q.avgVolume ? Math.round((q.volume / q.avgVolume) * 10) / 10 : null;
     for (const ses of SESSIONS) {
-      const chg = moves[ses];
+      const chg = m[ses];
       if (chg == null || Math.abs(chg) < MIN_MOVE) continue;
       fresh[ses].push({
-        symbol: s, name: (r.name as string) ?? c?.company_name ?? null, chg: Math.round(chg * 100) / 100, price, marketCap: num(r.market_cap_usd),
-        sector: (r.sector as string) ?? c?.sector ?? null, industry: c?.sub_industry ?? c?.industry ?? (r.industry as string) ?? null,
-        rvol: num(q?.relative_volume) ?? num(r.relative_volume), rs: rsBy.get(s) ?? null, stage: stBy.get(s) ?? null, inRs: rsBy.has(s), spark,
+        symbol: s, name: q.name ?? c?.company_name ?? (r?.name as string) ?? null, chg: Math.round(chg * 100) / 100, price, marketCap: q.marketCap ?? num(r?.market_cap_usd),
+        sector: c?.sector ?? (r?.sector as string) ?? null, industry: c?.sub_industry ?? c?.industry ?? (r?.industry as string) ?? null,
+        rvol: ses === "pre" ? null : rvol, rs: rsBy.get(s) ?? null, stage: stBy.get(s) ?? null, inRs: inUni.has(s), spark, hist, prevClose: q.prevClose,
         sentiment: chg >= 0 ? "Bullish" : "Bearish", type: null, catalyst: null,
         sources: newsBy.get(s)?.map((n) => n.src) ?? o?.sources ?? [], earnings: earn.get(s) ?? o?.earnings ?? null, search: false, at,
       });
@@ -304,10 +318,9 @@ async function ripple(db: SupabaseClient, symbol: string) {
   for (const b of (barRows ?? []) as any[]) bars.set(b.symbol, [...(bars.get(b.symbol) ?? []), { d: b.d, c: Number(b.c) }]);
   const mainBars = bars.get(symbol) ?? [];
 
-  // moving now (one Tradytics quote call for all peers; Finnhub quotes as a fallback)
-  const q = pick.length ? await td("stocks/quotes", { symbol: pick.join(",") }, true) : null;
-  const now = new Map<string, number | null>(((q?.data ?? []) as any[]).map((x) => [String(x.symbol).toUpperCase(), num(x.change_pct)]));
-  if (!now.size) for (const s of pick) { const j = await fh(`quote?symbol=${s}`); now.set(s, num(j?.dp)); }
+  // moving now (live Yahoo quotes)
+  const yq = await yahooQuotes(pick);
+  const now = new Map<string, number | null>([...yq].map(([k, v]) => { const m = yMoves(v, date); return [k, m.live ? m[m.live] ?? null : m.post ?? m.regular ?? null]; }));
 
   const list = pick.map((s) => ({ symbol: s, name: ((uni ?? []) as any[]).find((u) => u.symbol === s)?.company_name ?? null, links: [...links.get(s)!], now: now.get(s) ?? null, ...peerEvidence(mainBars, bars.get(s) ?? [], reports) }));
   // what happened next: the reporting stock and the peers' average, in its direction, over 10 sessions
@@ -337,6 +350,14 @@ Deno.serve(async (req) => {
       case "refresh": { const r = await refresh(db, Math.max(0, Number(body.minCap) || 1e9)); return json({ ok: true, ...r, days: await days(db), today, live }); }
       case "write": { const r = await write(db, date ?? today); return json({ ok: true, ...r }); }
       case "drivers": return json({ ok: true, drivers: await drivers(db, !!body.force) });
+      case "live": {
+        // the price layer only: live move per session for the symbols on screen (Yahoo, a few seconds old at most)
+        const syms = (Array.isArray(body?.symbols) ? body.symbols : []).map((x: unknown) => String(x).toUpperCase()).slice(0, 200);
+        const q = await yahooQuotes(syms);
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of q) { const m = yMoves(v, today); out[k] = { pre: m.pre ?? null, regular: m.regular ?? null, post: m.post ?? null, state: m.live, price: v.price, prevClose: v.prevClose, rvol: v.volume != null && v.avgVolume ? Math.round((v.volume / v.avgVolume) * 10) / 10 : null }; }
+        return json({ ok: true, at: new Date().toISOString(), quotes: out });
+      }
       case "ripple": {
         const s = String(body?.symbol ?? "").toUpperCase();
         if (!/^[A-Z.]{1,6}$/.test(s)) return json({ ok: false, error: "symbol required" }, 400);

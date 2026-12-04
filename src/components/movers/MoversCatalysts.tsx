@@ -6,7 +6,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { EarningsCompanyLogo } from "@/components/earnings/EarningsCompanyLogo";
 import { supabase } from "@/integrations/supabase/client";
 import {
-  allSessions, catalystParts, DEFAULT_PREFS, filterRows, movers, moversRipple, readPrefs, savePrefs, surprise, useMovers,
+  allSessions, catalystParts, shownMove, type Shown, DEFAULT_PREFS, filterRows, movers, moversRipple, readPrefs, savePrefs, surprise, useMovers,
   type CatType, type Driver, type MoverRow, type MoverSession, type Prefs, type Ripple,
 } from "@/lib/moversCatalysts";
 
@@ -16,7 +16,7 @@ import {
  * and for the selected stock its Ripple (related stocks with evidence), News and Numbers on the right.
  */
 type Tab = "all" | MoverSession;
-type Row = MoverRow & { session?: MoverSession };
+type Row = MoverRow & { session?: MoverSession; shown?: Shown };
 const TABS: [Tab, string][] = [["all", "All"], ["pre", "Pre"], ["regular", "Regular"], ["post", "Post"]];
 const UP = "hsl(142 62% 55%)", DOWN = "hsl(0 78% 63%)", BLUE = "hsl(222 82% 68%)";
 const TYPE_COLOR: Record<CatType, string> = {
@@ -41,7 +41,7 @@ function sectionize(rows: Row[], by: Sections, live: Tab): { key: string; label:
     .sort((a, b) => order(a.key) - order(b.key) || b.rows.length - a.rows.length || Math.abs(avgOf(b.rows)) - Math.abs(avgOf(a.rows)));
 }
 const avgOf = (rows: MoverRow[]) => rows.reduce((a, r) => a + r.chg, 0) / (rows.length || 1);
-const GRID = { dense: "grid-cols-[minmax(96px,128px)_74px_92px_74px_1fr]", full: "grid-cols-[minmax(130px,170px)_118px_92px_1fr]" };
+const GRID = { dense: "grid-cols-[minmax(96px,128px)_104px_92px_74px_1fr]", full: "grid-cols-[minmax(130px,170px)_118px_92px_1fr]" };
 const dayLabel = (iso: string) => new Date(iso + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 const etTime = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/New_York" }) + " ET";
 const pct = (v: number | null | undefined, d = 2) => v == null ? "—" : `${v >= 0 ? "+" : ""}${v.toFixed(d)}%`;
@@ -52,14 +52,30 @@ function usePrefs(): [Prefs, (p: Partial<Prefs>) => void] {
   return [p, (x) => setP((o) => { const n = { ...o, ...x }; savePrefs(n); return n; })];
 }
 function useRows(tab: Tab, prefs: Prefs, sortDesc = true) {
-  const { res } = useMovers();
+  const { res, live } = useMovers();
   return useMemo(() => {
     const d = res?.day;
     if (!d) return [] as Row[];
-    const base: Row[] = tab === "all" ? allSessions(d) : (d.sessions[tab] ?? []);
-    // RS is the 1–99 rating; lists saved before it was a rating show none until the next refresh
-    return filterRows(base, prefs).map((r) => (r.rs != null && (r.rs < 1 || r.rs > 99) ? { ...r, rs: null } : r)).sort((a, b) => (sortDesc ? b.chg - a.chg : a.chg - b.chg));
-  }, [res, tab, prefs, sortDesc]);
+    const today = d.date === res?.today;
+    const base: Row[] = tab === "all" ? allSessions(d) : (d.sessions[tab] ?? []).map((r) => ({ ...r, session: tab }));
+    // the move as it is now (live prices every few seconds), then the filters and the sort
+    const withLive = base.map((r) => {
+      const shown = shownMove(r, r.session ?? "regular", today ? live[r.symbol] : undefined);
+      // RS is the 1–99 rating; lists saved before it was a rating show none until the next refresh
+      return { ...r, chg: shown.chg, sentiment: shown.chg >= 0 ? "Bullish" as const : "Bearish" as const, shown, rs: r.rs != null && (r.rs < 1 || r.rs > 99) ? null : r.rs };
+    });
+    return filterRows(withLive, prefs).sort((a, b) => (sortDesc ? b.chg - a.chg : a.chg - b.chg));
+  }, [res, live, tab, prefs, sortDesc]);
+}
+/** Small text over the move: "now · pre-market", "today", or "+35% in 2 days" when yesterday moved a lot too. */
+function MoveLabel({ s, align = "end" }: { s?: Shown; align?: "end" | "start" }) {
+  if (!s) return null;
+  return (
+    <div className={`flex items-center gap-1 whitespace-nowrap text-[9.5px] leading-none ${align === "end" ? "justify-end" : ""}`}>
+      {s.live && <span className="relative flex size-1.5"><span className="absolute inline-flex size-full animate-ping rounded-full bg-[hsl(142_62%_55%)] opacity-60" /><span className="relative inline-flex size-1.5 rounded-full bg-[hsl(142_62%_55%)]" /></span>}
+      {s.multi ? <span className="font-semibold text-[hsl(43_96%_60%)]" title={`${s.label}; the two sessions together: ${s.multi}`}>{s.multi}</span> : <span className="text-muted-foreground">{s.label}</span>}
+    </div>
+  );
 }
 
 function TypeChip({ t }: { t?: CatType | null }) {
@@ -87,6 +103,7 @@ function Spark({ v, up }: { v?: number[]; up: boolean }) {
 // ============================ compact (Brief side panel) ============================
 export function MoversCompact({ onExpand }: { onExpand: () => void }) {
   useEffect(() => movers.ensure(), []);
+  useEffect(() => movers.watch(), []);
   const st = useMovers();
   const [prefs] = usePrefs();
   const [tab, setTab] = useState<MoverSession>(() => st.res?.live ?? "pre");
@@ -120,9 +137,9 @@ export function MoversCompact({ onExpand }: { onExpand: () => void }) {
         : !top.length ? <p className="text-[12px] text-muted-foreground">{st.refreshing ? "Finding the movers…" : "No movers in this session yet."}</p>
         : <div className="divide-y divide-border">
           {top.map((r) => (
-            <button key={r.symbol} onClick={onExpand} className="grid w-full grid-cols-[48px_56px_1fr] gap-1.5 py-1.5 text-start text-[12px] hover:bg-accent/40">
+            <button key={r.symbol} onClick={onExpand} className="grid w-full grid-cols-[48px_64px_1fr] gap-1.5 py-1.5 text-start text-[12px] hover:bg-accent/40">
               <b className="truncate">{r.symbol}</b>
-              <b className="tabular-nums" style={{ color: r.chg >= 0 ? UP : DOWN }}>{pct(r.chg, 1)}</b>
+              <span><MoveLabel s={r.shown} align="start" /><b className="tabular-nums" style={{ color: r.chg >= 0 ? UP : DOWN }}>{pct(r.chg, 1)}</b></span>
               <span className="leading-snug text-foreground/90"><Catalyst r={r} clamp /></span>
             </button>
           ))}
@@ -138,6 +155,7 @@ type Pane = { kind: "stock"; symbol: string } | { kind: "driver"; i: number };
 
 export default function MoversWorkspace({ onClose }: { onClose: () => void }) {
   useEffect(() => movers.ensure(), []);
+  useEffect(() => movers.watch(), []);
   useEffect(() => { const k = (e: KeyboardEvent) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
   const st = useMovers();
   const [prefs, setPrefs] = usePrefs();
@@ -239,7 +257,7 @@ export default function MoversWorkspace({ onClose }: { onClose: () => void }) {
           {prefs.dense && <span className="text-end">10d · RVOL</span>}
           <span className="text-center">Sentiment</span>
           <span className="flex items-center justify-between gap-3"><span className="uppercase tracking-wide">Catalyst</span>
-            <span className="truncate font-semibold">{st.writing ? "Writing catalysts… · " : ""}{day?.updatedAt ? `Last updated at ${etTime(day.updatedAt)}` : ""}</span></span>
+            <span className="truncate font-semibold">{st.writing ? "Writing catalysts… · " : ""}{isToday && st.liveAt ? <span title={`Moves refreshed every 5 seconds; last at ${new Date(st.liveAt).toLocaleTimeString()}`}><span className="text-[hsl(142_62%_55%)]">●</span> moves live · </span> : null}{day?.updatedAt ? `list updated ${etTime(day.updatedAt)}` : ""}</span></span>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
           {st.loading && !st.res ? <p className="flex items-center gap-2 px-4 py-6 text-sm text-muted-foreground"><Loader2 size={14} className="animate-spin" /> Loading…</p>
@@ -291,7 +309,7 @@ function TableRow({ r, sel, dense, onPick }: { r: Row; sel: boolean; dense: bool
           {r.session && SESSION_TAG[r.session] && <span className="rounded bg-white/5 px-1 text-[9px] font-semibold text-muted-foreground">{SESSION_TAG[r.session]}</span>}
           {r.inRs && <span className="size-1.5 shrink-0 rounded-full bg-[hsl(222_82%_64%)]" title="In your RS list" />}
         </div>
-        <span className="text-end text-[13.5px] font-semibold tabular-nums" style={{ color: up ? UP : DOWN }}>{pct(r.chg)}</span>
+        <span className="text-end"><MoveLabel s={r.shown} /><span className="text-[13.5px] font-semibold tabular-nums" style={{ color: up ? UP : DOWN }}>{pct(r.chg)}</span></span>
         <span className="flex items-center justify-end gap-1.5"><Spark v={r.spark} up={up} />{r.rvol != null && r.rvol >= 0.1 && <span className="w-7 text-end text-[10.5px] text-muted-foreground" title="Volume vs. its 20-day average">{r.rvol.toFixed(1)}x</span>}</span>
         <span className="flex justify-center"><span className="rounded px-2 py-px text-[11.5px]" style={{ color: up ? UP : DOWN, background: `color-mix(in srgb, ${up ? UP : DOWN} 12%, transparent)` }}>{r.sentiment}</span></span>
         <div className={`min-w-0 text-[13px] leading-[1.45] text-foreground/90 ${sel ? "" : "truncate"}`}><Catalyst r={r} /></div>
@@ -310,7 +328,7 @@ function TableRow({ r, sel, dense, onPick }: { r: Row; sel: boolean; dense: bool
         {(r.rs != null || r.stage != null) && <div className="ms-11 mt-1 text-[10.5px] text-muted-foreground">{r.rs != null ? `RS ${Math.round(r.rs)}` : ""}{r.rs != null && r.stage != null ? " · " : ""}{r.stage ? `Stage ${r.stage}` : ""}</div>}
       </div>
       <div className="text-end">
-        <div className="text-[15px] font-semibold tabular-nums" style={{ color: up ? UP : DOWN }}>{pct(r.chg)}</div>
+        <MoveLabel s={r.shown} /><div className="text-[15px] font-semibold tabular-nums" style={{ color: up ? UP : DOWN }}>{pct(r.chg)}</div>
         <div className="mt-0.5 flex items-center justify-end gap-1.5"><Spark v={r.spark} up={up} />{r.rvol != null && r.rvol >= 0.1 && <span className="text-[11px] text-muted-foreground" title="Volume vs. its 20-day average">{r.rvol.toFixed(1)}x</span>}</div>
       </div>
       <span className="flex justify-center pt-0.5"><span className="rounded-md px-3 py-1 text-[12.5px]" style={{ color: up ? UP : DOWN, background: `color-mix(in srgb, ${up ? UP : DOWN} 12%, transparent)` }}>{r.sentiment}</span></span>
@@ -390,7 +408,7 @@ function Options({ prefs, setPrefs }: { prefs: Prefs; setPrefs: (p: Partial<Pref
       <Opt label="Direction">{(["both", "up", "down"] as const).map((v) => <Chip key={v} on={prefs.dir === v} onClick={() => setPrefs({ dir: v })}>{v === "both" ? "Both" : v === "up" ? "Up" : "Down"}</Chip>)}</Opt>
       <label className="flex items-center gap-2"><input type="checkbox" checked={prefs.withCatalyst} onChange={(e) => setPrefs({ withCatalyst: e.target.checked })} /> Only stocks with a real catalyst</label>
       <label className="flex items-center gap-2"><input type="checkbox" checked={prefs.myList} onChange={(e) => setPrefs({ myList: e.target.checked })} /> Only stocks in my RS list</label>
-      <p className="text-[11px] leading-snug text-muted-foreground">Prices: Tradytics (50 requests a day; a refresh uses 3). News: Finnhub. Reasons: free AI from that news; stocks it can't explain are searched on the web. The list refreshes when you open it if it's over 30 minutes old, or with the blue button (at most every 10 minutes). Company size also applies to the next refresh.</p>
+      <p className="text-[11px] leading-snug text-muted-foreground">Movers and their moves: live Yahoo quotes for your RS universe (plus Tradytics' biggest movers); the moves update every 5 seconds while the list is open. News: Finnhub. Reasons: free AI from that news; stocks it can't explain are searched on the web. The list refreshes when you open it if it's over 30 minutes old, or with the blue button (at most every 10 minutes). Company size also applies to the next refresh.</p>
     </div>
   );
 }
