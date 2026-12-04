@@ -26,7 +26,7 @@ export default function BaseFilterBlock({
           <span className="block text-[10px] text-muted-foreground">
             {available
               ? "Stage 2 bases from the Base Scanner · stocks without a qualifying base are excluded when active"
-              : <>No base data yet — run a Full Scan or open <Link to="/bases" className="underline">Bases</Link>.</>}
+              : <>No base data yet — run a Full Scan.</>}
           </span>
         </span>
         {active && (

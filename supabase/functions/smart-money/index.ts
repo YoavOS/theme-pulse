@@ -134,7 +134,7 @@ async function shortVolume() {
 }
 
 async function lists(db: SupabaseClient) {
-  const { data } = await db.from("smart_lists").select("key, data, as_of, fetched_at");
+  const { data } = await db.from("smart_lists").select("key, data, as_of, fetched_at").not("key", "like", "catalysts:%");
   return { ok: true, lists: Object.fromEntries(((data ?? []) as any[]).map((r) => [r.key, { data: r.data, asOf: r.as_of, fetchedAt: r.fetched_at }])), keys: smartKeys() };
 }
 

@@ -72,7 +72,7 @@ export interface CompanyFile {
   words_vs_numbers?: ({ claim: string; numbers_say: string; agrees: string } & Quoted)[];
   guidance?: { text: string } & Quoted; backlog?: string | null; watch?: string[];
   riskChanges?: { summary?: string | null; notable?: { heading: string; kind: string; why: string }[]; added: number; removed: number; since?: string; allAdded?: string[]; allRemoved?: string[] };
-  sources?: { tenK: { url: string; filed: string }; release: { url: string; filed: string } | null };
+  sources?: { tenK: { url: string; filed: string; form?: string }; release: { url: string; filed: string } | null };
   rpo?: { end: string; val: number }[];
 }
 export const fileGet = (symbol: string, lang: AiLang) => callFile<{ file: { data: CompanyFile; model: string | null; created_at: string } | null }>({ symbol, lang, step: "get" });

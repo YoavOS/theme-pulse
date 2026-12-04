@@ -102,3 +102,74 @@ export function clipText(s: string, n: number): string {
   const cut = s.lastIndexOf("\n", n);
   return s.slice(0, cut > n * 0.6 ? cut : n) + "\n…";
 }
+
+/** Annual-report forms the app can read, newest-first preference is by date, not by form. */
+export const ANNUAL_FORMS = ["10-K", "10-KT", "10-K405", "20-F", "40-F"] as const;
+/** For companies without an annual report yet (recent IPOs): the IPO prospectus. */
+export const PROSPECTUS_FORMS = ["424B4", "424B1", "S-1", "F-1"] as const;
+
+/** 20-F: Item 4 = the business, Item 3.D = risk factors, Item 5 = management's review (the MD&A). */
+export function twentyFSections(text: string): { business: string; risks: string; mdna: string } {
+  const heads: { key: string; re: RegExp }[] = [
+    { key: "3", re: /\n\s*item\s*3\s*[.:—–-]?\s*key\s+information/gi },
+    { key: "3d", re: /\n\s*(?:item\s*3\s*)?\.?\s*d\s*[.:—–-]\s*risk\s+factors/gi },
+    { key: "4", re: /\n\s*item\s*4\s*[.:—–-]?\s*information\s+on\s+the\s+company/gi },
+    { key: "4a", re: /\n\s*item\s*4a\s*[.:—–-]?\s*unresolved/gi },
+    { key: "5", re: /\n\s*item\s*5\s*[.:—–-]?\s*operating\s+and\s+financial\s+review/gi },
+    { key: "6", re: /\n\s*item\s*6\s*[.:—–-]?\s*directors/gi },
+  ];
+  const hits: { key: string; at: number }[] = [];
+  for (const h of heads) for (const m of text.matchAll(h.re)) hits.push({ key: h.key, at: m.index ?? 0 });
+  hits.sort((a, b) => a.at - b.at);
+  const section = (key: string) => {
+    let best = "";
+    for (const h of hits.filter((x) => x.key === key)) {
+      const next = hits.find((x) => x.at > h.at && x.key !== key && !(key === "3d" && x.key === "3"));
+      const body = text.slice(h.at, next ? next.at : Math.min(text.length, h.at + 400_000)).trim();
+      if (body.length > best.length) best = body;
+    }
+    return best;
+  };
+  return { business: section("4"), risks: section("3d"), mdna: section("5") };
+}
+
+/**
+ * Any filing laid out with plain headings (40-F exhibits, IPO prospectuses, 10-Qs): finds the BUSINESS,
+ * RISK FACTORS and MD&A headings on their own line and takes the longest stretch up to the next major heading.
+ */
+export function headingSections(text: string): { business: string; risks: string; mdna: string } {
+  const lead = String.raw`(?:item\s*[0-9]+[a-z]?(?:\.[a-z])?\s*[.:—–-]?\s*|[0-9]+\.\s*)?`;
+  const kinds: { key: string; re: RegExp }[] = [
+    { key: "business", re: new RegExp(String.raw`\n\s*${lead}(?:our\s+)?(?:business|business\s+overview|description\s+of\s+(?:the\s+)?business|information\s+on\s+the\s+company)\s*\n`, "gi") },
+    { key: "risks", re: new RegExp(String.raw`\n\s*${lead}risk\s+factors\s*\n`, "gi") },
+    { key: "mdna", re: new RegExp(String.raw`\n\s*${lead}(?:management['’]?s\s+discussion\s+and\s+analysis[^\n]{0,120}|operating\s+and\s+financial\s+review[^\n]{0,60})\n`, "gi") },
+    // other major headings that END a section
+    { key: "end", re: /\n\s*(?:item\s*[0-9]+[a-z]?\s*[.:—–-]?[^\n]{0,80}|use\s+of\s+proceeds|dividend\s+policy|capitalization|dilution|management|executive\s+compensation|principal\s+(?:stockholders|shareholders)|certain\s+relationships[^\n]{0,60}|description\s+of\s+(?:capital\s+stock|share\s+capital|securities)|underwriting[^\n]{0,30}|legal\s+matters|experts|where\s+you\s+can\s+find[^\n]{0,60}|index\s+to\s+(?:consolidated\s+)?financial\s+statements|quantitative\s+and\s+qualitative[^\n]{0,60}|controls\s+and\s+procedures|properties|legal\s+proceedings|selected\s+(?:consolidated\s+)?financial\s+data|industry\s+overview|market\s+for\s+registrant[^\n]{0,80})\s*\n/gi },
+  ];
+  const hits: { key: string; at: number }[] = [];
+  for (const k of kinds) for (const m of text.matchAll(k.re)) hits.push({ key: k.key, at: m.index ?? 0 });
+  hits.sort((a, b) => a.at - b.at);
+  const section = (key: string) => {
+    let best = "";
+    for (const h of hits.filter((x) => x.key === key)) {
+      const next = hits.find((x) => x.at > h.at + 5 && x.key !== key);
+      const body = text.slice(h.at, next ? next.at : Math.min(text.length, h.at + 300_000)).trim();
+      if (body.length > best.length) best = body;
+    }
+    return best;
+  };
+  return { business: section("business"), risks: section("risks"), mdna: section("mdna") };
+}
+
+/** Sections from any supported form; a section the form-specific reader misses is filled from the headings. */
+export function reportSections(text: string, form: string): { business: string; risks: string; mdna: string } {
+  const base = /^10-K/.test(form) ? tenKSections(text) : form === "20-F" ? twentyFSections(text) : { business: "", risks: "", mdna: "" };
+  const MIN = 1500;
+  if (base.business.length >= MIN && base.risks.length >= MIN && base.mdna.length >= MIN) return base;
+  const h = headingSections(text);
+  return {
+    business: base.business.length >= MIN ? base.business : h.business.length > base.business.length ? h.business : base.business,
+    risks: base.risks.length >= MIN ? base.risks : h.risks.length > base.risks.length ? h.risks : base.risks,
+    mdna: base.mdna.length >= MIN ? base.mdna : h.mdna.length > base.mdna.length ? h.mdna : base.mdna,
+  };
+}
