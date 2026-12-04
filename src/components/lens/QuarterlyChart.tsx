@@ -3,11 +3,13 @@ import { useQuery } from "@tanstack/react-query";
 import EarningsAnalysisPanel from "@/components/earnings/EarningsAnalysisPanel";
 import type { EarningsAnalysisContext } from "@/lib/earningsAnalysis";
 import { chartQuarters, listedQuarterEstimate, quarterBaseline, quarterConsensusOptions, quarterReportTime, quarterSurprise, type QuarterReport } from "@/lib/quarterConsensus";
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { StatementPeriod } from '../../../supabase/functions/_shared/financialStatements';
 import { comparisonQuarter, growthAcceleration, isNumber, lossChange, quarterGrowth, signCrossover } from '@/lib/lens/quarterly';
 import { useLensLang } from '@/lib/lens/i18n';
+import { profitBridgeText } from '@/lib/lens/profitBridge';
 import { AutoTerms, Term } from './Term';
+import { ResultsChat } from './ResultsChat';
 
 export const CHART = { positive: 'hsl(var(--up))', negative: 'hsl(var(--down))', growth: 'hsl(var(--warn))', neutral: '#94a3b8' };
 const ESTIMATE_COLOR = 'hsl(var(--foreground))';
@@ -17,11 +19,23 @@ const count = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFract
 const signed = (v: number) => (v > 0 ? '+' : '') + v.toFixed(1);
 const pct = (v: number | null) => v === null ? '—' : signed(v) + '%';
 
-export function QuarterlyChart({ periods, field, label, currency = 'USD', reports = [], activeReport, compact = false, onExplain, valueFor, showEstimates = true, initialPeriodId }: {
+const EXTRAS_KEY = 'tp.quarterlyChart.extras';
+function readExtras(): { line: boolean; boxes: boolean } {
+  try { const v = JSON.parse(localStorage.getItem(EXTRAS_KEY) ?? 'null'); if (v && typeof v === 'object') return { line: !!v.line, boxes: !!v.boxes }; } catch { /* unavailable */ }
+  return { line: false, boxes: false };
+}
+/** growth in % from b to a; only from a positive base */
+const growthPct = (a: number | null | undefined, b: number | null | undefined) => a != null && b != null && b > 0 ? (a / b - 1) * 100 : null;
+/** short % for the labels above the bars: whole numbers, one decimal under 1% */
+const shortPct = (v: number) => (v > 0 ? '+' : v < 0 ? '−' : '') + (Math.abs(v) >= 1000 ? count.format(Math.abs(v)) : Math.abs(v) < 1 && v !== 0 ? Math.abs(v).toFixed(1) : Math.abs(v).toFixed(0)) + '%';
+
+export function QuarterlyChart({ periods, field, label, currency = 'USD', reports = [], activeReport, compact = false, onExplain, onExplainable, valueFor, showEstimates = true, initialPeriodId }: {
   reports?: QuarterReport[];
   activeReport?: QuarterReport;
   compact?: boolean;
   onExplain?: (ctx: Omit<EarningsAnalysisContext, "symbol">) => void;
+  /** the report the single AI button can analyse in depth: the selected quarter, else the latest that can be */
+  onExplainable?: (field: string, ctx: Omit<EarningsAnalysisContext, "symbol"> | null) => void;
   periods: StatementPeriod[];
   currency?: string;
   field?: keyof StatementPeriod;
@@ -35,6 +49,11 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
   const [lag, setLag] = useState<1 | 4>(1);
   const [selected, setSelected] = useState<string | null>(initialPeriodId ?? null);
   const [hover, setHover] = useState<number | null>(null);
+  const [extras, setExtras] = useState<{ line: boolean; boxes: boolean }>(readExtras);
+  // one choice for every chart on the page: the others follow through a page event
+  const toggleExtra = (k: 'line' | 'boxes') => { const n = { ...extras, [k]: !extras[k] }; try { localStorage.setItem(EXTRAS_KEY, JSON.stringify(n)); } catch { /* private mode */ } window.dispatchEvent(new CustomEvent(EXTRAS_KEY, { detail: n })); };
+  useEffect(() => { const on = (e: Event) => setExtras((e as CustomEvent).detail); window.addEventListener(EXTRAS_KEY, on); return () => window.removeEventListener(EXTRAS_KEY, on); }, []);
+  const panel = extras.line && !compact;
   const all = periods.filter(row => row.kind === 'quarter').sort((a, b) => a.end.localeCompare(b.end));
   const history = chartQuarters(periods, reports, activeReport);
   const limit = compact ? 6 : 8;
@@ -48,6 +67,7 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
   const profitField = field === 'net' || field === 'operating' || field === 'gross' || field === 'dilutedEPS';
   const lossColor = 'hsl(195, 80%, 64%)';
   const estimateField = showEstimates ? field : undefined;
+  const reportById = new Map(history.map(q => [q.id, q.report]));
   const rows = history.slice(offset, offset + limit).map(quarter => {
     const index = all.findIndex(row => row.id === quarter.id);
     const prior = index >= 0 ? comparisonQuarter(all, index, lag) : null;
@@ -61,8 +81,18 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
     // number, which can be far from the filed (GAAP) amount the bar shows — then the two are drawn separately.
     const adjusted = !compact && surprise?.actual != null && filedValue != null && value === filedValue
       && Math.abs(surprise.actual - filedValue) > Math.max(Math.abs(filedValue) * 0.03, field === 'dilutedEPS' ? 0.01 : 0) ? surprise.actual : null;
+    // Growth vs what was expected. Estimates are for the provider's figure (often ADJUSTED EPS), so when that
+    // differs from the filed amount both growth rates use the provider's figures: like with like.
+    const priorActual = estimateField && prior ? quarterSurprise(estimateField, reportById.get(prior.id))?.actual ?? null : null;
+    const expectValue = surprise?.estimate ?? listed?.estimate ?? null;
+    const expectKind: 'analyst' | 'guidance' | null = expectValue == null ? null : listed?.guidance ? 'guidance' : 'analyst';
+    const growth = adjusted != null ? growthPct(adjusted, priorActual) : growthPct(value, priorValue);
+    const expectBase = adjusted != null ? priorActual : value == null ? priorActual ?? priorValue : priorValue;
+    const expected = growthPct(expectValue, expectBase);
+    const gap = growth != null && expected != null ? growth - expected : null;
+    const tone: 'faster' | 'slower' | 'same' | null = gap == null ? null : Math.abs(gap) < 0.5 ? 'same' : gap > 0 ? 'faster' : 'slower';
     return {
-      adjusted,
+      adjusted, growth, expected, expectKind, gap, tone,
       id: quarter.id, end: quarter.end ?? quarter.report?.date ?? '', fiscal: quarter.end != null,
       value, filedValue, priorEnd: prior?.end, priorValue, surprise, listed, baseline, forecast, index,
       crossover: signCrossover(filedValue, priorValue),
@@ -119,18 +149,24 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
     const filing = result.report.filingAnchor;
     return !result.report.fiscalOnly || !!(filing && row.fiscal && Math.abs(Date.parse(filing)-Date.parse(row.end)) < 110 * 86400_000);
   };
-  const explanation = (row: typeof rows[number]) => {
+  const explainCtx = (row: typeof rows[number]): Omit<EarningsAnalysisContext, "symbol"> | null => {
     const s = row.surprise;
-    if (!s || !canExplain(row)) return;
-    onExplain?.({
+    if (!s || !canExplain(row)) return null;
+    return {
       reportDate:s.report.filingAnchor ?? s.report.date, reportTime:quarterReportTime(s.report), moveKind:"surprise", surpriseMetric:s.metric,
       expectedQuarter:s.report.fiscalOnly ? row.end : undefined,
       epsSurprisePct:s.metric === 'eps' ? s.percent : null,
       revenueSurprisePct:s.metric === 'revenue' ? s.percent : null,
       calendarFigures:{epsActual:s.metric === 'eps' ? s.actual : null, epsEstimate:s.metric === 'eps' ? s.estimate : null,
         revenueActual:s.metric === 'revenue' ? s.actual : null, revenueEstimate:s.metric === 'revenue' ? s.estimate : null},
-    });
+    };
   };
+  const explainRow = detail && canExplain(detail) ? detail : [...rows].reverse().find(canExplain);
+  const explainKey = explainRow ? explainRow.id + '|' + explainRow.surprise?.report.date : '';
+  useEffect(() => {
+    if (onExplainable && field) onExplainable(String(field), explainRow ? explainCtx(explainRow) : null);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [explainKey]);
   const baseLabel = lag === 1 ? t('Previous quarter', 'הרבעון הקודם') : t('Same quarter last year', 'אותו רבעון אשתקד');
   const mode = lag === 1 ? 'QoQ' : 'YoY';
   const modeTerm = <Term id={lag === 1 ? 'qoq' : 'yoy'}>{mode}</Term>;
@@ -145,16 +181,30 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
   const crossoverLabel = (direction: 'up' | 'down') => direction === 'up' ? upLabel : downLabel;
   const crossoverColor = (direction: 'up' | 'down') => direction === 'up' ? CHART.positive : CHART.negative;
 
-  const amounts = rows.flatMap(row => [row.value, row.priorValue, row.forecast, row.surprise?.actual]).filter(isNumber);
+  const amounts = rows.flatMap(row => [row.value, row.value == null ? row.forecast : null, lag === 4 ? row.priorValue : null]).filter(isNumber);
   const lo = Math.min(0, ...amounts);
   const hi = Math.max(0, ...amounts);
-  const y = (v: number) => 124 - (v - lo) / (hi - lo || 1) * 96;
+  const y = (v: number) => 150 - (v - lo) / (hi - lo || 1) * 88;
+  const shift = 26; // the growth panel sits lower to leave room for the labels above the bars
+  const svgH = panel ? (hasCrossovers ? 300 : 278) + shift : 180;
+  const tickY = panel ? (hasCrossovers ? 281 : 258) + shift : 174;
+  const bandH = panel ? 218 + shift : 140;
+  const toneColor = { faster: 'hsl(158 65% 49%)', slower: CHART.negative, same: 'hsl(211 82% 69%)' } as const;
+  const toneText = { faster: t('grew faster than expected', 'צמיחה מהירה מהצפוי'), slower: t('grew slower than expected', 'צמיחה איטית מהצפוי'), same: t('about as expected', 'בערך כצפוי') } as const;
+  const topLabel = (row: typeof rows[number]) => row.value == null ? null
+    : row.crossover ? (row.crossover === 'up' ? '↑ ' + (profitField ? t('profit', 'רווח') : t('positive', 'חיובי')) : '↓ ' + (profitField ? t('loss', 'הפסד') : t('negative', 'שלילי')))
+    : row.growth != null ? shortPct(row.growth)
+    : row.lossRate != null ? t('loss ', 'הפסד ') + shortPct(-row.lossRate) : null;
+  const subLabel = (row: typeof rows[number]) => row.expected == null ? null : (row.expectKind === 'guidance' ? 'g ' : '') + shortPct(row.expected);
+  const judged = rows.filter(row => row.tone);
+  const fasterCount = judged.filter(row => row.tone === 'faster').length;
+  const anyAdjusted = rows.some(row => row.adjusted != null && row.growth != null);
   const amountTicks = hi === lo ? [0] : lo < 0 && hi > 0 ? [lo, 0, hi] : [lo, (lo + hi) / 2, hi];
 
-  const maxRate = Math.max(5, ...rows.flatMap(row => [row.rate, row.lossRate]).filter(isNumber).map(Math.abs));
+  const maxRate = Math.max(5, ...rows.flatMap(row => [row.rate, row.lossRate, panel && row.adjusted == null ? row.expected : null]).filter(isNumber).map(Math.abs));
   const step = 10 ** Math.floor(Math.log10(maxRate));
   const bound = Math.ceil(maxRate / step) * step;
-  const ry = (v: number) => 200 - v / bound * 37;
+  const ry = (v: number) => 200 + shift - v / bound * 37;
   const plotLeft = 62;
   const plotRight = 476;
   const x = (i: number) => plotLeft + (i + 0.5) * (plotRight - plotLeft) / Math.max(1, rows.length);
@@ -165,10 +215,10 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
   const line = (key: 'rate' | 'lossRate') => rows.map((row, i) => row[key] === null ? '' :
     (i === 0 || rows[i - 1][key] === null ? 'M' : 'L') + x(i) + ' ' + ry(row[key])).join(' ');
   const textStyle = { fontSize: 14, fill: 'currentColor', opacity: 0.78 };
-  const bar = (value: number | null, position: number, active: boolean, comparison: boolean, accent?: string, forecast = false) => {
+  const bar = (value: number | null, position: number, active: boolean, comparison: boolean, accent?: string, forecast = false, width = 22) => {
     if (value === null) return null;
     const color = accent ?? (value < 0 ? CHART.negative : CHART.positive);
-    return <rect x={position} y={Math.min(y(value), y(0))} width="13"
+    return <rect x={position} y={Math.min(y(value), y(0))} width={width}
       height={Math.max(1, Math.abs(y(value) - y(0)))} rx="2"
       fill={forecast ? CHART.neutral : comparison ? 'none' : color} fillOpacity={forecast ? 0.25 : 1}
       stroke={forecast || comparison ? CHART.neutral : 'none'} strokeDasharray={forecast ? '3 2' : undefined}
@@ -198,10 +248,11 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
         <bdi className="text-xs text-muted-foreground">{periodLabel(detail)}</bdi>
       </div>
       {detail.surprise && !detail.listed && <div className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs">
-        <span className="font-semibold" style={{color:outcomeColor[detail.surprise.status]}}>
-          {detail.surprise.status === 'beat' ? '↑ ' : detail.surprise.status === 'miss' ? '↓ ' : detail.surprise.status === 'inline' ? '= ' : detail.surprise.status === 'pending' ? '□ ' : ''}
-          {outcomeLabel[detail.surprise.status]}{detail.surprise.percent == null ? '' : ' · ' + pct(detail.surprise.percent)}
-        </span>
+        {detail.tone ? <span className="font-semibold" style={{color:toneColor[detail.tone]}}>
+            <bdi>{pct(detail.growth)}</bdi> {t('vs', 'מול')} <bdi>{pct(detail.expected)}</bdi> {t('expected', 'צפוי')} · {toneText[detail.tone]}
+          </span>
+          : detail.value == null && detail.expected != null ? <span className="font-semibold text-muted-foreground">{t('Expected growth', 'צמיחה צפויה')} <bdi>{pct(detail.expected)}</bdi></span>
+          : <span className="font-semibold" style={{color:outcomeColor[detail.surprise.status]}}>{outcomeLabel[detail.surprise.status]}</span>}
         {detail.surprise.estimate != null && <bdi className="font-medium text-foreground">{forecastLabel(detail)} {formatConsensus(detail.surprise.estimate)}</bdi>}
         {detail.surprise.actual !== null && <bdi className="text-muted-foreground">{t('Reported', 'בפועל')} {formatConsensus(detail.surprise.actual)}{detail.adjusted != null && <> {t('(adjusted)', '(מתואם)')}</>}</bdi>}
         {detail.adjusted != null && <bdi className="text-muted-foreground">· {t('Filed amount', 'הסכום בדוח')} {formatAmount(detail.filedValue)}</bdi>}
@@ -217,6 +268,8 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
         <bdi className="font-semibold" style={{color:BASELINE_COLOR}}>{baselineLabel} {formatConsensus(detail.forecast)}</bdi>
         {baselineOutcome(detail) && <span className="text-muted-foreground">{baselineOutcome(detail)}</span>}
       </p>}
+      {field === 'net' && (() => { const q = history.find(h => h.id === detail.id)?.period; const note = q ? profitBridgeText(q, he, { en: 'This quarter', he: 'ברבעון הזה' }) : null;
+        return note && <p className="mt-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-xs leading-snug">{note}</p>; })()}
       {showEstimates && detail.forecast == null && <p className="mt-1 text-xs text-muted-foreground">{t('Estimate unavailable', 'אין תחזית זמינה')}</p>}
       {!compact && <><p className="mt-1 text-xs text-muted-foreground">
         <Term id={lag === 1 ? 'qoq' : 'yoy'}>{baseLabel}</Term>{' · '}<bdi>{detail.priorEnd ?? '—'}</bdi>{' · '}<bdi>{formatAmount(detail.priorValue)}</bdi>
@@ -230,54 +283,46 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
         </bdi>
       </p></>}
       <div className="relative mt-2" dir="ltr" onPointerLeave={() => setHover(null)}>
-      <svg viewBox={hasCrossovers ? "0 0 540 300" : "0 0 540 278"} role="img" direction="ltr" className="w-full"
+      <svg viewBox={`0 0 540 ${svgH}`} role="img" direction="ltr" className="w-full"
         aria-label={t('Paired quarterly amounts and ' + mode + ' percentage changes with a zero baseline. Exact data below.',
           'סכומי רבעון מול תקופת ההשוואה ושינויים באחוזים עם קו אפס. נתונים מדויקים בהמשך.')}>
         <text x={plotLeft} y="15" {...textStyle}>{t('Quarterly amounts', 'סכומים רבעוניים')}</text>
-        <text x={plotLeft} y="151" fill={hasLoss ? lossColor : CHART.growth} fontSize="14">
+        {panel && <text x={plotLeft} y={151 + shift} fill={hasLoss ? lossColor : CHART.growth} fontSize="14">
           {hasLoss ? (hasGrowth ? t('Growth and loss change', 'צמיחה ושינוי בהפסד') : t('Loss change', 'שינוי בהפסד')) : t('Growth', 'צמיחה')} · <Term svg id={lag === 1 ? 'qoq' : 'yoy'}>{mode}</Term>
-        </text>
-        <rect x={x(chosen) - 23} y="23" width="46" height="215" rx="4" fill={CHART.positive} opacity=".08" />
-        {hover !== null && hover !== chosen && <rect x={x(hover) - 23} y="23" width="46" height="215" rx="4" fill="currentColor" opacity=".05" />}
+        </text>}
+        <rect x={x(chosen) - 23} y="23" width="46" height={bandH} rx="4" fill={CHART.positive} opacity=".08" />
+        {hover !== null && hover !== chosen && <rect x={x(hover) - 23} y="23" width="46" height={bandH} rx="4" fill="currentColor" opacity=".05" />}
         {amountTicks.map(n => <g key={n}>
           <line x1={plotLeft} x2={plotRight} y1={y(n)} y2={y(n)} stroke="currentColor" opacity={n === 0 ? '.35' : '.14'} />
           {(n === 0 || Math.abs(y(n) - y(0)) >= 22) &&
             <text x={plotLeft - 6} y={y(n) + 4} textAnchor="end" {...textStyle}>{formatAmount(n)}</text>}
         </g>)}
-        {[bound, 0, -bound].map(n => <g key={n}>
+        {panel && [bound, 0, -bound].map(n => <g key={n}>
           <line x1={plotLeft} x2={plotRight} y1={ry(n)} y2={ry(n)} stroke={n === 0 ? CHART.growth : 'currentColor'}
             strokeDasharray={n === 0 ? '5 4' : undefined} opacity={n === 0 ? '.68' : '.18'} />
           <text x={plotRight + 6} y={ry(n) + 4} fontSize="14" fill={CHART.growth}>{n > 0 ? '+' : ''}{count.format(n)}%</text>
         </g>)}
         {rows.map((row, i) => <g key={row.id}>
-          {bar(row.priorValue, x(i) - 15, chosen === i, true)}
-          {row.forecast != null && <title>{forecastLabel(row)} {forecastText(row)} · {t('Reported','בפועל')} {formatConsensus(row.surprise?.actual ?? row.filedValue)}</title>}
-          {bar(row.value, x(i) + 2, chosen === i, false, row.adjusted == null && row.surprise && row.surprise.status !== 'pending' && row.surprise.status !== 'reported' ? outcomeColor[row.surprise.status] : undefined)}
-          {row.adjusted != null && row.surprise && <rect x={x(i) + 16} y={Math.min(y(row.adjusted), y(0))} width="7" height={Math.max(1, Math.abs(y(row.adjusted) - y(0)))} rx="1.5"
-            fill={outcomeColor[row.surprise.status]} fillOpacity=".3" stroke={outcomeColor[row.surprise.status]} strokeWidth="1.5" opacity={chosen === i ? 1 : 0.8}>
-            <title>{t('Adjusted figure the company reported', 'הנתון המתואם שהחברה דיווחה')} {formatConsensus(row.adjusted)} · {t('filed amount', 'הסכום בדוח')} {formatAmount(row.filedValue)}</title>
-          </rect>}
-          {row.value == null && bar(row.forecast, x(i) + 2, chosen === i, true, undefined, true)}
-          {row.forecast != null && <g>
-            <line x1={row.adjusted != null ? x(i)+13 : x(i)-5} x2={row.adjusted != null ? x(i)+26 : x(i)+22} y1={y(row.forecast)} y2={y(row.forecast)}
-              stroke="hsl(var(--background))" strokeWidth="7" strokeLinecap="round" />
-            <line x1={row.adjusted != null ? x(i)+13 : x(i)-5} x2={row.adjusted != null ? x(i)+26 : x(i)+22} y1={y(row.forecast)} y2={y(row.forecast)}
-              stroke={row.baseline ? BASELINE_COLOR : row.listed?.guidance ? GUIDANCE_COLOR : ESTIMATE_COLOR} strokeWidth="3.5" strokeLinecap="round"
-              strokeDasharray={row.baseline ? "2 5" : row.listed?.guidance ? "7 5" : undefined} />
-          </g>}
-          {row.adjusted == null && row.surprise?.actual != null && row.surprise.estimate != null && row.surprise.actual !== row.value &&
-            <line x1={x(i)+16} x2={x(i)+23} y1={y(row.surprise.actual)} y2={y(row.surprise.actual)}
-              stroke={outcomeColor[row.surprise.status]} strokeWidth="2.5" />}
-          {row.surprise && row.surprise.status !== 'pending' && row.surprise.status !== 'reported' &&
-            <text x={row.adjusted != null ? x(i)+19 : x(i)+8} y={Math.min(y(row.value ?? 0), y(row.adjusted ?? 0), y(row.surprise.estimate ?? 0),y(0))-4} textAnchor="middle" fontSize="17" fontWeight="700" fill={outcomeColor[row.surprise.status]}>
-              {row.surprise.status === 'beat' ? '↑' : row.surprise.status === 'miss' ? '↓' : '='}
-            </text>}
-          <text x={x(i)} y={hasCrossovers ? "281" : "258"} textAnchor="middle" {...textStyle}>{tick(row)}</text>
+          <title>{periodLabel(row)}{row.growth != null ? ' · ' + t('growth', 'צמיחה') + ' ' + pct(row.growth) : ''}{row.expected != null ? ' · ' + t('expected', 'צפוי') + ' ' + pct(row.expected) : ''}{row.adjusted != null && row.growth != null ? ' · ' + t('adjusted figures', 'נתונים מתואמים') : ''}</title>
+          {bar(row.value, x(i) - 11, chosen === i, false)}
+          {row.value == null && bar(row.forecast, x(i) - 11, chosen === i, true, undefined, true)}
+          {lag === 4 && isNumber(row.priorValue) && <line x1={x(i) - 15} x2={x(i) + 15} y1={y(row.priorValue)} y2={y(row.priorValue)}
+            stroke={CHART.neutral} strokeWidth="2.5" strokeLinecap="round" />}
+          {(() => {
+            const top = Math.min(y(row.value ?? row.forecast ?? 0), y(0), lag === 4 && isNumber(row.priorValue) ? y(row.priorValue) : Infinity);
+            const main = topLabel(row), sub = subLabel(row);
+            return <g fontFamily="'JetBrains Mono', ui-monospace, monospace" textAnchor="middle">
+              {main && <text x={x(i)} y={top - (sub ? 21 : 6)} fontSize="17" fontWeight="700"
+                fill={row.tone ? toneColor[row.tone] : row.crossover ? crossoverColor(row.crossover) : 'currentColor'} opacity={row.tone || row.crossover ? 1 : 0.8}>{main}</text>}
+              {sub && <text x={x(i)} y={top - 5} fontSize="14" fill="currentColor" opacity=".6">{sub}</text>}
+            </g>;
+          })()}
+          <text x={x(i)} y={tickY} textAnchor="middle" {...textStyle}>{tick(row)}</text>
         </g>)}
-        {rows.map((row, i) => {
+        {panel && rows.map((row, i) => {
           if (!row.crossover) return null;
           const color = crossoverColor(row.crossover);
-          return <g key={row.id} transform={`translate(${x(i)} 252)`}>
+          return <g key={row.id} transform={`translate(${x(i)} ${252 + shift})`}>
             <title>{row.end} · {crossoverLabel(row.crossover)} · {formatAmount(row.priorValue)} → {formatAmount(row.value)}</title>
             <rect x="-10" y="-90" width="20" height="75" rx="4" fill={color} opacity=".12" />
             <line x1="0" x2="0" y1="-89" y2="-10" stroke={color} strokeDasharray="3 4" opacity=".48" />
@@ -286,7 +331,12 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
               stroke={color} fill="none" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
           </g>;
         })}
-        {series.map(({ key, color, dash }) => <g key={key}>
+        {panel && rows.some(row => row.expected != null && row.adjusted == null) && <g>
+          <path d={rows.map((row, i) => row.expected == null || row.adjusted != null ? '' : (i === 0 || rows[i - 1].expected == null || rows[i - 1].adjusted != null ? 'M' : 'L') + x(i) + ' ' + ry(row.expected)).join(' ')}
+            fill="none" stroke="currentColor" strokeOpacity=".6" strokeWidth="2" strokeDasharray="5 4" />
+          {rows.map((row, i) => row.expected == null || row.adjusted != null ? null : <circle key={row.id} cx={x(i)} cy={ry(row.expected)} r="2.5" fill="currentColor" opacity=".6" />)}
+        </g>}
+        {panel && series.map(({ key, color, dash }) => <g key={key}>
           <path d={line(key)} fill="none" stroke={color} strokeWidth="2.5" strokeDasharray={dash} />
           {rows.map((row, i) => {
             const value = row[key];
@@ -295,21 +345,25 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
               stroke={i === hover ? 'hsl(var(--background))' : undefined} strokeWidth={i === hover ? 1.5 : undefined} />;
           })}
         </g>)}
-        {!hasGrowth && !hasLoss && <text x="269" y="184" textAnchor="middle" {...textStyle}>
+        {panel && !hasGrowth && !hasLoss && <text x="269" y="184" textAnchor="middle" {...textStyle}>
           {t('Growth unavailable', 'אין נתוני צמיחה')}
         </text>}
         {/* one hover/click area per quarter: covers both bars and the growth dot */}
-        {rows.map((row, i) => <rect key={row.id} x={x(i) - (plotRight - plotLeft) / rows.length / 2} y="20" width={(plotRight - plotLeft) / rows.length} height="222"
+        {rows.map((row, i) => <rect key={row.id} x={x(i) - (plotRight - plotLeft) / rows.length / 2} y="20" width={(plotRight - plotLeft) / rows.length} height={bandH + 4}
           fill="transparent" style={{ cursor: 'pointer' }} onPointerEnter={() => setHover(i)} onClick={() => setSelected(row.id)} />)}
       </svg>
-      {onExplain && rows.map((row,i) => canExplain(row) && <button
-        type="button" key={row.id} onClick={() => explanation(row)}
-        title={t('Explain this result with AI', 'הסבר התוצאה עם הבינה המלאכותית')}
-        aria-label={t('Explain ' + label + ' for ' + periodLabel(row) + ' with AI','הסבר תוצאה עם הבינה המלאכותית ' + periodLabel(row))}
-        className="absolute z-10 rounded border border-primary/40 bg-popover p-1 text-primary hover:bg-accent focus-visible:outline-primary"
-        style={{ left: (x(i)+8)/540*100 + '%', top: '-3px', transform:'translateX(-50%)' }}>
-        <Sparkles size={12} aria-hidden="true" />
-      </button>)}
+      {extras.boxes && !compact && <div className="grid gap-0.5" role="group" aria-label={t('Growth against expected growth, per quarter', 'צמיחה מול צמיחה צפויה, לפי רבעון')}
+        style={{ gridTemplateColumns: `repeat(${rows.length}, minmax(0, 1fr))`, paddingLeft: plotLeft / 540 * 100 + '%', paddingRight: (540 - plotRight) / 540 * 100 + '%' }}>
+        {rows.map(row => {
+          const c = row.tone ? toneColor[row.tone] : undefined, main = topLabel(row);
+          return <div key={row.id} className="min-w-0 rounded border px-0 py-0.5 text-center font-mono leading-tight tracking-tighter"
+            style={{ borderColor: c ? `color-mix(in srgb, ${c} 45%, transparent)` : 'hsl(var(--border))', background: c ? `color-mix(in srgb, ${c} 10%, transparent)` : undefined }}>
+            <div className="truncate text-[10px] font-semibold">{row.crossover ? (row.crossover === 'up' ? '↑' : '↓') : main ?? '—'}</div>
+            <div className="truncate text-[9px] text-muted-foreground">{row.expected == null ? '—' : subLabel(row)}</div>
+            {row.gap != null && <div className="truncate text-[9px] font-semibold" style={{ color: c }}>{(row.gap >= 0 ? '+' : '−') + (Math.abs(row.gap) < 10 ? Math.abs(row.gap).toFixed(1) : Math.abs(row.gap).toFixed(0))}</div>}
+          </div>;
+        })}
+      </div>}
       {hover !== null && rows[hover] && (() => {
         const row = rows[hover], h = hasCrossovers ? 300 : 278;
         const dotY = row.lossRate ?? row.rate;
@@ -324,6 +378,8 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
           <div className="mt-0.5 flex justify-between gap-3"><span className="text-muted-foreground">{t('This quarter', 'הרבעון הזה')}</span><bdi className="font-mono" style={{ color: row.value !== null && row.value < 0 ? CHART.negative : CHART.positive }}>{formatAmount(row.value)}</bdi></div>
           <div className="flex justify-between gap-3"><span className="text-muted-foreground">{baseLabel}</span><bdi className="font-mono">{formatAmount(row.priorValue)}</bdi></div>
           <div className="mt-0.5 flex justify-between gap-3 border-t border-border/60 pt-0.5"><span className="text-muted-foreground">{row.lossRate !== null ? t('Loss change', 'שינוי בהפסד') : t('Growth', 'צמיחה')} · {mode}</span><bdi className="font-mono font-semibold" style={{ color: gColor }}>{g}</bdi></div>
+          {row.expected != null && <div className="flex justify-between gap-3"><span className="text-muted-foreground">{t('Expected growth', 'צמיחה צפויה')}{row.adjusted != null ? ' · ' + t('adjusted', 'מתואם') : ''}</span><bdi className="font-mono">{pct(row.expected)}</bdi></div>}
+          {row.gap != null && row.tone && <div className="flex justify-between gap-3"><span className="text-muted-foreground">{t('Gap', 'פער')}</span><bdi className="font-mono font-semibold" style={{color:toneColor[row.tone]}}>{(row.gap >= 0 ? '+' : '−') + Math.abs(row.gap).toFixed(1)} pp</bdi></div>}
           {row.forecast != null && <div className="flex justify-between gap-3 border-t border-border/60">
             <span>{forecastLabel(row)}</span><bdi className="font-semibold">{forecastText(row)}</bdi>
           </div>}
@@ -335,25 +391,33 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
         </div>;
       })()}
       </div>
-      {hasForecast && <div className="mb-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-        {hasConsensus && <span className="flex items-center gap-1.5"><span className="w-4 border-t-2 border-foreground" aria-hidden="true" />{t('Analyst estimate', 'צפי אנליסטים')}</span>}
-        {rows.some(row => row.adjusted != null) && <span className="flex items-center gap-1.5" title={t('Analysts estimate the company\'s adjusted figure, not the amount in the filing. Beat and miss compare the adjusted figure with the estimate.', 'האנליסטים מעריכים את הנתון המתואם של החברה, לא את הסכום שבדוח. "מעל/מתחת לצפי" משווה את הנתון המתואם לצפי.')}>
-          <span className="inline-block h-3 w-1.5 rounded-sm border" style={{borderColor:outcomeColor.beat, background:'hsl(158 65% 49% / .3)'}} aria-hidden="true" />{t('Adjusted figure (what the estimate is for)', 'נתון מתואם (לזה מתייחס הצפי)')}</span>}
-        {hasGuidance && <span className="flex items-center gap-1.5"><span className="w-4 border-t-2 border-dashed" style={{borderColor:GUIDANCE_COLOR}} aria-hidden="true" />{guidanceLabel}</span>}
-        {hasBaseline && <span className="flex items-center gap-1.5"><span className="w-4 border-t-2 border-dotted" style={{borderColor:BASELINE_COLOR}} aria-hidden="true" />{baselineLabel}</span>}
-        {matched > 0 && <span>{leading ? (leading === 'beat' ? t('Usually beats', 'לרוב מעל הצפי') : leading === 'miss' ? t('Usually misses','לרוב מתחת לצפי') : t('Usually in line','לרוב בהתאם לצפי')) : matched < 3 ? t('Limited history','היסטוריה מוגבלת') : t('Mixed results','תוצאות מעורבות')}
-          {' · '}{counts.beat} ↑ · {counts.miss} ↓ · {counts.inline} =</span>}
+      {!compact && <div className="mb-2 mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+        {([['line', t('Growth chart', 'תרשים צמיחה')], ['boxes', t('Growth boxes', 'תיבות צמיחה')]] as const).map(([k, name]) =>
+          <button key={k} type="button" aria-pressed={extras[k]} onClick={() => toggleExtra(k)}
+            className={'rounded-md border px-2 py-0.5 ' + (extras[k] ? 'border-primary/50 bg-primary/15 text-primary' : 'border-border text-muted-foreground hover:text-foreground')}>
+            {extras[k] ? '−' : '+'} {name}
+          </button>)}
+      </div>}
+      {(judged.length > 0 || hasForecast) && <div className="mb-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+        {judged.length > 0 && <>
+          <span>{t('Growth', 'צמיחה')}: <b style={{color:toneColor.faster}}>{t('faster', 'מהר')}</b> · <b style={{color:toneColor.slower}}>{t('slower', 'לאט')}</b> · <b style={{color:toneColor.same}}>{t('as', 'כמו')}</b> {t('expected', 'הצפוי')}</span>
+          <span>{t(`faster in ${fasterCount} of ${judged.length} quarters`, `מהר מהצפוי ב־${fasterCount} מתוך ${judged.length} רבעונים`)}</span>
+        </>}
+        {extras.boxes && <span>{t('Boxes: growth · expected · gap in points', 'תיבות: צמיחה · צפוי · פער בנקודות')}</span>}
+        {anyAdjusted && <span title={t('Analysts estimate the company\'s adjusted figure, not the amount in the filing, so growth and expected growth both use adjusted figures.', 'האנליסטים מעריכים את הנתון המתואם של החברה, לכן הצמיחה והצמיחה הצפויה מחושבות שתיהן על נתונים מתואמים.')}>{t('Growth uses the adjusted figures analysts estimate', 'הצמיחה מחושבת על הנתונים המתואמים שהאנליסטים מעריכים')}</span>}
+        {panel && rows.some(row => row.expected != null && row.adjusted == null) && <span className="flex items-center gap-1.5"><span className="w-4 border-t-2 border-dashed border-muted-foreground" aria-hidden="true" />{t('Expected growth', 'צמיחה צפויה')}</span>}
       </div>}
       {!compact && <><div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <span><span style={{ color: CHART.positive }}>■</span> {t('Each quarter', 'כל רבעון')}</span>
-        <span><span style={{ color: CHART.neutral }}>□</span> {baseLabel}</span>
+        {lag === 4 && <span><span style={{ color: CHART.neutral }}>━</span> {baseLabel}</span>}
+        <span>{t('Big number: growth · small grey: expected growth', 'מספר גדול: צמיחה · מספר קטן: הצמיחה הצפויה')}{rows.some(r => r.expectKind === 'guidance') ? t(' (g = company guidance)', ' (g = הנחיית החברה)') : ''}</span>
         <span><span style={{ color: CHART.negative }}>■</span> {t('Negative amount', 'סכום שלילי')}</span>
       </div>
-      {hasLoss && <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+      {panel && hasLoss && <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
         {hasGrowth && <span><span style={{ color: CHART.growth }}>━</span> {t('Growth', 'צמיחה')}</span>}
         <span><span style={{ color: lossColor }}>┄</span> <AutoTerms text={t('Loss change: above zero means a smaller loss', 'שינוי בהפסד: מעל האפס ההפסד הצטמצם')}/></span>
       </div>}
-      {hasCrossovers && <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+      {panel && hasCrossovers && <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <span><span style={{ color: CHART.positive }}>↑</span> {upLabel}</span>
         <span><span style={{ color: CHART.negative }}>↓</span> {downLabel}</span>
         <span>{t('Arrows mark a crossover with no growth %.', 'החצים מסמנים מעבר ללא שיעור צמיחה.')}</span>
@@ -367,14 +431,14 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
       <details className="mt-3 text-xs text-muted-foreground">
         <summary className="cursor-pointer">{t('How to read this + exact figures', 'איך לקרוא את התרשים + נתונים מדויקים')}</summary>
         <p className="mt-2 leading-relaxed">{<AutoTerms text={t(
-          'Each bar pair compares the two amounts used for the growth point below. Growth below 0% means the amount fell. A positive growth rate can still slow down: going from 20% to 10% is a slowdown of 10 percentage points. Growth is unavailable across losses, a zero base or missing periods.',
-          'כל זוג עמודות מציג את שני הסכומים ששימשו לחישוב נקודת הצמיחה שמתחתיו. צמיחה מתחת ל־0% פירושה ירידה בסכום. גם צמיחה חיובית יכולה להאט: מעבר מ־20% ל־10% הוא האטה של 10 נקודות אחוז. אין שיעור צמיחה כשיש הפסד, בסיס אפס או תקופה חסרה.'
+          'Each bar is one quarter. The number above it is growth against the comparison quarter (QoQ: the quarter before; YoY: the same quarter a year earlier). The smaller number is the growth that was expected: the analyst estimate (or company guidance) compared with that same quarter. Green means the company grew faster than expected, red slower. A company can grow fast and still show red when even more was expected. Growth below 0% means the amount fell, and growth is unavailable across losses, a zero base or missing periods.',
+          'כל עמודה היא רבעון. המספר שמעליה הוא הצמיחה מול רבעון ההשוואה (רבעוני: הרבעון הקודם; שנתי: אותו רבעון אשתקד). המספר הקטן הוא הצמיחה שהייתה צפויה: צפי האנליסטים (או הנחיית החברה) מול אותו רבעון. ירוק: צמיחה מהירה מהצפוי, אדום: איטית מהצפוי. גם צמיחה מהירה יכולה להופיע באדום כשציפו ליותר. צמיחה מתחת ל־0% פירושה ירידה, ואין שיעור צמיחה כשיש הפסד, בסיס אפס או תקופה חסרה.'
         )}/>}</p>
         {hasLoss && <p className="mt-2 leading-relaxed">{<AutoTerms text={t(
           'When both periods report a loss, the dashed line measures the dollar change as a share of the earlier loss. A move from −$100M to −$80M gives +20%. Changes in the rate are shown in percentage points when both rates measure loss change.',
           'כשבשתי התקופות יש הפסד, הקו המקווקו מודד את השינוי בסכום ביחס לגודל ההפסד הקודם. מעבר מ־100 מיליון דולר הפסד ל־80 מיליון נותן 20%+. ההפרש בין הקצבים מוצג בנקודות אחוז כששניהם מודדים שינוי בהפסד.'
         )}/>}</p>}
-        {hasConsensus && <p className="mt-2 leading-relaxed">{t('The solid marker is the analyst estimate. Beat and miss counts use matched results from the same provider. A short colored mark shows the provider’s actual if it differs from the filed result, as it can for adjusted EPS.', 'הקו הרציף מסמן צפי אנליסטים. ההשוואה משתמשת בצפי ובתוצאה מאותו ספק. סימון צבעוני מציג את תוצאת הספק אם היא שונה מהדיווח הרשמי.')}</p>}
+        {hasConsensus && <p className="mt-2 leading-relaxed">{t('When analysts estimate an adjusted figure that differs from the filed amount (common for EPS), both growth and expected growth use the adjusted figures from the same provider, so they compare like with like. The filed amount stays in the table below.', 'כשהאנליסטים מעריכים נתון מתואם השונה מהסכום שבדוח (נפוץ ברווח למניה), גם הצמיחה וגם הצמיחה הצפויה מחושבות על הנתונים המתואמים מאותו ספק. הסכום שבדוח מופיע בטבלה.')}</p>}
         {hasGuidance && <p className="mt-2 leading-relaxed">{t('The dashed cyan marker shows the midpoint of company guidance. The full range appears in the details. Company guidance is counted separately from analyst surprises.', 'הקו התכול המקווקו מציג את אמצע טווח תחזית החברה. הטווח המלא מופיע בפרטים.')}</p>}
         {hasBaseline && <p className="mt-2 leading-relaxed">{t('The dotted marker is a filing baseline. It uses the median of the latest two to four earlier quarterly amounts with filing dates before the report. Historical baselines are reconstructed from available filings, which may include revisions.', 'הקו המנוקד מסמן תחזית לפי דוחות. היא מבוססת על חציון שניים עד ארבעה רבעונים קודמים שדווחו לפני פרסום התוצאות. דוחות קודמים עשויים לכלול תיקונים.')}</p>}
         <div className="overflow-x-auto">
@@ -400,6 +464,9 @@ export function QuarterlyTrends({periods, symbol, currency='USD', primary=false,
 }) {
  const he=useLensLang()==='he';
  const [analysis,setAnalysis]=useState<EarningsAnalysisContext|null>(null);
+ const [explainable,setExplainable]=useState<Record<string,Omit<EarningsAnalysisContext,"symbol">|null>>({});
+ const onExplainable=(field:string,ctx:Omit<EarningsAnalysisContext,"symbol">|null)=>setExplainable(prev=>({...prev,[field]:ctx}));
+ const deep=explainable.revenue ?? explainable.dilutedEPS ?? null;
  const consensus=useQuery({...quarterConsensusOptions(symbol ?? "",report?.date),enabled:!!symbol && !compact && currency === 'USD'});
  const fields: [keyof StatementPeriod,string][]=[
    ['revenue',he?'הכנסות':'Revenue'],['dilutedEPS',he?'רווח למניה':'Diluted EPS'],
@@ -410,11 +477,15 @@ export function QuarterlyTrends({periods, symbol, currency='USD', primary=false,
  const visible = compact ? fields.slice(0,6) : primary
    ? [fields[0],fields[2],financial ? fields[6] : fields[4],fields[1]]
    : fields.filter(([field]) => !financial || field !== 'operating');
+ const usedReports = currency === 'USD' ? suppliedReports ?? consensus.data : undefined;
  return <>
+   {symbol && !compact && <div className="mb-2 flex justify-end">
+     <ResultsChat symbol={symbol} periods={periods} reports={usedReports} he={he} explain={deep} onDeepAnalysis={ctx => setAnalysis({...ctx,symbol})} />
+   </div>}
    <div className={compact ? "grid items-start grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3" : "grid items-start gap-4 md:grid-cols-2 " + (primary ? "xl:grid-cols-4" : "xl:grid-cols-3")}>
      {visible.map(([field,label])=><QuarterlyChart key={field} periods={periods} field={field} label={label}
        currency={currency} reports={currency === 'USD' ? suppliedReports ?? consensus.data : undefined} activeReport={currency === 'USD' ? report : undefined} compact={compact}
-       onExplain={symbol && !compact ? ctx => setAnalysis({...ctx,symbol}) : undefined}/>)}
+       onExplainable={symbol && !compact ? onExplainable : undefined}/>)}
    </div>
    {analysis && <EarningsAnalysisPanel ctx={analysis} onClose={() => setAnalysis(null)} autoExplain />}
  </>;

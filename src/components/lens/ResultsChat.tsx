@@ -1,0 +1,85 @@
+import { useState } from "react";
+import { Loader2, Send, Sparkles } from "lucide-react";
+import ReactMarkdown from "react-markdown";
+import { supabase } from "@/integrations/supabase/client";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import type { StatementPeriod } from "../../../supabase/functions/_shared/financialStatements";
+import { chartQuarters, quarterSurprise, type QuarterReport } from "@/lib/quarterConsensus";
+import type { EarningsAnalysisContext } from "@/lib/earningsAnalysis";
+
+type Msg = { role: "user" | "assistant"; content: string };
+const g = (a: number | null | undefined, b: number | null | undefined) => a != null && b != null && b > 0 ? `${((a / b - 1) * 100).toFixed(1)}%` : "—";
+const n = (v: number | null | undefined) => v == null ? "—" : Math.abs(v) >= 1000 ? String(Math.round(v)) : String(Math.round(v * 1000) / 1000);
+
+/** The numbers the AI may use: the last 9 quarters, with growth and estimates already worked out. */
+export function resultsFacts(periods: StatementPeriod[], reports: QuarterReport[] = []): string {
+  const q = periods.filter((p) => p.kind === "quarter").sort((a, b) => a.end.localeCompare(b.end));
+  const hist = new Map(chartQuarters(periods, reports).map((h) => [h.id, h.report]));
+  const rows = q.slice(-9).map((p) => {
+    const i = q.indexOf(p), prev = q[i - 1], ly = q[i - 4], rep = hist.get(p.id);
+    const rs = quarterSurprise("revenue", rep), es = quarterSurprise("dilutedEPS", rep);
+    return [p.end, n(p.revenue), g(p.revenue, prev?.revenue), g(p.revenue, ly?.revenue), n(p.gross), n(p.operating), n(p.pretax), n(p.tax), n(p.net), g(p.net, prev?.net), n(p.ocf), n(p.capex), n(p.dilutedEPS), g(p.dilutedEPS, ly?.dilutedEPS),
+      n(rs?.estimate), n(rs?.actual), n(es?.estimate), n(es?.actual)].join(" | ");
+  });
+  const ttm = periods.find((p) => p.kind === "ttm");
+  return [
+    "quarter end | revenue | revenue QoQ | revenue YoY | gross profit | operating profit | pre-tax profit | tax (negative = tax benefit) | net profit | net QoQ | operating cash flow | capex | diluted EPS (filed) | EPS YoY | analyst revenue estimate | provider revenue actual | analyst EPS estimate | provider EPS actual (usually adjusted)",
+    ...rows,
+    ttm ? `last 12 months: revenue ${n(ttm.revenue)}, operating profit ${n(ttm.operating)}, pre-tax ${n(ttm.pretax)}, tax ${n(ttm.tax)}, net profit ${n(ttm.net)}, operating cash flow ${n(ttm.ocf)}` : "",
+  ].join("\n");
+}
+
+export function ResultsChat({ symbol, periods, reports, explain, onDeepAnalysis, he }: {
+  symbol: string; periods: StatementPeriod[]; reports?: QuarterReport[]; he: boolean;
+  explain: Omit<EarningsAnalysisContext, "symbol"> | null; onDeepAnalysis: (ctx: Omit<EarningsAnalysisContext, "symbol">) => void;
+}) {
+  const t = (en: string, h: string) => (he ? h : en);
+  const [open, setOpen] = useState(false);
+  const [msgs, setMsgs] = useState<Msg[]>([]);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const ideas = he
+    ? ["למה הרווח הנקי שונה מהרווח התפעולי?", "האם הצמיחה בהכנסות מאיצה או מאטה?", "איך התוצאות האחרונות ביחס לצפי?", "האם הרווח הופך למזומן?"]
+    : ["Why is net profit different from operating profit?", "Is revenue growth speeding up or slowing down?", "How did the latest results compare with what was expected?", "Is profit turning into cash?"];
+  const ask = async (text: string) => {
+    const q = text.trim(); if (!q || busy) return;
+    const next = [...msgs, { role: "user" as const, content: q }];
+    setMsgs(next); setInput(""); setBusy(true); setErr(null);
+    try {
+      const { data, error } = await supabase.functions.invoke("lens-results-chat", { body: { symbol, lang: he ? "he" : "en", facts: resultsFacts(periods, reports), messages: next } });
+      if (error) throw new Error(error.message);
+      if ((data as { error?: string })?.error) throw new Error((data as { error: string }).error);
+      setMsgs([...next, { role: "assistant", content: (data as { reply?: string })?.reply || t("No answer came back.", "לא התקבלה תשובה.") }]);
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+  };
+  return <>
+    <button type="button" onClick={() => setOpen(true)}
+      className="inline-flex items-center gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-2.5 py-1 text-xs text-primary hover:bg-primary/20">
+      <Sparkles size={13} aria-hidden="true" />{t("Ask AI about these results", "שאלו את הבינה המלאכותית על התוצאות")}
+    </button>
+    <Sheet open={open} onOpenChange={setOpen}>
+      <SheetContent side={he ? "left" : "right"} className="flex w-full flex-col gap-3 sm:max-w-md" dir={he ? "rtl" : "ltr"}>
+        <SheetHeader><SheetTitle className="flex items-center gap-2"><Sparkles size={16} className="text-primary" />{symbol} · {t("Ask about the results", "שאלות על התוצאות")}</SheetTitle></SheetHeader>
+        <p className="text-xs text-muted-foreground">{t("Answers use only the quarterly figures shown on this tab (free AI). It explains; it doesn't give buy or sell advice.", "התשובות משתמשות רק בנתונים הרבעוניים שבלשונית (בינה מלאכותית חינמית). ההסבר אינו המלצה לקנייה או מכירה.")}</p>
+        {explain && <button type="button" onClick={() => { setOpen(false); onDeepAnalysis(explain); }}
+          className="rounded-md border border-border px-2.5 py-1.5 text-start text-xs hover:border-primary/50">
+          <b>{t("Deep analysis of the latest report", "ניתוח מעמיק של הדוח האחרון")}</b> · <bdi>{explain.reportDate}</bdi>
+          <span className="block text-muted-foreground">{t("What drove the result and how the stock reacted, with sources.", "מה הניע את התוצאה ואיך המניה הגיבה, עם מקורות.")}</span>
+        </button>}
+        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto text-sm">
+          {!msgs.length && <div className="flex flex-wrap gap-1.5">{ideas.map((i) => <button key={i} type="button" onClick={() => ask(i)} className="rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground hover:border-primary/50 hover:text-foreground">{i}</button>)}</div>}
+          {msgs.map((m, i) => <div key={i} className={m.role === "user" ? "ms-8 rounded-lg bg-primary/15 px-3 py-2" : "me-4 rounded-lg bg-muted/40 px-3 py-2 leading-relaxed [&_li]:ms-4 [&_li]:list-disc [&_p]:mb-1.5"}>
+            {m.role === "user" ? m.content : <ReactMarkdown>{m.content}</ReactMarkdown>}</div>)}
+          {busy && <p className="flex items-center gap-2 text-xs text-muted-foreground"><Loader2 size={13} className="animate-spin" />{t("Thinking…", "התשובה בהכנה…")}</p>}
+          {err && <p className="text-xs text-destructive">{err}</p>}
+        </div>
+        <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); ask(input); }}>
+          <input value={input} onChange={(e) => setInput(e.target.value)} placeholder={t("Ask about revenue, profit, cash, EPS…", "שאלה על הכנסות, רווח, מזומן, רווח למניה…")}
+            className="min-w-0 flex-1 rounded-md border border-border bg-background px-2.5 py-1.5 text-sm" />
+          <button type="submit" disabled={busy || !input.trim()} className="rounded-md bg-primary px-2.5 text-primary-foreground disabled:opacity-50" aria-label={t("Send", "שליחה")}><Send size={14} /></button>
+        </form>
+      </SheetContent>
+    </Sheet>
+  </>;
+}

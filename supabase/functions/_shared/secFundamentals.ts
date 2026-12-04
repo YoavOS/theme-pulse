@@ -116,6 +116,27 @@ export function factsFor(gaap: Facts, names: readonly string[], unitPref: string
   return out;
 }
 
+/** Revenue concepts that name the company's TOTAL revenue. "RevenueFromContractWithCustomer…" covers only
+ *  sales under customer contracts (ASC 606); lessors, lenders, insurers and others report the rest (lease
+ *  income, interest, premiums) outside it and tag the total as "Revenues". So per period the largest of these
+ *  is the total — taking the first concept with data picked a part (e.g. PRG: $144M of $726M). */
+export const TOTAL_REVENUE = ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet"] as const;
+
+/** Per-period lists for a concept preference list (each list = one concept, latest filing per period).
+ *  For revenue the total-revenue concepts are merged into one list keeping the largest value per period. */
+export function periodLists(gaap: Facts, names: readonly string[], unitPref: string[], asOf?: string): SecFact[][] {
+  if (names !== CONCEPTS.revenue) return factsFor(gaap, names, unitPref, asOf).map(byPeriod);
+  const totals = TOTAL_REVENUE.flatMap((n) => factsFor(gaap, [n], unitPref, asOf).map(byPeriod));
+  const rest = factsFor(gaap, names.filter((n) => !(TOTAL_REVENUE as readonly string[]).includes(n)), unitPref, asOf).map(byPeriod);
+  if (totals.length < 2) return [...totals, ...rest];
+  const best = new Map<string, SecFact>();
+  for (const list of totals) for (const f of list) {
+    const k = `${f.start ?? ""}|${f.end}`, prev = best.get(k);
+    if (!prev || f.val > prev.val) best.set(k, f);
+  }
+  return [[...best.values()], ...rest];
+}
+
 /** Latest-filed value per (start,end) — amendments and later comparatives win. */
 export function byPeriod(list: SecFact[]) {
   const m = new Map<string, SecFact>();
@@ -176,7 +197,7 @@ function sharesValue(facts: SecFact[], end: string): number | null {
 export function parseCompanyFacts(json: { facts?: Record<string, Facts> }, maxQuarters = 24, asOf?: string): SecQuarter[] {
   const gaap = reportingFacts(json);
   if (!gaap) return [];
-  const pick = (names: readonly string[], unit: string[]) => factsFor(gaap, names, unit, asOf).map(byPeriod);
+  const pick = (names: readonly string[], unit: string[]) => periodLists(gaap, names, unit, asOf);
   const usd = ["USD"], eps = ["USD/shares", "USD-per-shares"], sh = ["shares"];
   const series = {
     revenue: pick(CONCEPTS.revenue, usd), netIncome: pick(CONCEPTS.netIncome, usd), eps: pick(CONCEPTS.eps, eps),
@@ -228,7 +249,7 @@ export function parseCompanyFactsAnnual(json: { facts?: Record<string, Facts> },
   const gaap = reportingFacts(json, currency);
   if (!gaap) return [];
   const usd = [currency], epsU = [currency + "/shares", currency + "-per-shares"];
-  const lists = (names: readonly string[], unit: string[]) => factsFor(gaap, names, unit, asOf).map(byPeriod);
+  const lists = (names: readonly string[], unit: string[]) => periodLists(gaap, names, unit, asOf);
   const fyFact = (names: readonly string[], unit: string[], end: string) => {
     for (const l of lists(names, unit)) { const f = l.find((x) => x.end === end && dur(x) >= 350 && dur(x) <= 380); if (f) return f; }
     return null;

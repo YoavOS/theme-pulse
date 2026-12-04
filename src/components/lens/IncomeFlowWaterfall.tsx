@@ -29,7 +29,7 @@ export function IncomeFlowWaterfall({ values, labels, format, selected, action, 
     ? Math.min(58, expenseBottom - y(opexBase)) : 0;
 
   return <div className="mt-4 overflow-x-auto" tabIndex={0}>
-    <svg viewBox={expenseHeight === undefined ? "0 0 980 305" : `0 0 1020 ${336 + expenseHeight}`} className="min-w-[570px] w-full" role="group" aria-label={title} direction="ltr">
+    <svg viewBox={expenseHeight === undefined ? "0 0 980 305" : `0 0 1020 ${336 + expenseHeight}`} className="mx-auto block max-h-[52vh] min-w-[570px] w-full" role="group" aria-label={title} direction="ltr">
       <line x1="31" x2="958" y1={zero} y2={zero} stroke="currentColor" opacity=".38" strokeDasharray="4 4" />
       <text x="24" y={zero + 4} textAnchor="end" fill="currentColor" opacity=".75" fontSize="12">{zeroLabel}</text>
       {order.map((id, i) => {
