@@ -286,7 +286,7 @@ export default function StorageManager() {
   const HealthIcon = health.icon;
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
+    <div className="min-h-screen text-foreground">
       <header className="sticky top-0 z-30 border-b border-border bg-background/80 backdrop-blur-md">
         <div className="container py-3 flex items-center gap-3">
           <Link to="/" className="rounded-md border border-border p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground transition-colors">

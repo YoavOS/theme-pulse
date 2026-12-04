@@ -45,7 +45,7 @@ export default function AiAnalyst() {
   const go = (t: Tab) => { setTab(t); const p = new URLSearchParams(params); p.set("tab", t); if (t !== "stock") p.delete("symbol"); setParams(p, { replace: true }); };
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
+    <div className="min-h-screen text-foreground">
       <header className="sticky top-0 z-10 border-b border-border bg-background/95 px-4 py-3 backdrop-blur lg:px-6">
         <div className="mx-auto flex max-w-[1100px] flex-wrap items-center gap-2">
           <Link to="/" title="Back to Dashboard" className="mr-1 rounded-md border border-border p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"><ArrowLeft size={15} /></Link>

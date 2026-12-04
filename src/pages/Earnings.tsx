@@ -296,7 +296,7 @@ export default function Earnings() {
 
   // ────────────────────────────────────────────────────────────────
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-screen">
       <main className="mx-auto w-full max-w-[1920px] space-y-5 px-2 py-4 sm:px-4 lg:py-6">
         <section aria-labelledby="earnings-calendar-title" className="rounded-xl border border-border bg-card sm:mx-[max(0px,calc(3.5vw_-_1rem))]">
           <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 pb-3 pt-4 sm:px-5">

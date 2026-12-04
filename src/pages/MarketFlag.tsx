@@ -129,7 +129,7 @@ export default function MarketFlag() {
   const citeKeys = typeKey ? [...new Set([...PLAYBOOK[typeKey].tips, ...extra].map((t) => t.cite).filter((x): x is string => !!x))] : [];
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-screen">
       <header className="border-b border-border px-4 py-3">
         <div className="mx-auto flex max-w-6xl items-center gap-3">
           <Link to="/" className="rounded-md border border-border p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">

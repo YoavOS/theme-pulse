@@ -195,7 +195,7 @@ export default function Admin() {
     : themes;
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-screen">
       {/* Header */}
       <header className="sticky top-0 z-30 border-b border-border bg-background/80 backdrop-blur-md">
         <div className="container flex items-center justify-between py-4">

@@ -579,7 +579,7 @@ export default function RsAlpha() {
   };
 
   return (
-    <div className="flex min-h-screen bg-background">
+    <div className="flex min-h-screen">
     {chartView && stocks.length > 0 && <ChartView stocks={stocks} nhDays={nhDaysMap} onExit={() => setChartViewOn(false)} />}
     <div className="min-w-0 flex-1">
       <header className="z-30 border-b border-border bg-background/80 backdrop-blur-md md:sticky md:top-0">
