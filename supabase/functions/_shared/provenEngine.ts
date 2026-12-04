@@ -14,10 +14,10 @@
 //                the product's economics, margins scaling, capital efficiency, returns on new capital
 // Thresholds marked (judgement) are app choices from the research report, to be recalibrated.
 // ─────────────────────────────────────────────────────────────
-import { byPeriod, dur, factsFor, isAnnualReport, reportingFacts, type Facts, type SecFact } from "./secFundamentals.ts";
+import { byPeriod, dur, factsFor, isAnnualReport, periodLists, reportingFacts, type Facts, type SecFact } from "./secFundamentals.ts";
 import { LENS_FLOW, LENS_INSTANT, debtAt, fmtUsd, type QuarterRow, type Stage } from "./lensMetrics.ts";
 
-export const PROVEN_VERSION = 14;
+export const PROVEN_VERSION = 15;
 
 const EXTRA_FLOW = {
   goodwillImpairment: ["GoodwillImpairmentLoss"],
@@ -41,7 +41,7 @@ const isFY = (f: SecFact) => { const d = dur(f); return d >= 350 && d <= 380; };
 export function parseAnnualPanel(json: { facts?: Record<string, Facts> }, maxYears = 13, currency = "USD"): YearRow[] {
   const gaap = reportingFacts(json, currency);
   if (!gaap) return [];
-  const lists = (names: readonly string[], unit: string[]) => factsFor(gaap, names, unit).map(byPeriod);
+  const lists = (names: readonly string[], unit: string[]) => periodLists(gaap, names, unit);
   const flowL = Object.fromEntries(Object.entries({ ...LENS_FLOW, ...EXTRA_FLOW }).map(([k, n]) => [k, lists(n, [currency])])) as Record<FlowKey, SecFact[][]>;
   const instL = Object.fromEntries(Object.entries(LENS_INSTANT).map(([k, n]) => [k, lists(n, [currency])])) as Record<InstKey, SecFact[][]>;
   const shareL = lists(["WeightedAverageNumberOfDilutedSharesOutstanding", "WeightedAverageNumberOfShareOutstandingBasicAndDiluted", "WeightedAverageNumberOfSharesOutstandingBasic"], ["shares"]);

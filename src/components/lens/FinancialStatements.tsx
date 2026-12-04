@@ -116,8 +116,8 @@ export default function FinancialStatements({p,compact=false}:{p:LensPayload;com
  const note = (index:number) => index < 4 ? explanations[index] : index < 7 ? bridgeNotes[index-4] : expenseNotes[index-7];
  const opexY = hasExpenseDetail && losses[2]! < 0 ? 302 + Math.abs(losses[2]!) * flowScale : 290;
  const opexWidth = Math.max(0, opex ?? 0) * flowScale;
- const firstExpenseLane = Math.max(opexY + opexWidth, 290 + Math.max(...losses.map(value => Math.abs(value ?? 0))) * flowScale) + 28;
- const forkHeight = (width: number) => expenseParts.length * 56 + width + 20;
+ const firstExpenseLane = Math.max(opexY + opexWidth, 290 + Math.max(...losses.map(value => Math.abs(value ?? 0))) * flowScale) + 22;
+ const forkHeight = (width: number) => expenseParts.length * 46 + width + 12;
 
  function expenseFork(x:number, y:number, firstLane:number, width:number) {
    const endX = 800;
@@ -129,7 +129,7 @@ export default function FinancialStatements({p,compact=false}:{p:LensPayload;com
        const fromY = size > 0 ? sourceY : y + width / 2;
        const targetY = laneY;
        sourceY += size;
-       laneY += 56 + size;
+       laneY += 46 + size;
        const color = ["hsl(var(--down))", "hsl(29 76% 63%)", "hsl(274 42% 68%)"][index-7];
        const bend = x + (endX - x) * .40;
        const curve = (offset:number) => `C ${bend} ${fromY + offset}, ${bend} ${targetY + offset}, ${endX} ${targetY + offset}`;
@@ -156,7 +156,7 @@ export default function FinancialStatements({p,compact=false}:{p:LensPayload;com
   <div className="p-4 sm:p-5">
    <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">{labels.map((label,i)=><button key={label} type="button" {...buttonAction(i)} className={`rounded-xl border p-3 text-start transition-colors ${step===i?"border-primary/70 bg-primary/10":"border-border hover:bg-muted/40"}`}><span className="text-xs text-muted-foreground">{i+1}. <AutoTerms text={label}/></span><span className="mt-1 block font-mono text-xl font-semibold" dir="ltr" style={{color:(vals[i]??0)<0?"hsl(var(--down))":colors[i]}}>{fmt(vals[i])}</span><span className="text-xs text-muted-foreground">{ratio(vals[i])===null?(finite(vals[i])?"—":t("Not available","לא זמין")):<AutoTerms text={`${ratio(vals[i])!.toFixed(1)}% ${t("of revenue","מההכנסות")}`}/>}</span></button>)}</div>
    {useSankey?<div className="mt-4 overflow-x-auto" tabIndex={0} aria-label={t("Income flow diagram; scroll horizontally on narrow screens","תרשים זרימת הרווח; ניתן לגלול אופקית במסך צר")}>
-    <svg viewBox={`0 0 1020 ${hasExpenseDetail ? firstExpenseLane + forkHeight(opexWidth) : 450}`} className="min-w-[540px] w-full" role="group" aria-label={t("Interactive income flow","תרשים זרימת רווח אינטראקטיבי")} direction="ltr">
+    <svg viewBox={`0 0 1020 ${hasExpenseDetail ? firstExpenseLane + forkHeight(opexWidth) : 450}`} className="mx-auto block max-h-[52vh] min-w-[540px] w-full" role="group" aria-label={t("Interactive income flow","תרשים זרימת רווח אינטראקטיבי")} direction="ltr">
      {vals.slice(0,3).map((v,i)=>{const x=35+i*260,nx=x+260,scale=140/Math.max(...vals as number[]),keep=Math.min(v!,vals[i+1]!)*scale,loss=Math.abs(losses[i]!)*scale;
       const sinkY=i===1 && losses[i]!>=0 ? opexY : 290;
       const band=(sy:number,ty:number,h:number)=>`M ${x+12} ${sy} C ${x+110} ${sy}, ${nx-110} ${ty}, ${nx} ${ty} L ${nx} ${ty+h} C ${nx-110} ${ty+h}, ${x+110} ${sy+h}, ${x+12} ${sy+h} Z`;

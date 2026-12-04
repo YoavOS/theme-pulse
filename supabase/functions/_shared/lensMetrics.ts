@@ -17,7 +17,7 @@
 // explanations come only from these display strings.
 // ─────────────────────────────────────────────────────────────
 
-import { CONCEPTS, byPeriod, dur, factsFor, reportingFacts, isAnnualReport, instantValue, parseCompanyFactsAnnual, quarterEnds, quarterValue, type Facts, type SecFact } from "./secFundamentals.ts";
+import { CONCEPTS, byPeriod, dur, factsFor, periodLists, reportingFacts, isAnnualReport, instantValue, parseCompanyFactsAnnual, quarterEnds, quarterValue, type Facts, type SecFact } from "./secFundamentals.ts";
 
 export type Pillar = "growth" | "profitability" | "reinvestment" | "risk" | "cash_return" | "pricing";
 export type Unit = "pct" | "pp" | "usd" | "x" | "years";
@@ -120,7 +120,7 @@ export function parseLensHistory(json: { facts?: Record<string, Facts> }, maxQua
   const gaap = reportingFacts(json, currency);
   if (!gaap) return { quarters: [], annual: [], firstFiled: null, ifrsOnly: !!json?.facts?.["ifrs-full"] };
   const usd = [currency];
-  const lists = (names: readonly string[], unit = usd) => factsFor(gaap, names, unit).map(byPeriod);
+  const lists = (names: readonly string[], unit = usd) => periodLists(gaap, names, unit);
   const flowL = Object.fromEntries(Object.entries(LENS_FLOW).map(([k, v]) => [k, lists(v)])) as Record<FlowKey, SecFact[][]>;
   const instL = Object.fromEntries(Object.entries(LENS_INSTANT).map(([k, v]) => [k, lists(v)])) as Record<InstKey, SecFact[][]>;
   const shareL = lists(SHARES, ["shares"]);

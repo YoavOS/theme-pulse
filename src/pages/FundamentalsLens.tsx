@@ -34,7 +34,7 @@ export default function FundamentalsLens() {
   return (
     <LensScope.Provider value={true}>
     <GlossaryProvider>
-    <div className="flex h-screen flex-col bg-background" dir={dirOf(lang)} lang={lang}>
+    <div className="lens-theme flex h-screen flex-col bg-background" dir={dirOf(lang)} lang={lang}>
       {/* both stay mounted so switching back keeps your place (and any prediction you wrote) */}
       <div className={`min-h-0 flex-1 ${view === "company" ? "" : "hidden"}`}>
         <LensPanel symbol={symbol} onSymbolChange={setSymbol} homeLink />

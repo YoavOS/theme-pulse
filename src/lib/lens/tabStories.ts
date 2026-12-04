@@ -2,6 +2,7 @@ import type { LensPayload } from "@/lib/lens/types";
 import type { StatementPeriod } from "../../../supabase/functions/_shared/financialStatements";
 import type { ProvenRow } from "@/lib/proven/types";
 import { comparisonQuarter, isNumber, latestQuarterSummary } from "@/lib/lens/quarterly";
+import { profitBridgeText } from "@/lib/lens/profitBridge";
 import { buildScenarios, demandVsHistory, type Scenario } from "@/lib/lens/valuation";
 
 /**
@@ -73,9 +74,11 @@ export function statementsStory(p: LensPayload, he: boolean): TabStory {
   const r = ttmRow(p), bank = !!(p.financial && r && isNumber(r.nonIntExp));
   const rev = r?.revenue ?? null, net = r?.net ?? null;
   const netPer = per100(net, rev);
+  // the same precision everywhere on this tab: 1 decimal under $10, so 3.65 and 3.87 don't both read as "4"
+  const d100 = (n: number) => Math.abs(n) < 10 ? Math.abs(n).toFixed(1) : Math.abs(n).toFixed(0);
   const title = netPer === null ? t("Follow each dollar of revenue down to profit", "עוקבים אחרי כל דולר הכנסות עד לרווח")
-    : netPer >= 0 ? t(`Of every $100 of ${bank ? "revenue" : "revenue"}, about $${netPer.toFixed(0)} ends up as net profit`, `מכל $100 ${bank ? "הכנסות" : "הכנסות"}, בערך $${netPer.toFixed(0)} נשארים כרווח נקי`)
-    : t(`For every $100 of revenue, the company loses about $${Math.abs(netPer).toFixed(0)}`, `על כל $100 הכנסות, החברה מפסידה בערך $${Math.abs(netPer).toFixed(0)}`);
+    : netPer >= 0 ? t(`Of every $100 of ${bank ? "revenue" : "revenue"}, about $${d100(netPer)} ends up as net profit`, `מכל $100 ${bank ? "הכנסות" : "הכנסות"}, בערך $${d100(netPer)} נשארים כרווח נקי`)
+    : t(`For every $100 of revenue, the company loses about $${d100(netPer)}`, `על כל $100 הכנסות, החברה מפסידה בערך $${d100(netPer)}`);
   const paras: string[] = [];
   if (bank && r) {
     const e = per100(r.nonIntExp, rev), pv = per100(r.provision, rev), pre = per100(r.pretax, rev);
@@ -86,8 +89,10 @@ export function statementsStory(p: LensPayload, he: boolean): TabStory {
     paras.push(t("For a bank, cash flow mostly reflects lending and deposits, so profit and return on equity are the better guides.", "בבנק, תזרים המזומנים משקף בעיקר הלוואות ופיקדונות, ולכן הרווח והתשואה על ההון העצמי הם המדריכים הטובים יותר."));
   } else if (r) {
     const c = per100(r.cost, rev), opx = per100(isNumber(r.gross) && isNumber(r.operating) ? r.gross - r.operating : null, rev), op = per100(r.operating, rev);
-    if (c !== null || opx !== null) paras.push(t(`Over the last twelve months, direct costs took about $${c?.toFixed(0) ?? "—"} of every $100 of revenue and running the business another $${opx?.toFixed(0) ?? "—"}, leaving about $${op?.toFixed(0) ?? "—"} as operating profit.`,
-      `ב־12 החודשים האחרונים, עלויות ישירות לקחו כ־$${c?.toFixed(0) ?? "—"} מכל $100 הכנסות והפעלת העסק עוד כ־$${opx?.toFixed(0) ?? "—"}, כך שנשארו כ־$${op?.toFixed(0) ?? "—"} כרווח תפעולי.`));
+    if (c !== null || opx !== null) paras.push(t(`Over the last twelve months, direct costs took about $${c == null ? "—" : d100(c)} of every $100 of revenue and running the business another $${opx == null ? "—" : d100(opx)}, leaving about $${op == null ? "—" : (op < 0 ? "−" : "") + d100(op)} as operating profit.`,
+      `ב־12 החודשים האחרונים, עלויות ישירות לקחו כ־$${c == null ? "—" : d100(c)} מכל $100 הכנסות והפעלת העסק עוד כ־$${opx == null ? "—" : d100(opx)}, כך שנשארו כ־$${op == null ? "—" : (op < 0 ? "−" : "") + d100(op)} כרווח תפעולי.`));
+    const ttmBridge = profitBridgeText(r, he, { en: "Over the last 12 months", he: "ב־12 החודשים האחרונים" });
+    if (ttmBridge) paras.push(ttmBridge);
     if (isNumber(r.ocf) && isNumber(net) && net > 0) {
       const conv = r.ocf / net;
       paras.push(t(`Operations brought in $${conv.toFixed(2)} of cash for every $1 of net profit. ${conv < 0.8 ? "Cash trailing profit is worth a look: receivables, inventory or prepaid costs can explain it." : "Profit is turning into cash."}`,
@@ -96,6 +101,8 @@ export function statementsStory(p: LensPayload, he: boolean): TabStory {
     const q = latestQuarterSummary(p.statements ?? []), i = q.rows.length - 1;
     const ya = i >= 0 ? comparisonQuarter(q.rows, i, 4) : null;
     const m1 = per100(q.latest?.operating, q.latest?.revenue), m0 = per100(ya?.operating, ya?.revenue);
+    const qBridge = profitBridgeText(q.latest, he, { en: "In the latest quarter", he: "ברבעון האחרון" });
+    if (qBridge) paras.push(qBridge);
     if (m1 !== null && m0 !== null) paras.push(t(`The latest quarter's operating margin was ${pct(m1)}, ${signed(m1 - m0, " points")} against the same quarter a year earlier.`,
       `שיעור הרווח התפעולי ברבעון האחרון היה ${pct(m1)}, ${signed(m1 - m0, " נקודות")} מול אותו רבעון אשתקד.`));
   }

@@ -187,3 +187,18 @@
 [dir="rtl"] { font-family: 'Inter', 'Heebo', system-ui, sans-serif; }
 [dir="rtl"] .font-mono { unicode-bidi: isolate; direction: ltr; }
 :where([dir="rtl"] div.font-mono, [dir="rtl"] p.font-mono) { text-align: right; }
+
+/* Fundamentals tab: a lighter slate-blue surface instead of near-black, so cards, charts and text stand
+   apart. Scoped to the tab; the rest of the app keeps its theme. */
+.dark .lens-theme {
+  --background: 222 24% 10%;
+  --card: 222 20% 14%;
+  --popover: 222 20% 15%;
+  --muted: 222 16% 18%;
+  --border: 222 14% 23%;
+  --input: 222 14% 23%;
+  background:
+    radial-gradient(1100px 520px at 8% -8%, hsl(217 70% 30% / 0.32), transparent 62%),
+    radial-gradient(900px 480px at 100% 0%, hsl(262 55% 32% / 0.20), transparent 60%),
+    hsl(var(--background));
+}
