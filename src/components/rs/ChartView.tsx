@@ -286,9 +286,20 @@ function StockPane({ row, prev, next, onGo }: { row: ViewRow; prev: string | nul
         setNews(Array.isArray(n) ? n : Array.isArray(n?.items) ? n.items : []);
       }).catch(() => { if (live) setNews([]); });
     }, 600);
-    return () => { live = false; window.clearTimeout(t); };
+    // keep today's candle moving: the price every 20 seconds while the market is open (quotes only)
+    const poll = window.setInterval(() => {
+      if (document.hidden) return;
+      const ny = new Date(new Date().toLocaleString("en-US", { timeZone: "America/New_York" })), mins = ny.getHours() * 60 + ny.getMinutes();
+      if (ny.getDay() === 0 || ny.getDay() === 6 || mins < 570 || mins > 965) return;
+      void supabase.functions.invoke("portfolio-live", { body: { symbols: [symbol], parts: ["quotes"], force: true } }).then(({ data }) => {
+        const q = data?.quotes?.[symbol]; if (live && q?.price != null) setQuote((o) => ({ ...(o ?? {}), ...q }));
+      }).catch(() => {});
+    }, 20_000);
+    return () => { live = false; window.clearTimeout(t); window.clearInterval(poll); };
   }, [symbol]);
 
+  // the saved daily bars end at the last close: add or update today's candle from the live quote
+  const liveBars = useMemo(() => withLiveCandle(bars, quote), [bars, quote]);
   const last = bars?.c.at(-1) ?? null;
   const price = quote?.price ?? last, base = quote?.price != null ? quote.prevClose : bars && bars.c.length > 1 ? bars.c[bars.c.length - 2] : null;
   const chg = price != null && base ? (price / base - 1) * 100 : null;
@@ -326,7 +337,7 @@ function StockPane({ row, prev, next, onGo }: { row: ViewRow; prev: string | nul
           ].map(([k, v, sub]) => <div key={k} className="border-e border-border px-2.5 py-1.5 last:border-e-0"><p className="text-muted-foreground">{k}</p><p className="font-mono text-[14px]">{v}</p>{sub && <p className="truncate text-[10px] text-muted-foreground">{sub}</p>}</div>)}
         </div>
         <div className="mt-2 flex min-h-0 flex-1 flex-col rounded-lg border border-border bg-card p-1.5">
-          {state === "ready" && bars ? <ProChart symbol={symbol} daily={bars} spy={spy} markers={markers} levels={dark} className="h-full" />
+          {state === "ready" && bars ? <ProChart symbol={symbol} daily={liveBars ?? bars} spy={spy} markers={markers} levels={dark} className="h-full" />
             : <p className="m-auto flex items-center gap-2 text-sm text-muted-foreground">{state === "none" ? `No daily prices for ${symbol}.` : <><Loader2 size={14} className="animate-spin" />Loading prices…</>}</p>}
         </div>
         <div className="flex items-center gap-3 py-1.5 text-[12px] text-muted-foreground">
@@ -354,4 +365,19 @@ function StockPane({ row, prev, next, onGo }: { row: ViewRow; prev: string | nul
       </aside>
     </div>
   );
+}
+
+/** Today's candle from a live quote (Yahoo: time, open, high, low, price, volume) on top of the saved daily bars. */
+export function withLiveCandle(b: Bars | null, q: { time?: number | null; open?: number | null; price?: number | null; dayHigh?: number | null; dayLow?: number | null; volume?: number | null } | null): Bars | null {
+  if (!b || !b.d.length || !q?.price || !q.time) return b;
+  const d = new Date(q.time * 1000).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const lastD = b.d[b.d.length - 1];
+  if (d < lastD) return b;
+  const o = q.open ?? (d === lastD ? b.o[b.o.length - 1] : b.c[b.c.length - 1]);
+  const h = Math.max(q.dayHigh ?? q.price, q.price, o), l = Math.min(q.dayLow ?? q.price, q.price, o), v = q.volume ?? 0;
+  if (d === lastD) {
+    const n = b.d.length - 1;
+    return { d: b.d, o: b.o.map((x, i) => (i === n ? o : x)), h: b.h.map((x, i) => (i === n ? h : x)), l: b.l.map((x, i) => (i === n ? l : x)), c: b.c.map((x, i) => (i === n ? q.price! : x)), v: b.v.map((x, i) => (i === n ? Math.max(x, v) : x)) };
+  }
+  return { d: [...b.d, d], o: [...b.o, o], h: [...b.h, h], l: [...b.l, l], c: [...b.c, q.price], v: [...b.v, v] };
 }

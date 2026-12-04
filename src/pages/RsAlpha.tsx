@@ -1434,7 +1434,8 @@ export default function RsAlpha() {
         </Sheet>
       )}
     </div>
-    {isWide && (
+    {/* hidden while the chart view covers the page (it has its own side panel) */}
+    {isWide && !chartView && (
       <aside className={`sticky top-0 z-40 h-screen shrink-0 border-l border-border bg-background ${hlOpen ? "w-[440px] 2xl:w-[500px]" : "w-14"}`} aria-label="52-week highs and lows">
         {hlOpen
           ? <HighsLowsPanel docked

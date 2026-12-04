@@ -32,9 +32,11 @@ async function quote(symbol: string) {
   try {
     const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=1d&includePrePost=false`, { headers: { "User-Agent": UA, Accept: "application/json" } });
     if (!r.ok) { await r.body?.cancel(); return null; }
-    const m = (await r.json().catch(() => null))?.chart?.result?.[0]?.meta;
+    const res = (await r.json().catch(() => null))?.chart?.result?.[0], m = res?.meta;
     if (!m) return null;
+    const opens = res?.indicators?.quote?.[0]?.open;
     return {
+      open: num(Array.isArray(opens) ? opens.at(-1) : null),
       price: num(m.regularMarketPrice), prevClose: num(m.chartPreviousClose ?? m.previousClose),
       dayHigh: num(m.regularMarketDayHigh), dayLow: num(m.regularMarketDayLow), volume: num(m.regularMarketVolume),
       time: num(m.regularMarketTime), currency: m.currency ?? null, name: m.longName ?? m.shortName ?? null,
