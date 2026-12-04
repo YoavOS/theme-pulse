@@ -103,13 +103,15 @@ async function refresh(db: SupabaseClient, minCap: number) {
   const since = day10(Date.now() - 20 * 86400_000);
   const [cls, rsu, stg, bars, earn] = await Promise.all([
     db.from("ticker_classification").select("symbol, industry, sub_industry, sector, company_name").in("symbol", symbols),
-    db.from("qualified_rs_universe").select("symbol, rs_overall").in("symbol", symbols),
+    db.from("qualified_rs_universe").select("symbol, rs_overall").not("rs_overall", "is", null).limit(20000),
     db.from("stock_stages").select("symbol, stage").in("symbol", symbols),
     db.from("daily_bars").select("symbol, d, c").in("symbol", symbols).gte("d", since).order("d"),
     earningsFor(symbols, date),
   ]);
   const clsBy = new Map(((cls.data ?? []) as any[]).map((r) => [r.symbol, r]));
-  const rsBy = new Map(((rsu.data ?? []) as any[]).map((r) => [r.symbol, num(Number(r.rs_overall))]));
+  // RS rating 1–99: the stock's rank across the whole universe (as RS Alpha shows it)
+  const ranked = ((rsu.data ?? []) as any[]).map((r) => ({ s: r.symbol as string, v: Number(r.rs_overall) })).filter((r) => Number.isFinite(r.v)).sort((a, b) => a.v - b.v);
+  const rsBy = new Map(ranked.map((r, i) => [r.s, ranked.length > 1 ? Math.round(1 + (98 * i) / (ranked.length - 1)) : 50]));
   const stBy = new Map(((stg.data ?? []) as any[]).map((r) => [r.symbol, r.stage as number]));
   const closes = new Map<string, number[]>();
   for (const b of (bars.data ?? []) as any[]) if (b.d < date) closes.set(b.symbol, [...(closes.get(b.symbol) ?? []), Number(b.c)]);
@@ -173,7 +175,7 @@ const SYS = (drivers: Drivers | null) => [
   "You explain why stocks moved, for a trader's dashboard. For EACH stock write 1–2 plain sentences (max ~45 words) naming the specific catalyst,",
   "using ONLY the evidence given (earnings numbers, news, and the market-wide drivers below). Quote figures exactly as given; for earnings, say whether EPS and revenue beat or missed and by how much if known.",
   "Wrap each key figure in braces with a sign for its meaning to the company: {+$293.6 million} for good, {-$22 billion} for bad.",
-  "If no company-specific news explains it but a market-wide driver plausibly does (e.g. news about a private company like OpenAI hitting the AI trade, or a rate/policy headline), say that and name the driver, type SECTOR or MACRO.",
+  "If no company-specific news explains it but a market-wide driver plausibly does — ONLY when the stock's industry is in the part of the market that driver moves (e.g. news about OpenAI for AI/semiconductor/cloud stocks, a rates headline for banks/homebuilders) — say that and name the driver, type SECTOR or MACRO. Don't use a driver for unrelated stocks; that is NO NEWS.",
   "If nothing explains it, say so honestly ('No company-specific catalyst was found in today's news.') with type NO NEWS. Never give buy/sell/hold advice or price predictions.",
   `type is one of: ${TYPES.join(", ")}.`,
   'Answer JSON only: {"items":[{"symbol":"GTLB","type":"EARNINGS","catalyst":"..."}]}',
