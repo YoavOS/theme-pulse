@@ -25,6 +25,8 @@ const TYPE_COLOR: Record<CatType, string> = {
 };
 const CAPS: [number, string][] = [[3e8, "$300M+"], [1e9, "$1B+"], [2e9, "$2B+"], [1e10, "$10B+"]];
 const SESSION_TAG: Record<MoverSession, string> = { pre: "PRE", regular: "", post: "POST" };
+// compact: one line per stock (symbol · % · chart+volume · sentiment · catalyst); comfortable: the full rows
+const GRID = { dense: "grid-cols-[minmax(96px,128px)_74px_92px_74px_1fr]", full: "grid-cols-[minmax(130px,170px)_118px_92px_1fr]" };
 const dayLabel = (iso: string) => new Date(iso + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 const etTime = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/New_York" }) + " ET";
 const pct = (v: number | null | undefined, d = 2) => v == null ? "—" : `${v >= 0 ? "+" : ""}${v.toFixed(d)}%`;
@@ -127,6 +129,8 @@ export default function MoversWorkspace({ onClose }: { onClose: () => void }) {
   const [sortDesc, setSortDesc] = useState(true);
   const [drawer, setDrawer] = useState<Drawer>(null);
   const rows = useRows(tab, prefs, sortDesc);
+  // the PRE / POST tag only helps when the list mixes sessions
+  const mixedSessions = new Set(rows.map((r) => r.session ?? tab)).size > 1;
   const [pane, setPane] = useState<Pane | null>(null);
   const selected = pane?.kind === "stock" ? rows.find((r) => r.symbol === pane.symbol) ?? allSessionsRow(st.res?.day, pane.symbol) : null;
   useEffect(() => { if (!pane && rows[0]) setPane({ kind: "stock", symbol: rows[0].symbol }); }, [pane, rows]);
@@ -174,6 +178,10 @@ export default function MoversWorkspace({ onClose }: { onClose: () => void }) {
               <span className="min-w-[92px] text-center font-semibold tabular-nums text-foreground/80">{day ? dayLabel(day.date) : "—"}</span>
               <button aria-label="Next day" disabled={!nextDay || st.loading} onClick={() => nextDay && movers.open(nextDay)} className="grid size-6 place-items-center rounded text-muted-foreground hover:text-foreground disabled:opacity-30"><ChevronRight size={15} /></button>
             </div>
+            <div className="flex overflow-hidden rounded-md border border-white/10 text-[11.5px] font-semibold" role="group" aria-label="Row size">
+              {([[true, "Compact"], [false, "Full"]] as const).map(([v, l]) => <button key={l} onClick={() => setPrefs({ dense: v })} aria-pressed={prefs.dense === v}
+                className={`px-2 py-0.5 ${prefs.dense === v ? "bg-white/10 text-foreground" : "text-muted-foreground hover:text-foreground"}`}>{l}</button>)}
+            </div>
             <Popover>
               <PopoverTrigger className="flex items-center gap-1.5 rounded px-1.5 py-1 font-semibold text-foreground/85 hover:bg-white/5">
                 <SlidersHorizontal size={14} aria-hidden="true" /> Options <span style={{ color: BLUE }}>· {filters} filter{filters === 1 ? "" : "s"}</span> <ChevronDown size={14} className="text-muted-foreground" />
@@ -198,11 +206,12 @@ export default function MoversWorkspace({ onClose }: { onClose: () => void }) {
         <DriversStrip drivers={drivers} loading={st.driversLoading} onPick={(i) => setPane({ kind: "driver", i })} />
         <SummaryStrip rows={rows} />
 
-        <div className="grid grid-cols-[minmax(130px,170px)_118px_92px_1fr] items-center gap-x-4 border-b border-white/[0.06] px-4 py-2.5 text-[12.5px] font-semibold text-muted-foreground">
+        <div className={`grid ${prefs.dense ? GRID.dense : GRID.full} items-center gap-x-3 border-b border-white/[0.06] px-4 py-2 text-[12.5px] font-semibold text-muted-foreground`}>
           <span>Symbol</span>
           <button onClick={() => setSortDesc((d) => !d)} className="flex items-center justify-end gap-1.5 hover:text-foreground" aria-label={`Sort by % change, ${sortDesc ? "largest first" : "smallest first"}`}>
-            % Chg <span className="flex flex-col text-[8px] leading-[8px]"><span style={!sortDesc ? { color: BLUE } : undefined}>▲</span><span style={sortDesc ? { color: BLUE } : undefined}>▼</span></span> · RVOL
+            % Chg <span className="flex flex-col text-[8px] leading-[8px]"><span style={!sortDesc ? { color: BLUE } : undefined}>▲</span><span style={sortDesc ? { color: BLUE } : undefined}>▼</span></span>{prefs.dense ? "" : " · RVOL"}
           </button>
+          {prefs.dense && <span className="text-end">10d · RVOL</span>}
           <span className="text-center">Sentiment</span>
           <span className="flex items-center justify-between gap-3"><span className="uppercase tracking-wide">Catalyst</span>
             <span className="truncate font-semibold">{st.writing ? "Writing catalysts… · " : ""}{day?.updatedAt ? `Last updated at ${etTime(day.updatedAt)}` : ""}</span></span>
@@ -211,7 +220,10 @@ export default function MoversWorkspace({ onClose }: { onClose: () => void }) {
           {st.loading && !st.res ? <p className="flex items-center gap-2 px-4 py-6 text-sm text-muted-foreground"><Loader2 size={14} className="animate-spin" /> Loading…</p>
             : st.err ? <p className="px-4 py-6 text-sm text-destructive">{st.err}</p>
             : !rows.length ? <p className="px-4 py-6 text-sm text-muted-foreground">{st.refreshing ? "Finding the movers, their earnings and news…" : day?.updatedAt ? "No stock matches the options for this session." : isToday ? "Nothing saved for today yet — press the blue refresh button (works 4:00 AM–8:00 PM ET on trading days)." : "Nothing was saved for this day."}</p>
-            : rows.map((r) => <TableRow key={r.symbol + (r.session ?? "")} r={r} sel={pane?.kind === "stock" && pane.symbol === r.symbol} onPick={() => setPane({ kind: "stock", symbol: r.symbol })} />)}
+            : <>
+              {(prefs.dense ? rows.filter((r) => r.type !== "NO NEWS") : rows).map((r) => (mixedSessions ? r : { ...r, session: undefined })).map((r) => <TableRow key={r.symbol + (r.session ?? "")} r={r} dense={prefs.dense} sel={pane?.kind === "stock" && pane.symbol === r.symbol} onPick={() => setPane({ kind: "stock", symbol: r.symbol })} />)}
+              {prefs.dense && <NoNewsRow rows={rows.filter((r) => r.type === "NO NEWS")} sel={pane?.kind === "stock" ? pane.symbol : null} onPick={(s) => setPane({ kind: "stock", symbol: s })} />}
+            </>}
           {st.note && <p className="px-4 py-2 text-[11.5px] text-muted-foreground">{st.note}</p>}
         </div>
       </section>
@@ -228,11 +240,31 @@ export default function MoversWorkspace({ onClose }: { onClose: () => void }) {
 const allRows = (d?: { sessions: Record<MoverSession, MoverRow[]> } | null) => d ? allSessions(d as never) : [];
 const allSessionsRow = (d: Parameters<typeof allRows>[0], s: string) => allRows(d).find((r) => r.symbol === s) ?? null;
 
-function TableRow({ r, sel, onPick }: { r: Row; sel: boolean; onPick: () => void }) {
+function TableRow({ r, sel, dense, onPick }: { r: Row; sel: boolean; dense: boolean; onPick: () => void }) {
   const up = r.chg >= 0;
+  const selCls = sel ? "bg-[linear-gradient(90deg,hsl(222_82%_64%/0.16),hsl(222_82%_64%/0.03))] shadow-[inset_3px_0_0_hsl(222_82%_64%)]" : "hover:bg-white/[0.025]";
+  const pick = { role: "button", tabIndex: 0, onClick: onPick, onKeyDown: (e: React.KeyboardEvent) => (e.key === "Enter" || e.key === " ") && onPick(), "aria-pressed": sel } as const;
+  if (dense) {
+    // one line; the selected row opens to its full text (the right pane has everything else)
+    const tip = [r.catalyst?.replace(/\{[+-]([^{}]*)\}/g, "$1"), [r.industry, r.rs != null ? `RS ${Math.round(r.rs)}` : null, r.stage ? `Stage ${r.stage}` : null, r.inRs ? "in your RS list" : null].filter(Boolean).join(" · ")].filter(Boolean).join("\n");
+    return (
+      <div {...pick} title={sel ? undefined : tip} className={`grid cursor-pointer ${GRID.dense} items-center gap-x-3 border-b border-white/[0.05] px-4 py-[7px] ${selCls}`}>
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="[&>span]:size-6 [&>span]:rounded-md [&>span]:border-white/10 [&>span]:text-[8px]"><EarningsCompanyLogo symbol={r.symbol} /></span>
+          <span className="truncate text-[13.5px] font-semibold">{r.symbol}</span>
+          {r.session && SESSION_TAG[r.session] && <span className="rounded bg-white/5 px-1 text-[9px] font-semibold text-muted-foreground">{SESSION_TAG[r.session]}</span>}
+          {r.inRs && <span className="size-1.5 shrink-0 rounded-full bg-[hsl(222_82%_64%)]" title="In your RS list" />}
+        </div>
+        <span className="text-end text-[13.5px] font-semibold tabular-nums" style={{ color: up ? UP : DOWN }}>{pct(r.chg)}</span>
+        <span className="flex items-center justify-end gap-1.5"><Spark v={r.spark} up={up} />{r.rvol != null && <span className="w-7 text-end text-[10.5px] text-muted-foreground">{r.rvol.toFixed(1)}x</span>}</span>
+        <span className="flex justify-center"><span className="rounded px-2 py-px text-[11.5px]" style={{ color: up ? UP : DOWN, background: `color-mix(in srgb, ${up ? UP : DOWN} 12%, transparent)` }}>{r.sentiment}</span></span>
+        <div className={`min-w-0 text-[13px] leading-[1.45] text-foreground/90 ${sel ? "" : "truncate"}`}><Catalyst r={r} /></div>
+      </div>
+    );
+  }
   return (
-    <div role="button" tabIndex={0} onClick={onPick} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onPick()} aria-pressed={sel}
-      className={`grid cursor-pointer grid-cols-[minmax(130px,170px)_118px_92px_1fr] items-start gap-x-4 border-b border-white/[0.06] px-4 py-3 ${sel ? "bg-[linear-gradient(90deg,hsl(222_82%_64%/0.16),hsl(222_82%_64%/0.03))] shadow-[inset_3px_0_0_hsl(222_82%_64%)]" : "hover:bg-white/[0.025]"}`}>
+    <div {...pick}
+      className={`grid cursor-pointer ${GRID.full} items-start gap-x-4 border-b border-white/[0.06] px-4 py-3 ${selCls}`}>
       <div className="min-w-0 pt-0.5">
         <div className="flex items-center gap-3">
           <span className="[&>span]:size-8 [&>span]:rounded-lg [&>span]:border-white/10"><EarningsCompanyLogo symbol={r.symbol} /></span>
@@ -250,6 +282,28 @@ function TableRow({ r, sel, onPick }: { r: Row; sel: boolean; onPick: () => void
         <Catalyst r={r} />
         <div className="mt-1 text-[11.5px] text-muted-foreground">{[r.industry, r.inRs ? "in your RS list ✓" : null].filter(Boolean).join(" · ")}{r.type && r.type !== "NO NEWS" || r.earnings ? <span style={sel ? { color: BLUE, fontWeight: 600 } : undefined}> · Ripple ›</span> : null}</div>
       </div>
+    </div>
+  );
+}
+
+/** Movers without a company-specific reason, folded into one line of chips (open to list them). */
+function NoNewsRow({ rows, sel, onPick }: { rows: Row[]; sel: string | null; onPick: (s: string) => void }) {
+  const [open, setOpen] = useState(false);
+  if (!rows.length) return null;
+  return (
+    <div className="border-b border-white/[0.05] px-4 py-2">
+      <button onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-2 text-start text-[12px] text-muted-foreground hover:text-foreground" aria-expanded={open}>
+        <ChevronDown size={13} className={open ? "" : "-rotate-90"} /><TypeChip t="NO NEWS" />
+        <span>{rows.length} moved without a company-specific catalyst</span>
+      </button>
+      <div className="mt-1.5 flex flex-wrap gap-1.5 ps-5">
+        {rows.map((r) => (
+          <button key={r.symbol} onClick={() => onPick(r.symbol)} className={`rounded-md border px-2 py-0.5 text-[12px] ${sel === r.symbol ? "border-[hsl(222_82%_64%)]" : "border-white/10 hover:border-white/25"}`} title={r.catalyst ?? undefined}>
+            <b>{r.symbol}</b> <b className="tabular-nums" style={{ color: r.chg >= 0 ? UP : DOWN }}>{pct(r.chg, 1)}</b>
+          </button>
+        ))}
+      </div>
+      {open && <p className="mt-1.5 ps-5 text-[11.5px] leading-snug text-muted-foreground">Their news and a web search found no company-specific reason; many moved with their group or the market drivers above. Click one for its ripple and headlines.</p>}
     </div>
   );
 }

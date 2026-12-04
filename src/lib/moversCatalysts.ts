@@ -114,8 +114,8 @@ export function useMovers() {
 }
 
 // ---------------- options (per viewer) ----------------
-export type Prefs = { minCap: number; minMove: number; dir: "both" | "up" | "down"; withCatalyst: boolean; myList: boolean };
-export const DEFAULT_PREFS: Prefs = { minCap: 1e9, minMove: 3, dir: "both", withCatalyst: false, myList: false };
+export type Prefs = { minCap: number; minMove: number; dir: "both" | "up" | "down"; withCatalyst: boolean; myList: boolean; dense: boolean };
+export const DEFAULT_PREFS: Prefs = { minCap: 1e9, minMove: 3, dir: "both", withCatalyst: false, myList: false, dense: true };
 const PREFS = "tp.movers.prefs";
 export const readPrefs = (): Prefs => { try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem(PREFS) ?? "{}") }; } catch { return DEFAULT_PREFS; } };
 export const savePrefs = (p: Prefs) => { try { localStorage.setItem(PREFS, JSON.stringify(p)); } catch { /* private mode */ } };
