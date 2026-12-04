@@ -397,7 +397,7 @@ export default function Index() {
 
   return (
     <GroupStageModeContext.Provider value={isMixed ? undefined : groupMode}>
-    <div className="relative flex min-h-screen items-start bg-background">
+    <div className="relative flex min-h-screen items-start">
       <div className="min-w-0 flex-1">
       {isStale && isLive && (
         <div className="border-b border-[hsl(40,80%,50%)]/30 bg-[hsl(40,80%,50%)]/10 px-4 py-2 text-center text-xs text-[hsl(40,80%,50%)]">

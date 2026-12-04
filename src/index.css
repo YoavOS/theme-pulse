@@ -72,32 +72,32 @@
   }
 
   .dark {
-    --background: 228 12% 4.5%;
+    --background: 222 24% 10%;
     --foreground: 220 15% 96%;
 
-    --card: 228 10% 8%;
+    --card: 222 20% 14%;
     --card-foreground: 220 15% 96%;
 
-    --popover: 228 10% 9%;
+    --popover: 222 20% 15%;
     --popover-foreground: 220 15% 96%;
 
     --primary: 222 82% 64%;
     --primary-foreground: 0 0% 100%;
 
-    --secondary: 228 9% 12%;
+    --secondary: 222 16% 18%;
     --secondary-foreground: 220 12% 85%;
 
-    --muted: 228 9% 11%;
-    --muted-foreground: 222 8% 58%;
+    --muted: 222 16% 18%;
+    --muted-foreground: 222 10% 62%;
 
-    --accent: 228 9% 14%;
+    --accent: 222 16% 21%;
     --accent-foreground: 220 15% 92%;
 
     --destructive: 330 72% 61%;
     --destructive-foreground: 0 0% 100%;
 
-    --border: 228 9% 15%;
-    --input: 228 9% 16%;
+    --border: 222 14% 23%;
+    --input: 222 14% 24%;
     --ring: 222 82% 64%;
 
     --radius: 0.625rem;
@@ -110,9 +110,9 @@
     --loss-medium: 330 72% 61%;
     --loss-strong: 335 75% 54%;
 
-    --surface-elevated: 228 10% 10%;
-    --surface-hover: 228 9% 13%;
-    --bar-track: 228 9% 17%;
+    --surface-elevated: 222 18% 16%;
+    --surface-hover: 222 16% 19%;
+    --bar-track: 222 14% 24%;
     --bar-green: 222 82% 64%;
     --bar-red: 330 72% 61%;
 
@@ -124,13 +124,13 @@
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
     --font-sans: 'Inter', system-ui, sans-serif;
 
-    --sidebar-background: 228 12% 4.5%;
+    --sidebar-background: 222 24% 9%;
     --sidebar-foreground: 240 5.3% 26.1%;
     --sidebar-primary: 222 82% 64%;
     --sidebar-primary-foreground: 0 0% 100%;
-    --sidebar-accent: 228 9% 13%;
+    --sidebar-accent: 222 16% 19%;
     --sidebar-accent-foreground: 210 20% 90%;
-    --sidebar-border: 228 9% 15%;
+    --sidebar-border: 222 14% 23%;
     --sidebar-ring: 222 82% 64%;
   }
 }
@@ -188,17 +188,11 @@
 [dir="rtl"] .font-mono { unicode-bidi: isolate; direction: ltr; }
 :where([dir="rtl"] div.font-mono, [dir="rtl"] p.font-mono) { text-align: right; }
 
-/* Fundamentals tab: a lighter slate-blue surface instead of near-black, so cards, charts and text stand
-   apart. Scoped to the tab; the rest of the app keeps its theme. */
-.dark .lens-theme {
-  --background: 222 24% 10%;
-  --card: 222 20% 14%;
-  --popover: 222 20% 15%;
-  --muted: 222 16% 18%;
-  --border: 222 14% 23%;
-  --input: 222 14% 23%;
+/* Dark theme backdrop for the whole app: slate-blue with a soft glow, so cards, charts and text stand apart. */
+.dark body {
   background:
-    radial-gradient(1100px 520px at 8% -8%, hsl(217 70% 30% / 0.32), transparent 62%),
-    radial-gradient(900px 480px at 100% 0%, hsl(262 55% 32% / 0.20), transparent 60%),
+    radial-gradient(1100px 520px at 8% -8%, hsl(217 70% 30% / 0.30), transparent 62%),
+    radial-gradient(900px 480px at 100% 0%, hsl(262 55% 32% / 0.18), transparent 60%),
     hsl(var(--background));
+  background-attachment: fixed;
 }

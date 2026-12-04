@@ -269,7 +269,7 @@ export default function ThemeStrengthMeter({ theme, open, onOpenChange, mode = "
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="w-full sm:max-w-xl overflow-y-auto p-0 bg-[#0B0E12] border-l border-white/10">
+      <SheetContent side="right" className="w-full sm:max-w-xl overflow-y-auto p-0 bg-background border-l border-white/10">
         <SheetHeader className="px-5 pt-5 pb-3 border-b border-white/10">
           <SheetTitle className="font-['Syne',sans-serif] text-lg text-foreground pr-8">
             Theme Strength Meter
