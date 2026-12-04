@@ -1,6 +1,5 @@
 import { CalendarFinancialPreviews, EarningsLogoPreview } from "@/components/earnings/EarningsLogoPreview";
 import type { QuarterReport } from "@/lib/quarterConsensus";
-import { scanEarningsWithCoverage } from "@/lib/earningsCoverage";
 import { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import {
@@ -12,7 +11,6 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import EarningsCalendarBoard from "@/components/earnings/EarningsCalendarBoard";
 import EarningsAnalysisPanel from "@/components/earnings/EarningsAnalysisPanel";
-import { EarningsGapDriver } from "@/components/earnings/EarningsGapDriver";
 import { openingGapContext, type EarningsAnalysisContext } from "@/lib/earningsAnalysis";
 import { isTradingDay, nextTradingDay, nyNow } from "@/lib/portfolio/engine";
 import { ChartButton } from "@/components/chart/ChartButton";
@@ -65,27 +63,6 @@ interface TodayRow {
   date: string;
 }
 
-interface GapperRow {
-  symbol: string;
-  company: string | null;
-  reportDate: string;
-  reactionDate?: string | null;
-  reportTime: "BMO" | "AMC" | "DMH" | null;
-  gapPct: number;
-  prevClose: number;
-  openPrice: number;
-  marketCap: number | null;
-  sector: string | null;
-  industry?: string | null;
-  epsEstimate: number | null;
-  epsActual: number | null;
-  epsSurprisePct: number | null;
-  revenueEstimate: number | null;
-  revenueActual: number | null;
-  revenueSurprisePct: number | null;
-  rsRating: number | null;
-  aiAnalysis?: string | null;
-}
 
 // ────────────────────────────────────────────────────────────────────
 // Helpers
@@ -156,18 +133,6 @@ export default function Earnings() {
     ? today.reduce((last, row) => row.date > last ? row.date : last, daysFrom(reportedRange.endDate, -2))
     : reportedRange?.endDate;
 
-  // historical
-  const [lookbackDays, setLookbackDays] = useState<number>(60);
-  const [minGap, setMinGap] = useState<number>(10);
-  const [enableAi, setEnableAi] = useState<boolean>(false);
-  const [gappers, setGappers] = useState<GapperRow[]>([]);
-  const [gappersLoading, setGappersLoading] = useState(false);
-  const [gapBackfill, setGapBackfill] = useState(false);
-  const [missingGapPairs, setMissingGapPairs] = useState(0);
-  const [unverifiedGapTiming, setUnverifiedGapTiming] = useState(0);
-  const gapRequest = useRef<AbortController | null>(null);
-  useEffect(() => () => gapRequest.current?.abort(), []);
-
   // AI panel
   const [analysisCtx, setAnalysisCtx] = useState<EarningsAnalysisContext | null>(null);
   const openReport = (r: TodayRow) => setAnalysisCtx({
@@ -225,36 +190,6 @@ export default function Earnings() {
     }
   }, [fetchUniverse, minMcap, calendarWindow, weekOffset]);
 
-  const loadGappers = useCallback(async () => {
-    gapRequest.current?.abort();
-    const controller = new AbortController();
-    gapRequest.current = controller;
-    setGappersLoading(true);
-    setGapBackfill(false);
-    try {
-      const universe = await fetchUniverse();
-      if (controller.signal.aborted) return;
-      type Result = { rows: GapperRow[]; diagnostics?: { missingReactionBars?: number; unconfirmedTiming?: number; coverageRetryMs?: number | null; missingMarketSessions?: number } };
-      await scanEarningsWithCoverage<Result>({
-        lookbackDays, minGapPct: minGap, minMarketCap: minMcap, universe, enableAi, maxAiRows: 10, fillMissingPrices: true,
-      }, controller.signal, data => {
-        setGappers(data.rows);
-        setMissingGapPairs(data.diagnostics?.missingReactionBars ?? 0);
-        setUnverifiedGapTiming(data.diagnostics?.unconfirmedTiming ?? 0);
-      }, () => setGapBackfill(true), (first, next) => {
-        const analysis = new Map(first.rows.filter(row => row.aiAnalysis).map(row => [
-          [row.symbol, row.reportDate, row.reportTime, row.gapPct].join(":"), row.aiAnalysis,
-        ]));
-        return {...next, rows: next.rows.map(row => ({
-          ...row, aiAnalysis: analysis.get([row.symbol, row.reportDate, row.reportTime, row.gapPct].join(":")),
-        }))};
-      });
-    } catch (e: any) {
-      if (!controller.signal.aborted) toast.error(e?.message ?? "Failed to load historical gappers");
-    } finally {
-      if (!controller.signal.aborted) { setGappersLoading(false); setGapBackfill(false); }
-    }
-  }, [fetchUniverse, lookbackDays, minGap, minMcap, enableAi]);
 
   // Cost-saving: load once on mount; no 5-minute auto-refresh.
   useEffect(() => {
@@ -312,7 +247,6 @@ export default function Earnings() {
                   {view === "calendar" ? "Calendar" : "Table"}
                 </button>)}
               </div>
-              <a href="#earnings-gappers" className="rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground">Gappers</a>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
@@ -471,160 +405,6 @@ export default function Earnings() {
         </section>
 
         {/* ──────────────── HISTORICAL BIG GAPPERS ──────────────── */}
-        <section id="earnings-gappers" aria-labelledby="earnings-gappers-title" className="scroll-mt-3 rounded-lg border border-border bg-card">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-            <div className="flex items-center gap-2">
-              <TrendingUp size={15} className="text-[hsl(222,82%,68%)]" />
-              <h2 id="earnings-gappers-title" className="text-lg font-semibold tracking-tight text-foreground">
-                Recent Big Earnings Winners
-              </h2>
-              <span className="rounded bg-[hsl(222,82%,68%)]/10 px-1.5 py-0.5 font-mono text-[10px] text-[hsl(222,82%,68%)]">
-                {gappers.length}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="flex items-center gap-1 text-[11px] text-muted-foreground">
-                <Clock size={11} /> Lookback
-                <select value={lookbackDays} onChange={(e) => setLookbackDays(Number(e.target.value))} className="rounded border border-border bg-background px-1.5 py-0.5 font-mono">
-                  <option value={30}>30d</option>
-                  <option value={60}>60d</option>
-                  <option value={90}>90d</option>
-                </select>
-              </label>
-              <label className="flex items-center gap-1 text-[11px] text-muted-foreground">
-                <FilterIcon size={11} /> Min Gap
-                <select value={minGap} onChange={(e) => setMinGap(Number(e.target.value))} className="rounded border border-border bg-background px-1.5 py-0.5 font-mono">
-                  <option value={5}>+5%</option>
-                  <option value={10}>+10%</option>
-                  <option value={15}>+15%</option>
-                  <option value={20}>+20%</option>
-                </select>
-              </label>
-              <label className="flex items-center gap-1 rounded-md border border-border bg-muted/30 px-2 py-0.5 text-[11px] cursor-pointer">
-                <input type="checkbox" checked={enableAi} onChange={(e) => setEnableAi(e.target.checked)} className="accent-primary" />
-                <Sparkles size={11} className="text-primary" />
-                <span className="text-foreground">AI stats summary</span>
-              </label>
-
-              <button
-                onClick={loadGappers}
-                disabled={gappersLoading}
-                className="inline-flex items-center gap-1.5 rounded-md border border-[hsl(222,82%,68%)]/50 bg-[hsl(222,82%,68%)]/10 px-2.5 py-1 text-[11px] font-semibold text-[hsl(222,82%,68%)] hover:bg-[hsl(222,82%,68%)]/20 disabled:opacity-50"
-              >
-                {gappersLoading ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} />}
-                {gappers.length === 0 ? "Scan Now" : "Rescan"}
-              </button>
-
-              <button type="button" className={toolbarButton} disabled={gappers.length === 0}
-                onClick={() => exportSymbols(gappers.map(row => row.symbol), "Winners_" + lookbackDays + "d")}
-                aria-label="Export scan results" title="Export scan results (.txt)">
-                <Download size={13} /> Export results
-              </button>
-            </div>
-          </div>
-
-          {gapBackfill && <p role="status" className="px-4 py-2 text-xs text-muted-foreground">
-            Checking additional earnings figures and price history.
-            <button type="button" className="ms-2 underline" onClick={() => {
-              gapRequest.current?.abort(); setGappersLoading(false); setGapBackfill(false);
-            }}>Stop updating</button>
-          </p>}
-          {!!(missingGapPairs || unverifiedGapTiming) && <p className="px-4 py-2 text-xs text-muted-foreground">
-            {missingGapPairs} reports missing the opening-gap price pair · {unverifiedGapTiming} reports awaiting publication-time verification
-          </p>}
-          {gappersLoading && !gapBackfill ? (
-            <div className="flex items-center justify-center py-12 text-muted-foreground">
-              <Loader2 size={16} className="mr-2 animate-spin" />
-              Scanning earnings history… this can take 30-60s for 60-day window.
-            </div>
-          ) : gappers.length === 0 ? (
-            <div className="px-4 py-12 text-center text-xs text-muted-foreground">
-              Click "Scan Now" to find stocks that gapped ≥ {minGap}% the day after earnings in the last {lookbackDays} days.
-            </div>
-          ) : (
-            (() => {
-              const sorted = [...gappers].sort((a, b) => {
-                const d = (b.reportDate || "").localeCompare(a.reportDate || "");
-                if (d !== 0) return d;
-                return (b.gapPct ?? 0) - (a.gapPct ?? 0);
-              });
-              const firstResults = new Set(sorted.slice(0, 3));
-              const groups: { date: string; rows: typeof sorted }[] = [];
-              for (const g of sorted) {
-                const last = groups[groups.length - 1];
-                if (last && last.date === g.reportDate) last.rows.push(g);
-                else groups.push({ date: g.reportDate, rows: [g] });
-              }
-              const dateLabel = (iso: string) => {
-                try {
-                  const d = new Date(iso + "T00:00:00");
-                  return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
-                } catch { return iso; }
-              };
-              return (
-                <div className="divide-y divide-border/70">
-                  {groups.map((grp) => (
-                    <div key={grp.date}>
-                      <div className="sticky top-0 z-[1] flex items-center justify-between gap-2 border-b border-border/60 bg-muted/40 px-4 py-1.5 backdrop-blur">
-                        <div className="flex items-center gap-2">
-                          <span className="font-['Syne',sans-serif] text-[11px] font-semibold uppercase tracking-wider text-foreground">{dateLabel(grp.date)}</span>
-                          <span className="font-mono text-[10px] text-muted-foreground">{grp.date}</span>
-                        </div>
-                        <span className="rounded bg-background/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">{grp.rows.length}</span>
-                      </div>
-                      <div className="grid gap-2 px-2 py-2 sm:px-3">
-                        {grp.rows.map(g => {
-                          const ctx = openingGapContext(g);
-                          const metrics = [
-                            { label: "Market cap", value: fmtMcap(g.marketCap) },
-                            { label: "EPS surprise", value: fmtPct(g.epsSurprisePct, 1), change: g.epsSurprisePct },
-                            { label: "Revenue surprise", value: fmtPct(g.revenueSurprisePct, 1), change: g.revenueSurprisePct },
-                            { label: "Open / prev. close", value: g.openPrice.toFixed(2) + " / " + g.prevClose.toFixed(2) },
-                          ];
-                          return <article key={g.symbol + ":" + g.reportDate}
-                            className="grid min-w-0 items-stretch gap-4 rounded-lg border border-border bg-muted/30 p-3 sm:p-4 md:grid-cols-[minmax(0,1fr)_clamp(18.5rem,42%,42rem)] lg:gap-5">
-                            <div className="flex min-w-0 flex-col justify-center gap-2.5 px-1">
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex min-w-0 items-center gap-2">
-                                  <EarningsCompanyLogo symbol={g.symbol} />
-                                  <span className="text-lg font-bold text-foreground">{g.symbol}</span><ChartButton symbol={g.symbol} />
-                                  {reportTimeBadge(g.reportTime)}
-                                  <span className="hidden truncate text-sm text-muted-foreground sm:inline" title={[g.company, g.industry ?? g.sector].filter(Boolean).join(" · ") || undefined}>
-                                    {g.industry ?? g.company ?? g.sector ?? ""}
-                                  </span>
-                                </div>
-                                <div className="shrink-0 text-right">
-                                  <div className={"font-mono text-xl font-bold leading-tight " + gapColor(g.gapPct)}>{fmtPct(g.gapPct, 1)}</div>
-                                  <div className="text-[10px] text-muted-foreground">Opening gap</div>
-                                </div>
-                              </div>
-                              <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-border/70 pt-3 text-sm lg:grid-cols-4">
-                                {metrics.map(metric => (
-                                  <div key={metric.label}>
-                                    <dt className="text-xs text-muted-foreground">{metric.label}</dt>
-                                    <dd className={"mt-0.5 font-mono font-semibold " + (metric.change == null ? "text-foreground" : gapColor(metric.change))}>{metric.value}</dd>
-                                  </div>
-                                ))}
-                              </dl>
-                              {g.aiAnalysis && (
-                                <div className="flex items-start gap-2 rounded-md bg-primary/[0.04] px-2 py-1.5 text-xs leading-relaxed text-foreground/90">
-                                  <Sparkles size={12} className="mt-0.5 shrink-0 text-primary" />
-                                  <span>{g.aiAnalysis}</span>
-                                </div>
-                              )}
-                            </div>
-                            <EarningsGapDriver ctx={ctx} eager={firstResults.has(g)} onDetails={() => setAnalysisCtx(ctx)} />
-                          </article>
-                        })}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              );
-            })()
-          )}
-        </section>
       </main>
       <EarningsAnalysisPanel ctx={analysisCtx} onClose={() => setAnalysisCtx(null)} />
     </div>

@@ -13,7 +13,6 @@ const Earnings = lazyPage(() => import("./pages/Earnings"));
 const MarketFlag = lazyPage(() => import("./pages/MarketFlag"));
 const MinerviniChecker = lazyPage(() => import("./pages/MinerviniChecker"));
 const StageAnalysis = lazyPage(() => import("./pages/StageAnalysis"));
-const BaseScanner = lazyPage(() => import("./pages/BaseScanner"));
 const FundamentalsLens = lazyPage(() => import("./pages/FundamentalsLens"));
 const AiAnalyst = lazyPage(() => import("./pages/AiAnalyst"));
 const Portfolio = lazyPage(() => import("./pages/Portfolio"));
@@ -74,7 +73,7 @@ const App = () => (
             <Route path="/storage" element={<Navigate to="/" replace />} />
             <Route path="/minervini" element={<MinerviniChecker />} />
             <Route path="/stages" element={<StageAnalysis />} />
-            <Route path="/bases" element={<BaseScanner />} />
+            <Route path="/bases" element={<Navigate to="/" replace />} />
             <Route path="/ai" element={<AiAnalyst />} />
             <Route path="/portfolio" element={<Portfolio />} />
             <Route path="/smart-money" element={<SmartMoney />} />

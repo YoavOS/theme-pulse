@@ -9,7 +9,7 @@ import { touchLab } from "@/lib/labs";
  * read by the AI and checked against its numbers. Quotes found word-for-word in the filing get a ✓.
  */
 const STEPS: { id: "prepare" | "story" | "risks"; en: string; he: string }[] = [
-  { id: "prepare", en: "Downloading the 10-K and the earnings release from the SEC…", he: "מוריד את הדוח השנתי והודעת הרווחים מה-SEC…" },
+  { id: "prepare", en: "Downloading the annual report and the earnings release from the SEC…", he: "הורדת הדוח השנתי והודעת הרווחים מה-SEC…" },
   { id: "story", en: "The AI is reading the business, management's discussion and the release (1–3 minutes)…", he: "ה-AI קורא את תיאור העסק, דיון ההנהלה וההודעה (1–3 דקות)…" },
   { id: "risks", en: "Comparing the risk factors with last year's…", he: "משווה את גורמי הסיכון לשנה שעברה…" },
 ];
@@ -48,13 +48,13 @@ export default function FilingsView({ lang }: { lang: AiLang }) {
         <button type="submit" className="h-9 rounded-md border border-border px-3 text-[13px] hover:border-primary/50">{he ? "פתח" : "Open"}</button>
         {symbol && <button type="button" onClick={run} disabled={step !== null} className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3 text-[13px] font-semibold text-primary-foreground disabled:opacity-60">{step !== null && <Loader2 size={13} className="animate-spin" />}{d ? (he ? "לקרוא שוב" : "Read again") : (he ? "לקרוא את הדוחות" : "Read the filings")}</button>}
       </form>
-      {!symbol && <p className="text-[13px] text-muted-foreground">{he ? "מה החברה אומרת על עצמה — בדוח השנתי (10-K) ובהודעת הרווחים האחרונה — נקרא על ידי ה-AI ונבדק מול המספרים שלה." : "What the company says about itself — in its annual report (10-K) and latest earnings release — read by the AI and checked against its numbers."}</p>}
+      {!symbol && <p className="text-[13px] text-muted-foreground">{he ? "מה החברה אומרת על עצמה — בדוח השנתי (10-K, ובחברות זרות 20-F/40-F; בהנפקה חדשה: תשקיף ההנפקה) ובהודעת הרווחים האחרונה — נקרא על ידי ה-AI ונבדק מול המספרים שלה." : "What the company says about itself — in its annual report (10-K; 20-F or 40-F for foreign companies; the IPO prospectus for new listings) and latest earnings release — read by the AI and checked against its numbers."}</p>}
       {step !== null && <div className="flex items-center gap-2 rounded-lg border border-border bg-card p-3 text-[13px] text-muted-foreground"><Loader2 size={14} className="animate-spin text-primary" />{he ? STEPS[step].he : STEPS[step].en}</div>}
       {symbol && file === null && step === null && <div className="rounded-lg border border-dashed border-border p-5 text-center text-[13px] text-muted-foreground">{he ? `עוד לא נקראו דוחות של ${symbol}.` : `${symbol}'s filings haven't been read yet.`}</div>}
       {d && (
         <div dir={he ? "rtl" : "ltr"} className="space-y-3 text-[13px]">
           <div className="flex flex-wrap gap-3 text-[11.5px] text-muted-foreground">
-            {d.sources?.tenK && <a href={d.sources.tenK.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline"><ExternalLink size={11} /> 10-K {d.sources.tenK.filed}</a>}
+            {d.sources?.tenK && <a href={d.sources.tenK.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline"><ExternalLink size={11} /> {d.sources.tenK.form ?? "10-K"} {d.sources.tenK.filed}</a>}
             {d.sources?.release && <a href={d.sources.release.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline"><ExternalLink size={11} /> {he ? "הודעת רווחים" : "Earnings release"} {d.sources.release.filed}</a>}
             {file?.model && <span>{file.model}</span>}
           </div>

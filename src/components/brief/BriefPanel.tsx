@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
-import { ChevronRight, Loader2, Minus, RefreshCw, Sparkles, Sun, TrendingDown, TrendingUp, X } from "lucide-react";
+import { ArrowDownUp, ChevronRight, Loader2, Minus, RefreshCw, Sparkles, Sun, TrendingDown, TrendingUp, X } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { ThemeData } from "@/data/themeData";
 import {
@@ -104,9 +104,12 @@ interface Props {
   onOpenGroup: (t: ThemeData) => void;
   onClose: () => void;
   closeIcon?: "chevron" | "x";
+  /** show Top Movers & Catalysts in place of the dashboard view (and back) */
+  onMovers?: () => void;
+  moversOn?: boolean;
 }
 
-export default function BriefPanel({ data, themes, timeframe, groupLabel, onOpenGroup, onClose, closeIcon = "chevron" }: Props) {
+export default function BriefPanel({ data, themes, timeframe, groupLabel, onOpenGroup, onClose, closeIcon = "chevron", onMovers, moversOn }: Props) {
   const now = useNow(30_000);
   const session = sessionState(now);
   const ai = useAiBrief();
@@ -200,6 +203,10 @@ export default function BriefPanel({ data, themes, timeframe, groupLabel, onOpen
             {closeIcon === "x" ? <X size={14} /> : <ChevronRight size={14} />}
           </button>
         </div>
+        {onMovers && <button onClick={onMovers} aria-pressed={moversOn}
+          className={`mt-2 flex w-full items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[12px] font-semibold transition-colors ${moversOn ? "border-primary/60 bg-primary/15 text-primary" : "border-border text-foreground/85 hover:border-primary/50 hover:text-foreground"}`}>
+          <ArrowDownUp size={13} aria-hidden="true" />{moversOn ? "Back to the dashboard view" : "Top movers & catalysts"}
+        </button>}
         <nav className="mt-2 flex gap-1 overflow-x-auto text-[11px]" aria-label="Brief sections">
           {([
             ["now", "Now"], ["events", `Events ${data.events.length || ""}`], ["earnings", `Earnings ${data.earnings.length || ""}`], ["news", "News"], ["ai", "AI brief"],

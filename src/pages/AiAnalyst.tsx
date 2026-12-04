@@ -5,8 +5,6 @@ import { lazyPage } from "@/lib/lazyPage";
 import TodayList from "@/components/ai/TodayList";
 import FocusReview from "@/components/ai/FocusReview";
 import FilingsView from "@/components/ai/FilingsView";
-import PatternsView from "@/components/ai/PatternsView";
-import JournalView from "@/components/ai/JournalView";
 import { touchLab, useLabUsage } from "@/lib/labs";
 import { toast } from "sonner";
 import AiMarkdown from "@/components/ai/AiMarkdown";
@@ -20,17 +18,13 @@ import {
  * AI Analyst (/ai). The AI on your PC (Ollama) reads the app's own data: tonight's market report,
  * ask-your-data chat, and a one-stock analysis. Falls back to the free cloud keys when the PC model is off.
  */
-const EarningsGappersLab = lazyPage(() => import("@/components/ai/EarningsGappersLab"));
-type Tab = "gappers" | "today" | "report" | "ask" | "stock" | "filings" | "focus" | "patterns" | "journal";
+type Tab = "today" | "report" | "ask" | "stock" | "filings" | "focus";
 const TABS: { id: Tab; label: string; he: string; icon: JSX.Element }[] = [
   { id: "today", label: "Today's list", he: "הרשימה של היום", icon: <Sunrise size={14} /> },
   { id: "report", label: "Market report", he: "דוח שוק", icon: <FileText size={14} /> },
   { id: "ask", label: "Ask your data", he: "שאלו את הנתונים", icon: <MessageSquare size={14} /> },
   { id: "stock", label: "One stock", he: "מניה אחת", icon: <LineChart size={14} /> },
   { id: "filings", label: "From the filings", he: "מתוך הדוחות", icon: <FileSearch size={14} /> },
-  { id: "patterns", label: "Pattern finder", he: "מוצא הדפוסים", icon: <Sparkles size={14} /> },
-  { id: "journal", label: "Journal review", he: "סקירת היומן", icon: <NotebookPen size={14} /> },
-  { id: "gappers", label: "PEG / Earnings Gappers", he: "פערי פתיחה מדוחות", icon: <BarChart3 size={14} /> },
   { id: "focus", label: "Focus-list review", he: "סקירת רשימת המעקב", icon: <ListChecks size={14} /> },
 ];
 
@@ -70,13 +64,10 @@ export default function AiAnalyst() {
           ))}
         </nav>
       </header>
-      <main className={"mx-auto px-3 py-5 lg:px-6 " + (tab === "gappers" ? "max-w-[1800px]" : "max-w-[1100px]")}>
-        {tab === "gappers" && <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}><EarningsGappersLab lang={lang} /></Suspense>}
+      <main className={"mx-auto px-3 py-5 lg:px-6 " + "max-w-[1100px]"}>
         {tab === "today" && <TodayList lang={lang} />}
         {tab === "focus" && <FocusReview lang={lang} />}
         {tab === "filings" && <FilingsView lang={lang} />}
-        {tab === "patterns" && <PatternsView lang={lang} />}
-        {tab === "journal" && <JournalView lang={lang} />}
         {tab === "report" && <ReportView lang={lang} />}
         {tab === "ask" && <AskView lang={lang} />}
         {tab === "stock" && <StockView lang={lang} initial={params.get("symbol")} onSymbol={(s) => { const p = new URLSearchParams(params); p.set("tab", "stock"); p.set("symbol", s); setParams(p, { replace: true }); }} />}
@@ -87,7 +78,7 @@ export default function AiAnalyst() {
 
 const USAGE_NAMES: Record<string, string> = {
   "today-list": "Today's list", "ai-analyst": "AI tab opened", "ai-report": "Market report", "ai-ask": "Ask your data",
-  "ai-stock": "One stock", "ai-focus": "Focus-list review", filings: "From the filings", patterns: "Pattern finder", journal: "Journal review",
+  "ai-stock": "One stock", "ai-focus": "Focus-list review", filings: "From the filings",
 };
 /** How often each section has been used — for deciding later what to keep, move or delete. */
 function UsageButton() {
