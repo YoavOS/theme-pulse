@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
-import { ArrowDownUp, ChevronRight, Loader2, Minus, RefreshCw, Sparkles, Sun, TrendingDown, TrendingUp, X } from "lucide-react";
+import { MoversCompact } from "@/components/movers/MoversCatalysts";
+import { ChevronRight, Loader2, Minus, RefreshCw, Sparkles, Sun, TrendingDown, TrendingUp, X } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { ThemeData } from "@/data/themeData";
 import {
@@ -104,17 +105,16 @@ interface Props {
   onOpenGroup: (t: ThemeData) => void;
   onClose: () => void;
   closeIcon?: "chevron" | "x";
-  /** show Top Movers & Catalysts in place of the dashboard view (and back) */
-  onMovers?: () => void;
-  moversOn?: boolean;
+  /** open the full-screen Top Movers & Catalysts workspace */
+  onExpandMovers?: () => void;
 }
 
-export default function BriefPanel({ data, themes, timeframe, groupLabel, onOpenGroup, onClose, closeIcon = "chevron", onMovers, moversOn }: Props) {
+export default function BriefPanel({ data, themes, timeframe, groupLabel, onOpenGroup, onClose, closeIcon = "chevron", onExpandMovers }: Props) {
   const now = useNow(30_000);
   const session = sessionState(now);
   const ai = useAiBrief();
   const explain = useExplain();
-  const refs = { now: useRef<HTMLElement>(null), events: useRef<HTMLElement>(null), earnings: useRef<HTMLElement>(null), news: useRef<HTMLElement>(null), ai: useRef<HTMLElement>(null) };
+  const refs = { now: useRef<HTMLElement>(null), movers: useRef<HTMLElement>(null), events: useRef<HTMLElement>(null), earnings: useRef<HTMLElement>(null), news: useRef<HTMLElement>(null), ai: useRef<HTMLElement>(null) };
   // The panel scrolls on its own: section jumps move only the panel (scrollIntoView
   // would also scroll the page), and wheel/trackpad input over the panel never
   // reaches the dashboard — not at the panel's ends, and not over its header.
@@ -203,13 +203,9 @@ export default function BriefPanel({ data, themes, timeframe, groupLabel, onOpen
             {closeIcon === "x" ? <X size={14} /> : <ChevronRight size={14} />}
           </button>
         </div>
-        {onMovers && <button onClick={onMovers} aria-pressed={moversOn}
-          className={`mt-2 flex w-full items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[12px] font-semibold transition-colors ${moversOn ? "border-primary/60 bg-primary/15 text-primary" : "border-border text-foreground/85 hover:border-primary/50 hover:text-foreground"}`}>
-          <ArrowDownUp size={13} aria-hidden="true" />{moversOn ? "Back to the dashboard view" : "Top movers & catalysts"}
-        </button>}
         <nav className="mt-2 flex gap-1 overflow-x-auto text-[11px]" aria-label="Brief sections">
           {([
-            ["now", "Now"], ["events", `Events ${data.events.length || ""}`], ["earnings", `Earnings ${data.earnings.length || ""}`], ["news", "News"], ["ai", "AI brief"],
+            ["now", "Now"], ...(onExpandMovers ? [["movers", "Movers"]] as const : []), ["events", `Events ${data.events.length || ""}`], ["earnings", `Earnings ${data.earnings.length || ""}`], ["news", "News"], ["ai", "AI brief"],
           ] as [keyof typeof refs, string][]).map(([k, label]) => (
             <button key={k} onClick={() => jump(k)} className="shrink-0 rounded-full border border-border px-2.5 py-0.5 text-muted-foreground hover:border-primary/60 hover:text-foreground">
               {label.trim()}
@@ -257,6 +253,8 @@ export default function BriefPanel({ data, themes, timeframe, groupLabel, onOpen
             </div>
           </div>
         </section>
+
+        {onExpandMovers && <section ref={refs.movers} className="scroll-mt-2"><MoversCompact onExpand={onExpandMovers} /></section>}
 
         {/* Events */}
         <section ref={refs.events} className="scroll-mt-2">

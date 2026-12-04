@@ -1,177 +1,516 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowDownUp, ChevronDown, ChevronLeft, ChevronRight, Loader2, MoreVertical, RefreshCw, SlidersHorizontal } from "lucide-react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  ArrowDownUp, ChevronDown, ChevronLeft, ChevronRight, DollarSign, ExternalLink, Globe2, LayoutGrid, Loader2, Maximize2, Minimize2, MoreVertical, RefreshCw, SlidersHorizontal,
+} from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { EarningsCompanyLogo } from "@/components/earnings/EarningsCompanyLogo";
-import { allSessions, catalystParts, moversGet, moversRefresh, type MoverRow, type MoverSession, type MoversReply } from "@/lib/moversCatalysts";
+import { supabase } from "@/integrations/supabase/client";
+import {
+  allSessions, catalystParts, DEFAULT_PREFS, filterRows, movers, moversRipple, readPrefs, savePrefs, surprise, useMovers,
+  type CatType, type Driver, type MoverRow, type MoverSession, type Prefs, type Ripple,
+} from "@/lib/moversCatalysts";
 
 /**
- * Top Movers & Catalysts — the day's biggest moving stocks per session (pre-market, regular, after hours)
- * with the reason for each move. Opened from the Brief side panel; replaces the dashboard view.
+ * Top Movers & Catalysts. A compact list lives in the Brief side panel (MoversCompact); ⤢ opens the
+ * full-screen workspace (MoversWorkspace): the movers table in the middle, the market-wide drivers above it,
+ * and for the selected stock its Ripple (related stocks with evidence), News and Numbers on the right.
  */
 type Tab = "all" | MoverSession;
+type Row = MoverRow & { session?: MoverSession };
 const TABS: [Tab, string][] = [["all", "All"], ["pre", "Pre"], ["regular", "Regular"], ["post", "Post"]];
-const UP = "hsl(142 62% 55%)", DOWN = "hsl(0 78% 63%)";
+const UP = "hsl(142 62% 55%)", DOWN = "hsl(0 78% 63%)", BLUE = "hsl(222 82% 68%)";
+const TYPE_COLOR: Record<CatType, string> = {
+  EARNINGS: "hsl(43 96% 56%)", GUIDANCE: "hsl(43 96% 56%)", ANALYST: "hsl(172 66% 60%)", DEAL: "hsl(270 90% 80%)", INDEX: "hsl(222 90% 76%)",
+  FDA: "hsl(330 80% 72%)", OFFERING: "hsl(15 85% 65%)", PRODUCT: "hsl(190 80% 62%)", SECTOR: "hsl(270 60% 72%)", MACRO: "hsl(200 70% 66%)", "NO NEWS": "hsl(220 10% 62%)",
+};
 const CAPS: [number, string][] = [[3e8, "$300M+"], [1e9, "$1B+"], [2e9, "$2B+"], [1e10, "$10B+"]];
-const MOVES = [3, 5, 10];
-const PREFS = "tp.movers.prefs";
-type Prefs = { minCap: number; minMove: number; dir: "both" | "up" | "down"; withCatalyst: boolean };
-const DEFAULTS: Prefs = { minCap: 1e9, minMove: 3, dir: "both", withCatalyst: false };
-const readPrefs = (): Prefs => { try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(PREFS) ?? "{}") }; } catch { return DEFAULTS; } };
+const SESSION_TAG: Record<MoverSession, string> = { pre: "PRE", regular: "", post: "POST" };
 const dayLabel = (iso: string) => new Date(iso + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 const etTime = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/New_York" }) + " ET";
-const SESSION_TAG: Record<MoverSession, string> = { pre: "PRE", regular: "", post: "POST" };
+const pct = (v: number | null | undefined, d = 2) => v == null ? "—" : `${v >= 0 ? "+" : ""}${v.toFixed(d)}%`;
+const money = (v: number | null | undefined) => v == null ? "—" : Math.abs(v) >= 1e9 ? `$${(v / 1e9).toFixed(2)}B` : Math.abs(v) >= 1e6 ? `$${(v / 1e6).toFixed(1)}M` : `$${v.toFixed(2)}`;
 
-export default function MoversCatalysts({ onBack }: { onBack?: () => void }) {
-  const [tab, setTab] = useState<Tab>("all");
-  const [res, setRes] = useState<MoversReply | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const [note, setNote] = useState<string | null>(null);
-  const [sortDesc, setSortDesc] = useState(true);
-  const [prefs, setPrefsState] = useState<Prefs>(readPrefs);
-  const setPrefs = (p: Partial<Prefs>) => setPrefsState((x) => { const n = { ...x, ...p }; try { localStorage.setItem(PREFS, JSON.stringify(n)); } catch { /* private mode */ } return n; });
+function usePrefs(): [Prefs, (p: Partial<Prefs>) => void] {
+  const [p, setP] = useState<Prefs>(readPrefs);
+  return [p, (x) => setP((o) => { const n = { ...o, ...x }; savePrefs(n); return n; })];
+}
+function useRows(tab: Tab, prefs: Prefs, sortDesc = true) {
+  const { res } = useMovers();
+  return useMemo(() => {
+    const d = res?.day;
+    if (!d) return [] as Row[];
+    const base: Row[] = tab === "all" ? allSessions(d) : (d.sessions[tab] ?? []);
+    return filterRows(base, prefs).sort((a, b) => (sortDesc ? b.chg - a.chg : a.chg - b.chg));
+  }, [res, tab, prefs, sortDesc]);
+}
 
-  const refresh = useCallback(async () => {
-    setRefreshing(true); setErr(null);
-    try { const r = await moversRefresh(prefs.minCap); if (r.error) throw new Error(r.error); setRes(r); setNote(r.note ?? null); }
-    catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
-    finally { setRefreshing(false); }
-  }, [prefs.minCap]);
-
-  const open = useCallback(async (date?: string) => {
-    setLoading(true); setErr(null); setNote(null);
-    try {
-      const r = await moversGet(date); if (r.error) throw new Error(r.error);
-      setRes(r);
-      // open on today: follow the live session; refresh when the saved list is older than 30 minutes
-      if (!date) {
-        if (r.live) setTab(r.live);
-        const age = r.day.updatedAt ? Date.now() - Date.parse(r.day.updatedAt) : Infinity;
-        if (r.live && r.day.date === r.today && age > 30 * 60_000) void refresh();
-      }
-    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
-    finally { setLoading(false); }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  useEffect(() => { void open(); }, [open]);
-
-  const day = res?.day;
-  const rows = useMemo(() => {
-    if (!day) return [];
-    const base: (MoverRow & { session?: MoverSession })[] = tab === "all" ? allSessions(day) : (day.sessions[tab] ?? []);
-    return base
-      .filter((r) => Math.abs(r.chg) >= prefs.minMove)
-      .filter((r) => r.marketCap == null || r.marketCap >= prefs.minCap)
-      .filter((r) => prefs.dir === "both" || (prefs.dir === "up" ? r.chg > 0 : r.chg < 0))
-      .filter((r) => !prefs.withCatalyst || !!r.catalyst)
-      .sort((a, b) => (sortDesc ? b.chg - a.chg : a.chg - b.chg));
-  }, [day, tab, prefs, sortDesc]);
-  // company size is always on, so at least one filter
-  const filters = 1 + (prefs.minMove !== DEFAULTS.minMove ? 1 : 0) + (prefs.dir !== "both" ? 1 : 0) + (prefs.withCatalyst ? 1 : 0);
-  const days = res?.days ?? [];
-  const idx = day ? days.indexOf(day.date) : -1;
-  const prevDay = idx > 0 ? days[idx - 1] : idx === -1 && days.length ? days.at(-1) : undefined;
-  const nextDay = idx >= 0 && idx < days.length - 1 ? days[idx + 1] : undefined;
-  const isToday = !!day && day.date === res?.today;
-
+function TypeChip({ t }: { t?: CatType | null }) {
+  if (!t) return null;
+  const c = TYPE_COLOR[t];
+  return <span className="me-1.5 inline-block rounded px-1.5 py-px align-[1px] text-[10px] font-bold tracking-wide" style={{ color: c, background: `color-mix(in srgb, ${c} 14%, transparent)` }}>{t}</span>;
+}
+function Catalyst({ r, clamp }: { r: MoverRow; clamp?: boolean }) {
+  const { writing } = useMovers();
   return (
-    <section className="overflow-hidden rounded-2xl border border-white/[0.06] bg-[hsl(222_24%_8%)] shadow-[0_20px_60px_-20px_rgba(0,0,0,0.6)]" aria-label="Top movers and catalysts">
-      {/* header */}
-      <header className="flex flex-wrap items-center gap-x-5 gap-y-2 bg-[hsl(222_18%_17%)] px-4 py-2.5">
-        <div className="flex items-center gap-2.5">
-          <ArrowDownUp size={15} className="text-muted-foreground" aria-hidden="true" />
-          <h2 className="text-[15.5px] font-medium tracking-tight text-foreground/90">Top Movers &amp; Catalysts</h2>
-        </div>
-        <nav className="flex items-center gap-1" role="tablist" aria-label="Session">
-          {TABS.map(([k, label]) => (
-            <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
-              className={`border-b-2 px-2.5 pb-1 pt-1.5 text-[13px] font-semibold transition-colors ${tab === k ? "border-[hsl(222_82%_64%)] text-[hsl(222_82%_68%)]" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
-              {label}
+    <span className={clamp ? "line-clamp-2" : undefined}>
+      <TypeChip t={r.type} />
+      {r.catalyst ? catalystParts(r.catalyst).map((p, i) => p.tone ? <span key={i} style={{ color: p.tone === "pos" ? UP : DOWN }}>{p.text}</span> : <span key={i}>{p.text}</span>)
+        : <span className="text-muted-foreground">{writing ? (r.search ? "Searching the web for the reason…" : "Writing the catalyst…") : r.sources[0]?.title ?? "No catalyst yet."}</span>}
+    </span>
+  );
+}
+function Spark({ v, up }: { v?: number[]; up: boolean }) {
+  if (!v || v.length < 3) return null;
+  const lo = Math.min(...v), hi = Math.max(...v), w = 62, h = 20;
+  const pts = v.map((x, i) => `${(i / (v.length - 1)) * w},${h - 2 - ((x - lo) / (hi - lo || 1)) * (h - 4)}`).join(" ");
+  return <svg width={w} height={h} aria-hidden="true" className="inline-block align-middle"><polyline points={pts} fill="none" stroke={up ? UP : DOWN} strokeWidth="1.6" /></svg>;
+}
+
+// ============================ compact (Brief side panel) ============================
+export function MoversCompact({ onExpand }: { onExpand: () => void }) {
+  useEffect(() => movers.ensure(), []);
+  const st = useMovers();
+  const [prefs] = usePrefs();
+  const [tab, setTab] = useState<MoverSession>(() => st.res?.live ?? "pre");
+  useEffect(() => { if (st.res?.live) setTab(st.res.live); }, [st.res?.live]);
+  const rows = useRows(tab, prefs);
+  const top = rows.length > 8 ? [...rows.slice(0, 5), ...rows.slice(-3)] : rows;
+  const driver = st.res?.drivers?.items[0];
+  return (
+    <section className="space-y-1.5" aria-label="Top movers and catalysts">
+      <div className="flex items-center gap-2">
+        <ArrowDownUp size={13} className="text-muted-foreground" aria-hidden="true" />
+        <h3 className="text-[13px] font-semibold">Top movers &amp; catalysts</h3>
+        {st.res?.day.updatedAt && <span className="text-[10.5px] text-muted-foreground">{etTime(st.res.day.updatedAt).replace(/^[A-Za-z]+ \d+, /, "")}</span>}
+        {(st.refreshing || st.writing) && <Loader2 size={12} className="animate-spin text-muted-foreground" />}
+        <button onClick={onExpand} className="ms-auto inline-flex items-center gap-1 rounded-md bg-[hsl(222_82%_60%)] px-2 py-0.5 text-[11.5px] font-semibold text-white hover:brightness-110">
+          <Maximize2 size={11} /> Expand
+        </button>
+      </div>
+      {driver && <button onClick={onExpand} className="block w-full truncate rounded-md border border-border bg-background/40 px-2 py-1 text-start text-[11.5px]" title={driver.summary}>
+        <span className="me-1 inline-block size-2 rounded-full align-middle" style={{ background: driver.tone === "positive" ? UP : driver.tone === "negative" ? DOWN : "hsl(43 96% 56%)" }} />
+        <span className="text-muted-foreground">Market: </span>{driver.title}
+      </button>}
+      <div className="flex gap-1 text-[11px]">
+        {(["pre", "regular", "post"] as MoverSession[]).map((s) => (
+          <button key={s} onClick={() => setTab(s)} className={`border-b-2 px-1.5 pb-0.5 font-semibold ${tab === s ? "border-[hsl(222_82%_64%)] text-[hsl(222_82%_68%)]" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
+            {s === "pre" ? "Pre" : s === "regular" ? "Regular" : "Post"} <span className="font-normal opacity-70">{st.res?.day.sessions[s]?.length || ""}</span>
+          </button>
+        ))}
+      </div>
+      {st.loading && !st.res ? <p className="text-[12px] text-muted-foreground">Loading…</p>
+        : !top.length ? <p className="text-[12px] text-muted-foreground">{st.refreshing ? "Finding the movers…" : "No movers in this session yet."}</p>
+        : <div className="divide-y divide-border">
+          {top.map((r) => (
+            <button key={r.symbol} onClick={onExpand} className="grid w-full grid-cols-[48px_56px_1fr] gap-1.5 py-1.5 text-start text-[12px] hover:bg-accent/40">
+              <b className="truncate">{r.symbol}</b>
+              <b className="tabular-nums" style={{ color: r.chg >= 0 ? UP : DOWN }}>{pct(r.chg, 1)}</b>
+              <span className="leading-snug text-foreground/90"><Catalyst r={r} clamp /></span>
             </button>
           ))}
-        </nav>
-        <div className="ms-auto flex items-center gap-3 text-[13px]">
-          <div className="flex items-center gap-1.5">
-            <button aria-label="Previous day" disabled={!prevDay || loading} onClick={() => prevDay && open(prevDay)} className="grid size-6 place-items-center rounded text-muted-foreground hover:text-foreground disabled:opacity-30"><ChevronLeft size={15} /></button>
-            <span className="min-w-[92px] text-center font-semibold tabular-nums text-foreground/80">{day ? dayLabel(day.date) : "—"}</span>
-            <button aria-label="Next day" disabled={!nextDay || loading} onClick={() => nextDay && open(nextDay)} className="grid size-6 place-items-center rounded text-muted-foreground hover:text-foreground disabled:opacity-30"><ChevronRight size={15} /></button>
-          </div>
-          <Popover>
-            <PopoverTrigger className="flex items-center gap-1.5 rounded px-1.5 py-1 font-semibold text-foreground/85 hover:bg-white/5">
-              <SlidersHorizontal size={14} aria-hidden="true" /> Options <span className="text-[hsl(222_82%_68%)]">· {filters} filter{filters === 1 ? "" : "s"}</span> <ChevronDown size={14} className="text-muted-foreground" />
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-72 space-y-3 text-[12.5px]">
-              <Opt label="Company size">{CAPS.map(([v, l]) => <Chip key={v} on={prefs.minCap === v} onClick={() => setPrefs({ minCap: v })}>{l}</Chip>)}</Opt>
-              <Opt label="Smallest move">{MOVES.map((v) => <Chip key={v} on={prefs.minMove === v} onClick={() => setPrefs({ minMove: v })}>±{v}%</Chip>)}</Opt>
-              <Opt label="Direction">{(["both", "up", "down"] as const).map((v) => <Chip key={v} on={prefs.dir === v} onClick={() => setPrefs({ dir: v })}>{v === "both" ? "Both" : v === "up" ? "Up" : "Down"}</Chip>)}</Opt>
-              <label className="flex items-center gap-2"><input type="checkbox" checked={prefs.withCatalyst} onChange={(e) => setPrefs({ withCatalyst: e.target.checked })} /> Only stocks with a catalyst</label>
-              <p className="text-[11px] leading-snug text-muted-foreground">Prices and news come from Tradytics (50 requests a day; one refresh uses 5), so the list refreshes when you open it and on demand, at most every 10 minutes. Company size applies to the next refresh too.</p>
-            </PopoverContent>
-          </Popover>
-          <button onClick={refresh} disabled={refreshing || !isToday} title={isToday ? "Refresh now" : "Only today can be refreshed"} aria-label="Refresh"
-            className="grid size-[22px] place-items-center rounded-[5px] bg-[hsl(222_82%_62%)] text-white hover:brightness-110 disabled:opacity-60">
-            {refreshing ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={11} />}
-          </button>
-          <Popover>
-            <PopoverTrigger aria-label="More" className="grid size-6 place-items-center rounded text-muted-foreground hover:text-foreground"><MoreVertical size={15} /></PopoverTrigger>
-            <PopoverContent align="end" className="w-52 p-1 text-[12.5px]">
-              <button className="w-full rounded px-2 py-1.5 text-start hover:bg-accent" onClick={() => { void navigator.clipboard?.writeText(rows.map((r) => r.symbol).join(",")); }}>Copy symbols</button>
-              {onBack && <button className="w-full rounded px-2 py-1.5 text-start hover:bg-accent" onClick={onBack}>Back to the dashboard view</button>}
-            </PopoverContent>
-          </Popover>
-        </div>
-      </header>
-
-      {/* column titles */}
-      <div className="grid grid-cols-[minmax(150px,230px)_100px_120px_1fr] items-center gap-x-4 border-b border-white/[0.06] px-4 py-3 text-[13px] font-semibold text-muted-foreground">
-        <span>Symbol</span>
-        <button onClick={() => setSortDesc((d) => !d)} className="flex items-center justify-end gap-1.5 hover:text-foreground" aria-label={`Sort by % change, ${sortDesc ? "largest first" : "smallest first"}`}>
-          % Chg <span className="flex flex-col text-[8px] leading-[8px]"><span className={!sortDesc ? "text-[hsl(222_82%_68%)]" : ""}>▲</span><span className={sortDesc ? "text-[hsl(222_82%_68%)]" : ""}>▼</span></span>
-        </button>
-        <span className="text-center">Sentiment</span>
-        <span className="flex items-center justify-between gap-3"><span className="uppercase tracking-wide">Catalyst</span>
-          <span className="truncate text-[12.5px] font-semibold">{day?.updatedAt ? `Last updated at ${etTime(day.updatedAt)}` : ""}</span></span>
-      </div>
-
-      {/* rows */}
-      <div className="min-h-[420px]">
-        {loading ? <p className="flex items-center gap-2 px-4 py-6 text-sm text-muted-foreground"><Loader2 size={14} className="animate-spin" /> Loading…</p>
-          : err ? <p className="px-4 py-6 text-sm text-destructive">{err}</p>
-          : !rows.length ? <p className="px-4 py-6 text-sm text-muted-foreground">{refreshing ? "Finding today's movers and writing their catalysts…"
-              : day?.updatedAt ? "No stock matches the options for this session." : isToday ? "Nothing saved for today yet — press the blue refresh button (works 4:00 AM–8:00 PM ET on trading days)." : "Nothing was saved for this day."}</p>
-          : rows.map((r) => <Row key={r.symbol + (r.session ?? "")} r={r} />)}
-        {note && !loading && <p className="px-4 py-2 text-[11.5px] text-muted-foreground">{note}</p>}
-      </div>
+        </div>}
+      {rows.length > top.length && <p className="text-[10.5px] text-muted-foreground">{top.length} of {rows.length} · biggest gainers and losers · Expand for all</p>}
     </section>
   );
 }
 
-function Row({ r }: { r: MoverRow & { session?: MoverSession } }) {
-  const up = r.chg >= 0;
-  const tip = r.sources.length ? "Sources:\n" + r.sources.map((s) => `• ${s.title}${s.source ? ` (${s.source})` : ""}`).join("\n") : undefined;
+// ============================ full-screen workspace ============================
+type Drawer = "market" | "groups" | "earnings" | "filters" | null;
+type Pane = { kind: "stock"; symbol: string } | { kind: "driver"; i: number };
+
+export default function MoversWorkspace({ onClose }: { onClose: () => void }) {
+  useEffect(() => movers.ensure(), []);
+  useEffect(() => { const k = (e: KeyboardEvent) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
+  const st = useMovers();
+  const [prefs, setPrefs] = usePrefs();
+  const [tab, setTab] = useState<Tab>(() => st.res?.live ?? "all");
+  const [sortDesc, setSortDesc] = useState(true);
+  const [drawer, setDrawer] = useState<Drawer>(null);
+  const rows = useRows(tab, prefs, sortDesc);
+  const [pane, setPane] = useState<Pane | null>(null);
+  const selected = pane?.kind === "stock" ? rows.find((r) => r.symbol === pane.symbol) ?? allSessionsRow(st.res?.day, pane.symbol) : null;
+  useEffect(() => { if (!pane && rows[0]) setPane({ kind: "stock", symbol: rows[0].symbol }); }, [pane, rows]);
+
+  const day = st.res?.day, days = st.res?.days ?? [];
+  const idx = day ? days.indexOf(day.date) : -1;
+  const prevDay = idx > 0 ? days[idx - 1] : idx === -1 && days.length ? days.at(-1) : undefined;
+  const nextDay = idx >= 0 && idx < days.length - 1 ? days[idx + 1] : undefined;
+  const isToday = !!day && day.date === st.res?.today;
+  const filters = 1 + (prefs.minMove !== DEFAULT_PREFS.minMove ? 1 : 0) + (prefs.dir !== "both" ? 1 : 0) + (prefs.withCatalyst ? 1 : 0) + (prefs.myList ? 1 : 0);
+  const drivers = st.res?.drivers?.items ?? [];
+
   return (
-    <div className="grid grid-cols-[minmax(150px,230px)_100px_120px_1fr] items-start gap-x-4 border-b border-white/[0.06] px-4 py-3.5">
-      <div className="flex items-center gap-4 pt-0.5">
-        <span className="[&>span]:size-8 [&>span]:rounded-lg [&>span]:border-white/10"><EarningsCompanyLogo symbol={r.symbol} /></span>
-        <span className="text-[15px] font-semibold tracking-wide text-foreground">{r.symbol}</span>
-        {r.session && SESSION_TAG[r.session] && <span className="rounded bg-white/5 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">{SESSION_TAG[r.session]}</span>}
+    <div className="fixed inset-0 z-50 flex gap-3 bg-background p-3 [background-image:radial-gradient(1100px_520px_at_8%_-8%,hsl(217_70%_30%/0.3),transparent_62%)]" role="dialog" aria-label="Top movers and catalysts">
+      {/* rail */}
+      <nav className="flex w-14 shrink-0 flex-col items-center gap-2 rounded-xl border border-border bg-card/70 py-3" aria-label="Panels">
+        {([["market", Globe2, "Market drivers & futures"], ["groups", LayoutGrid, "Movers by group"], ["earnings", DollarSign, "Earnings gappers"], ["filters", SlidersHorizontal, "Filters"]] as const).map(([k, Icon, label]) => (
+          <button key={k} onClick={() => setDrawer(drawer === k ? null : k)} title={label} aria-label={label} aria-pressed={drawer === k}
+            className={`grid size-10 place-items-center rounded-lg ${drawer === k ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-accent hover:text-foreground"} ${k === "earnings" ? "text-[hsl(43_96%_56%)]" : ""}`}>
+            <Icon size={18} />
+          </button>
+        ))}
+        <button onClick={onClose} title="Back to the dashboard (Esc)" aria-label="Back to the dashboard" className="mt-auto grid size-10 place-items-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"><Minimize2 size={18} /></button>
+      </nav>
+      {drawer && <aside className="w-[290px] shrink-0 overflow-y-auto rounded-xl border border-border bg-card/70">
+        {drawer === "market" && <MarketDrawer drivers={drivers} onPick={(i) => setPane({ kind: "driver", i })} />}
+        {drawer === "groups" && <GroupsDrawer rows={rows} />}
+        {drawer === "earnings" && <EarningsDrawer rows={rows} onPick={(s) => setPane({ kind: "stock", symbol: s })} />}
+        {drawer === "filters" && <div className="space-y-3 p-3 text-[12.5px]"><h3 className="font-semibold">Filters</h3><Options prefs={prefs} setPrefs={setPrefs} /></div>}
+      </aside>}
+
+      {/* middle: the table */}
+      <section className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-white/[0.06] bg-[hsl(222_24%_8%)] shadow-[0_20px_60px_-20px_rgba(0,0,0,0.6)]">
+        <header className="flex flex-wrap items-center gap-x-5 gap-y-2 bg-[hsl(222_18%_17%)] px-4 py-2.5">
+          <div className="flex items-center gap-2.5"><ArrowDownUp size={15} className="text-muted-foreground" aria-hidden="true" /><h2 className="text-[15.5px] font-medium tracking-tight text-foreground/90">Top Movers &amp; Catalysts</h2></div>
+          <nav className="flex items-center gap-1" role="tablist" aria-label="Session">
+            {TABS.map(([k, label]) => (
+              <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
+                className={`border-b-2 px-2.5 pb-1 pt-1.5 text-[13px] font-semibold transition-colors ${tab === k ? "border-[hsl(222_82%_64%)] text-[hsl(222_82%_68%)]" : "border-transparent text-muted-foreground hover:text-foreground"}`}>{label}</button>
+            ))}
+          </nav>
+          <div className="ms-auto flex items-center gap-3 text-[13px]">
+            <div className="flex items-center gap-1.5">
+              <button aria-label="Previous day" disabled={!prevDay || st.loading} onClick={() => prevDay && movers.open(prevDay)} className="grid size-6 place-items-center rounded text-muted-foreground hover:text-foreground disabled:opacity-30"><ChevronLeft size={15} /></button>
+              <span className="min-w-[92px] text-center font-semibold tabular-nums text-foreground/80">{day ? dayLabel(day.date) : "—"}</span>
+              <button aria-label="Next day" disabled={!nextDay || st.loading} onClick={() => nextDay && movers.open(nextDay)} className="grid size-6 place-items-center rounded text-muted-foreground hover:text-foreground disabled:opacity-30"><ChevronRight size={15} /></button>
+            </div>
+            <Popover>
+              <PopoverTrigger className="flex items-center gap-1.5 rounded px-1.5 py-1 font-semibold text-foreground/85 hover:bg-white/5">
+                <SlidersHorizontal size={14} aria-hidden="true" /> Options <span style={{ color: BLUE }}>· {filters} filter{filters === 1 ? "" : "s"}</span> <ChevronDown size={14} className="text-muted-foreground" />
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-72 text-[12.5px]"><Options prefs={prefs} setPrefs={setPrefs} /></PopoverContent>
+            </Popover>
+            <button onClick={() => movers.refresh(prefs.minCap)} disabled={st.refreshing || !isToday} title={isToday ? "Refresh now" : "Only today can be refreshed"} aria-label="Refresh"
+              className="grid size-[22px] place-items-center rounded-[5px] bg-[hsl(222_82%_62%)] text-white hover:brightness-110 disabled:opacity-60">
+              {st.refreshing ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={11} />}
+            </button>
+            <Popover>
+              <PopoverTrigger aria-label="More" className="grid size-6 place-items-center rounded text-muted-foreground hover:text-foreground"><MoreVertical size={15} /></PopoverTrigger>
+              <PopoverContent align="end" className="w-56 p-1 text-[12.5px]">
+                <button className="w-full rounded px-2 py-1.5 text-start hover:bg-accent" onClick={() => void navigator.clipboard?.writeText(rows.map((r) => r.symbol).join(","))}>Copy symbols</button>
+                <button className="w-full rounded px-2 py-1.5 text-start hover:bg-accent" onClick={() => movers.drivers()}>Refresh market drivers</button>
+                <button className="w-full rounded px-2 py-1.5 text-start hover:bg-accent" onClick={onClose}>Back to the dashboard</button>
+              </PopoverContent>
+            </Popover>
+          </div>
+        </header>
+
+        <DriversStrip drivers={drivers} loading={st.driversLoading} onPick={(i) => setPane({ kind: "driver", i })} />
+        <SummaryStrip rows={rows} />
+
+        <div className="grid grid-cols-[minmax(130px,170px)_118px_92px_1fr] items-center gap-x-4 border-b border-white/[0.06] px-4 py-2.5 text-[12.5px] font-semibold text-muted-foreground">
+          <span>Symbol</span>
+          <button onClick={() => setSortDesc((d) => !d)} className="flex items-center justify-end gap-1.5 hover:text-foreground" aria-label={`Sort by % change, ${sortDesc ? "largest first" : "smallest first"}`}>
+            % Chg <span className="flex flex-col text-[8px] leading-[8px]"><span style={!sortDesc ? { color: BLUE } : undefined}>▲</span><span style={sortDesc ? { color: BLUE } : undefined}>▼</span></span> · RVOL
+          </button>
+          <span className="text-center">Sentiment</span>
+          <span className="flex items-center justify-between gap-3"><span className="uppercase tracking-wide">Catalyst</span>
+            <span className="truncate font-semibold">{st.writing ? "Writing catalysts… · " : ""}{day?.updatedAt ? `Last updated at ${etTime(day.updatedAt)}` : ""}</span></span>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {st.loading && !st.res ? <p className="flex items-center gap-2 px-4 py-6 text-sm text-muted-foreground"><Loader2 size={14} className="animate-spin" /> Loading…</p>
+            : st.err ? <p className="px-4 py-6 text-sm text-destructive">{st.err}</p>
+            : !rows.length ? <p className="px-4 py-6 text-sm text-muted-foreground">{st.refreshing ? "Finding the movers, their earnings and news…" : day?.updatedAt ? "No stock matches the options for this session." : isToday ? "Nothing saved for today yet — press the blue refresh button (works 4:00 AM–8:00 PM ET on trading days)." : "Nothing was saved for this day."}</p>
+            : rows.map((r) => <TableRow key={r.symbol + (r.session ?? "")} r={r} sel={pane?.kind === "stock" && pane.symbol === r.symbol} onPick={() => setPane({ kind: "stock", symbol: r.symbol })} />)}
+          {st.note && <p className="px-4 py-2 text-[11.5px] text-muted-foreground">{st.note}</p>}
+        </div>
+      </section>
+
+      {/* right pane */}
+      <aside className="flex w-[460px] shrink-0 flex-col overflow-hidden rounded-xl border border-border bg-card/70">
+        {pane?.kind === "driver" && drivers[pane.i] ? <DriverPane d={drivers[pane.i]} rows={allRows(st.res?.day)} onPick={(s) => setPane({ kind: "stock", symbol: s })} />
+          : selected ? <StockPane r={selected} drivers={drivers} />
+          : <p className="p-4 text-sm text-muted-foreground">Pick a row to see its ripple, news and numbers.</p>}
+      </aside>
+    </div>
+  );
+}
+const allRows = (d?: { sessions: Record<MoverSession, MoverRow[]> } | null) => d ? allSessions(d as never) : [];
+const allSessionsRow = (d: Parameters<typeof allRows>[0], s: string) => allRows(d).find((r) => r.symbol === s) ?? null;
+
+function TableRow({ r, sel, onPick }: { r: Row; sel: boolean; onPick: () => void }) {
+  const up = r.chg >= 0;
+  return (
+    <div role="button" tabIndex={0} onClick={onPick} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onPick()} aria-pressed={sel}
+      className={`grid cursor-pointer grid-cols-[minmax(130px,170px)_118px_92px_1fr] items-start gap-x-4 border-b border-white/[0.06] px-4 py-3 ${sel ? "bg-[linear-gradient(90deg,hsl(222_82%_64%/0.16),hsl(222_82%_64%/0.03))] shadow-[inset_3px_0_0_hsl(222_82%_64%)]" : "hover:bg-white/[0.025]"}`}>
+      <div className="min-w-0 pt-0.5">
+        <div className="flex items-center gap-3">
+          <span className="[&>span]:size-8 [&>span]:rounded-lg [&>span]:border-white/10"><EarningsCompanyLogo symbol={r.symbol} /></span>
+          <span className="text-[15px] font-semibold tracking-wide">{r.symbol}</span>
+          {r.session && SESSION_TAG[r.session] && <span className="rounded bg-white/5 px-1.5 py-0.5 text-[9.5px] font-semibold text-muted-foreground">{SESSION_TAG[r.session]}</span>}
+        </div>
+        {(r.rs != null || r.stage != null) && <div className="ms-11 mt-1 text-[10.5px] text-muted-foreground">{r.rs != null ? `RS ${Math.round(r.rs)}` : ""}{r.rs != null && r.stage != null ? " · " : ""}{r.stage ? `Stage ${r.stage}` : ""}</div>}
       </div>
-      <span className="pt-1 text-end text-[15px] font-semibold tabular-nums" style={{ color: up ? UP : DOWN }}>{up ? "+" : ""}{r.chg.toFixed(2)}%</span>
-      <span className="flex justify-center pt-0.5">
-        <span className="rounded-md px-3.5 py-1 text-[13px]" style={{ color: up ? UP : DOWN, background: `color-mix(in srgb, ${up ? UP : DOWN} 12%, transparent)` }}>{r.sentiment}</span>
-      </span>
-      <p className="text-[14.5px] leading-[1.6] text-foreground/90" title={tip}>
-        {r.catalyst ? catalystParts(r.catalyst).map((p, i) => p.tone ? <span key={i} style={{ color: p.tone === "pos" ? UP : DOWN }}>{p.text}</span> : <span key={i}>{p.text}</span>)
-          : <span className="text-muted-foreground">{r.sources[0]?.title ?? "No catalyst written yet."}</span>}
-      </p>
+      <div className="text-end">
+        <div className="text-[15px] font-semibold tabular-nums" style={{ color: up ? UP : DOWN }}>{pct(r.chg)}</div>
+        <div className="mt-0.5 flex items-center justify-end gap-1.5"><Spark v={r.spark} up={up} />{r.rvol != null && <span className="text-[11px] text-muted-foreground" title="Volume vs. its 20-day average">{r.rvol.toFixed(1)}x</span>}</div>
+      </div>
+      <span className="flex justify-center pt-0.5"><span className="rounded-md px-3 py-1 text-[12.5px]" style={{ color: up ? UP : DOWN, background: `color-mix(in srgb, ${up ? UP : DOWN} 12%, transparent)` }}>{r.sentiment}</span></span>
+      <div className="text-[14px] leading-[1.55] text-foreground/90">
+        <Catalyst r={r} />
+        <div className="mt-1 text-[11.5px] text-muted-foreground">{[r.industry, r.inRs ? "in your RS list ✓" : null].filter(Boolean).join(" · ")}{r.type && r.type !== "NO NEWS" || r.earnings ? <span style={sel ? { color: BLUE, fontWeight: 600 } : undefined}> · Ripple ›</span> : null}</div>
+      </div>
     </div>
   );
 }
 
-function Opt({ label, children }: { label: string; children: React.ReactNode }) {
+function DriversStrip({ drivers, loading, onPick }: { drivers: Driver[]; loading: boolean; onPick: (i: number) => void }) {
+  const [fut, setFut] = useState<{ ES: number | null; NQ: number | null; vix: number | null } | null>(null);
+  useEffect(() => { void supabase.functions.invoke("market-pulse", { body: {} }).then(({ data }) => data?.ok && setFut({ ES: data.futures?.ES ?? null, NQ: data.futures?.NQ ?? null, vix: data.vix?.level ?? null })).catch(() => {}); }, []);
+  return (
+    <div className="flex items-stretch gap-2 overflow-x-auto border-b border-white/[0.06] px-4 py-2.5" aria-label="Market drivers">
+      <div className="flex shrink-0 flex-col justify-center gap-0.5 pe-2 text-[11.5px]">
+        <span className="font-semibold text-muted-foreground">Market</span>
+        {fut && <span className="whitespace-nowrap tabular-nums">S&amp;P fut <b style={{ color: (fut.ES ?? 0) >= 0 ? UP : DOWN }}>{pct(fut.ES)}</b> · NQ <b style={{ color: (fut.NQ ?? 0) >= 0 ? UP : DOWN }}>{pct(fut.NQ)}</b>{fut.vix != null ? ` · VIX ${fut.vix}` : ""}</span>}
+      </div>
+      {!drivers.length && <span className="self-center text-[12px] text-muted-foreground">{loading ? "Reading today's market-wide news…" : "No market-wide drivers saved yet."}</span>}
+      {drivers.map((d, i) => (
+        <button key={i} onClick={() => onPick(i)} title={d.summary}
+          className="w-[280px] shrink-0 rounded-lg border border-white/[0.07] bg-white/[0.03] px-2.5 py-1.5 text-start hover:border-primary/50">
+          <div className="flex items-center gap-1.5 text-[12.5px] font-semibold"><span className="size-2 shrink-0 rounded-full" style={{ background: d.tone === "positive" ? UP : d.tone === "negative" ? DOWN : "hsl(43 96% 56%)" }} /><span className="truncate">{d.title}</span></div>
+          <div className="mt-0.5 truncate text-[11px] text-muted-foreground">{[...d.affects, ...d.tickers].slice(0, 5).join(" · ")}</div>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function SummaryStrip({ rows }: { rows: Row[] }) {
+  if (!rows.length) return null;
+  const up = rows.filter((r) => r.chg > 0).length, down = rows.length - up;
+  const counts = new Map<CatType, number>();
+  for (const r of rows) if (r.type) counts.set(r.type, (counts.get(r.type) ?? 0) + 1);
+  const total = [...counts.values()].reduce((a, b) => a + b, 0);
+  return (
+    <div className="flex items-center gap-4 border-b border-white/[0.06] px-4 py-2 text-[12px]">
+      <span className="shrink-0"><b style={{ color: UP }}>{up}</b> <span className="text-muted-foreground">up</span> · <b style={{ color: DOWN }}>{down}</b> <span className="text-muted-foreground">down</span></span>
+      {total > 0 && <>
+        <span className="flex h-2 min-w-[80px] flex-1 overflow-hidden rounded">{[...counts].map(([t, n]) => <i key={t} style={{ width: `${(n / total) * 100}%`, background: TYPE_COLOR[t] }} />)}</span>
+        <span className="shrink-0 truncate text-muted-foreground">{[...counts].sort((a, b) => b[1] - a[1]).map(([t, n]) => <span key={t} className="me-2"><span style={{ color: TYPE_COLOR[t] }}>■</span> {t.toLowerCase()} {n}</span>)}</span>
+      </>}
+    </div>
+  );
+}
+
+function Options({ prefs, setPrefs }: { prefs: Prefs; setPrefs: (p: Partial<Prefs>) => void }) {
+  return (
+    <div className="space-y-3">
+      <Opt label="Company size">{CAPS.map(([v, l]) => <Chip key={v} on={prefs.minCap === v} onClick={() => setPrefs({ minCap: v })}>{l}</Chip>)}</Opt>
+      <Opt label="Smallest move">{[3, 5, 10].map((v) => <Chip key={v} on={prefs.minMove === v} onClick={() => setPrefs({ minMove: v })}>±{v}%</Chip>)}</Opt>
+      <Opt label="Direction">{(["both", "up", "down"] as const).map((v) => <Chip key={v} on={prefs.dir === v} onClick={() => setPrefs({ dir: v })}>{v === "both" ? "Both" : v === "up" ? "Up" : "Down"}</Chip>)}</Opt>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={prefs.withCatalyst} onChange={(e) => setPrefs({ withCatalyst: e.target.checked })} /> Only stocks with a real catalyst</label>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={prefs.myList} onChange={(e) => setPrefs({ myList: e.target.checked })} /> Only stocks in my RS list</label>
+      <p className="text-[11px] leading-snug text-muted-foreground">Prices: Tradytics (50 requests a day; a refresh uses 3). News: Finnhub. Reasons: free AI from that news; stocks it can't explain are searched on the web. The list refreshes when you open it if it's over 30 minutes old, or with the blue button (at most every 10 minutes). Company size also applies to the next refresh.</p>
+    </div>
+  );
+}
+function Opt({ label, children }: { label: string; children: ReactNode }) {
   return <div><p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</p><div className="flex flex-wrap gap-1">{children}</div></div>;
 }
-function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; children: React.ReactNode }) {
+function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
   return <button onClick={onClick} aria-pressed={on} className={`rounded-md border px-2 py-0.5 ${on ? "border-primary/50 bg-primary/15 text-primary" : "border-border text-muted-foreground hover:text-foreground"}`}>{children}</button>;
+}
+
+// ---------------- drawers ----------------
+function MarketDrawer({ drivers, onPick }: { drivers: Driver[]; onPick: (i: number) => void }) {
+  const { driversLoading } = useMovers();
+  return (
+    <div className="p-3">
+      <div className="mb-2 flex items-center gap-2"><h3 className="text-[13px] font-semibold">What's driving the market</h3>{driversLoading && <Loader2 size={12} className="animate-spin" />}
+        <button onClick={() => movers.drivers()} className="ms-auto text-muted-foreground hover:text-foreground" aria-label="Refresh market drivers"><RefreshCw size={12} /></button></div>
+      <p className="mb-2 text-[11px] leading-snug text-muted-foreground">News that moves the whole market or a big part of it — including private companies like OpenAI, rates, policy and economic data. From today's headlines and a web search.</p>
+      {drivers.map((d, i) => (
+        <button key={i} onClick={() => onPick(i)} className="mb-2 block w-full rounded-lg border border-border bg-background/40 p-2.5 text-start hover:border-primary/50">
+          <div className="flex items-center gap-1.5 text-[12.5px] font-semibold"><span className="size-2 shrink-0 rounded-full" style={{ background: d.tone === "positive" ? UP : d.tone === "negative" ? DOWN : "hsl(43 96% 56%)" }} />{d.title}</div>
+          <p className="mt-1 text-[11.5px] leading-snug text-foreground/80">{d.summary}</p>
+          {(d.affects.length > 0 || d.tickers.length > 0) && <p className="mt-1 text-[10.5px] text-muted-foreground">{[...d.affects, ...d.tickers].join(" · ")}</p>}
+        </button>
+      ))}
+    </div>
+  );
+}
+function GroupsDrawer({ rows }: { rows: Row[] }) {
+  const g = new Map<string, number[]>();
+  for (const r of rows) { const k = r.industry ?? r.sector ?? "Other"; g.set(k, [...(g.get(k) ?? []), r.chg]); }
+  const list = [...g].map(([k, v]) => ({ k, n: v.length, avg: v.reduce((a, b) => a + b, 0) / v.length })).sort((a, b) => b.n - a.n || Math.abs(b.avg) - Math.abs(a.avg)).slice(0, 16);
+  const mx = Math.max(1, ...list.map((x) => Math.abs(x.avg)));
+  return (
+    <div className="p-3">
+      <h3 className="mb-2 text-[13px] font-semibold">Movers by group</h3>
+      {list.map((x) => (
+        <div key={x.k} className="grid grid-cols-[1fr_70px_48px] items-center gap-2 py-1 text-[12px]">
+          <span className="truncate" title={x.k}>{x.k} <span className="text-muted-foreground">{x.n}</span></span>
+          <span className="h-1.5 overflow-hidden rounded bg-muted"><i className="block h-full" style={{ width: `${(Math.abs(x.avg) / mx) * 100}%`, background: x.avg >= 0 ? UP : DOWN }} /></span>
+          <b className="text-end tabular-nums" style={{ color: x.avg >= 0 ? UP : DOWN }}>{pct(x.avg, 1)}</b>
+        </div>
+      ))}
+    </div>
+  );
+}
+function EarningsDrawer({ rows, onPick }: { rows: Row[]; onPick: (s: string) => void }) {
+  const list = rows.filter((r) => r.earnings);
+  return (
+    <div className="p-3">
+      <h3 className="mb-2 text-[13px] font-semibold">Earnings gappers</h3>
+      {!list.length && <p className="text-[12px] text-muted-foreground">No mover reported earnings since yesterday's close.</p>}
+      {list.map((r) => {
+        const e = r.earnings!, eps = surprise(e.epsA, e.epsE), rev = surprise(e.revA, e.revE);
+        return (
+          <button key={r.symbol} onClick={() => onPick(r.symbol)} className="block w-full border-b border-border py-1.5 text-start text-[12px] hover:bg-accent/40">
+            <b>{r.symbol}</b> <b style={{ color: r.chg >= 0 ? UP : DOWN }}>{pct(r.chg, 1)}</b>
+            <span className="block text-muted-foreground">EPS {eps == null ? "—" : `${eps >= 0 ? "beat" : "miss"} ${Math.abs(eps).toFixed(0)}%`} · revenue {rev == null ? "—" : `${rev >= 0 ? "beat" : "miss"} ${Math.abs(rev).toFixed(1)}%`}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+// ---------------- right pane ----------------
+function PaneTabs<T extends string>({ tabs, on, set }: { tabs: [T, string][]; on: T; set: (t: T) => void }) {
+  return <div className="flex gap-1">{tabs.map(([k, l]) => <button key={k} onClick={() => set(k)} className={`border-b-2 px-2 pb-1 text-[12.5px] font-semibold ${on === k ? "border-[hsl(222_82%_64%)] text-[hsl(222_82%_68%)]" : "border-transparent text-muted-foreground hover:text-foreground"}`}>{l}</button>)}</div>;
+}
+const rippleCache = new Map<string, Ripple>();
+
+function StockPane({ r, drivers }: { r: MoverRow; drivers: Driver[] }) {
+  const [tab, setTab] = useState<"ripple" | "news" | "numbers">("ripple");
+  const up = r.chg >= 0;
+  const related = drivers.filter((d) => d.tickers.includes(r.symbol));
+  return (
+    <>
+      <div className="flex items-center gap-2.5 border-b border-border px-3.5 py-3">
+        <span className="[&>span]:size-9 [&>span]:rounded-lg"><EarningsCompanyLogo symbol={r.symbol} /></span>
+        <div className="min-w-0"><div className="flex items-center gap-2 text-[15px] font-semibold">{r.symbol} <span style={{ color: up ? UP : DOWN }}>{pct(r.chg)}</span> <TypeChip t={r.type} /></div>
+          <div className="truncate text-[11.5px] text-muted-foreground">{[r.name, r.industry, r.earnings ? `reported ${r.earnings.date}${r.earnings.time ? ` ${r.earnings.time}` : ""}` : null].filter(Boolean).join(" · ")}</div></div>
+      </div>
+      <div className="border-b border-border px-3.5 pt-2"><PaneTabs<"ripple" | "news" | "numbers"> tabs={[["ripple", "Ripple"], ["news", `News ${r.sources.length || ""}`], ["numbers", "Numbers"]]} on={tab} set={setTab} /></div>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {tab === "ripple" && <RippleView r={r} />}
+        {tab === "news" && <div>
+          {related.map((d, i) => <div key={i} className="border-b border-border px-3.5 py-2.5 text-[12.5px]"><span className="text-[10.5px] font-semibold uppercase text-muted-foreground">Market driver</span><div className="font-semibold">{d.title}</div><div className="text-foreground/80">{d.summary}</div></div>)}
+          {!r.sources.length && !related.length && <p className="p-3.5 text-[12.5px] text-muted-foreground">No headlines saved for this stock.</p>}
+          {r.sources.map((s, i) => (
+            <a key={i} href={s.url ?? undefined} target="_blank" rel="noopener noreferrer" className="block border-b border-border px-3.5 py-2.5 hover:bg-accent/40">
+              <div className="text-[12.5px] leading-snug">{s.title} {s.url && <ExternalLink size={10} className="inline opacity-60" />}</div>
+              <div className="mt-0.5 text-[11px] text-muted-foreground">{[s.time ? etTime(s.time) : null, s.source].filter(Boolean).join(" · ")}</div>
+            </a>
+          ))}
+        </div>}
+        {tab === "numbers" && <NumbersView r={r} />}
+      </div>
+    </>
+  );
+}
+
+function Kpis({ r }: { r: MoverRow }) {
+  const e = r.earnings;
+  if (!e) return null;
+  const eps = surprise(e.epsA, e.epsE), rev = surprise(e.revA, e.revE);
+  const Box = ({ l, v }: { l: string; v: number | null }) => <div className="rounded-lg border border-border bg-background/40 px-2.5 py-2"><div className="text-[11px] text-muted-foreground">{l}</div><div className="text-[19px] font-bold tabular-nums" style={{ color: v == null ? undefined : v >= 0 ? UP : DOWN }}>{v == null ? "—" : pct(v, 1)}</div></div>;
+  return <div className="grid grid-cols-2 gap-2 border-b border-border p-3.5"><Box l="EPS vs estimate" v={eps} /><Box l="Revenue vs estimate" v={rev} /></div>;
+}
+
+function RippleView({ r }: { r: MoverRow }) {
+  const [rip, setRip] = useState<Ripple | null>(rippleCache.get(r.symbol) ?? null);
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const c = rippleCache.get(r.symbol);
+    setRip(c ?? null); setErr(null);
+    if (c) return;
+    setLoading(true);
+    moversRipple(r.symbol).then((x) => { rippleCache.set(r.symbol, x.ripple); if (alive) setRip(x.ripple); })
+      .catch((e) => alive && setErr(e instanceof Error ? e.message : String(e))).finally(() => alive && setLoading(false));
+    return () => { alive = false; };
+  }, [r.symbol]);
+  const linked = rip?.peers.filter((p) => p.reports > 0) ?? [];
+  const sameWay = linked.length ? linked.reduce((a, p) => a + p.sameWay / p.reports, 0) / linked.length : null;
+  const peerAvg = linked.filter((p) => p.avgSameWay != null).map((p) => p.avgSameWay!) ;
+  const mainDay = rip?.path.main[0] ?? null, peerDay = peerAvg.length ? peerAvg.reduce((a, b) => a + b, 0) / peerAvg.length : null;
+  return (
+    <div>
+      <Kpis r={r} />
+      <div className="px-3.5 pt-3"><h4 className="text-[13px] font-semibold">Who else may be affected</h4>
+        <p className="text-[11px] text-muted-foreground">why linked · moving now · how they moved on {r.symbol}'s past {rip?.reports || 8} reports</p></div>
+      {loading && <p className="flex items-center gap-2 px-3.5 py-3 text-[12px] text-muted-foreground"><Loader2 size={12} className="animate-spin" /> Finding related stocks and their history…</p>}
+      {err && <p className="px-3.5 py-3 text-[12px] text-destructive">{err}</p>}
+      {rip && !rip.peers.length && <p className="px-3.5 py-3 text-[12px] text-muted-foreground">No related stocks found in your groups, its industry or its peer list.</p>}
+      <div className="px-3.5">
+        {rip?.peers.map((p) => (
+          <div key={p.symbol} className="grid grid-cols-[54px_1fr_56px] items-center gap-2 border-t border-border py-2">
+            <b className="text-[13px]" title={p.name ?? undefined}>{p.symbol}</b>
+            <div className="min-w-0">
+              <div className="flex flex-wrap gap-1">{p.links.map((l) => <span key={l} className="rounded-full border border-[hsl(220_20%_30%)] px-1.5 text-[10px] text-[hsl(220_20%_75%)]">{l}</span>)}</div>
+              <div className="mt-1 flex items-center gap-1.5">
+                <span className="flex gap-0.5">{p.dots.map((d, i) => <i key={i} className="size-[7px] rounded-full" style={{ background: d === "+" ? UP : DOWN }} />)}</span>
+                <span className="text-[10.5px] text-muted-foreground">{p.reports ? `${p.sameWay}/${p.reports} same way · avg ${pct(p.avgSameWay, 1)}` : "no shared price history"}</span>
+              </div>
+            </div>
+            <b className="text-end text-[13px] tabular-nums" style={{ color: p.now == null ? undefined : p.now >= 0 ? UP : DOWN }} title="Move now">{pct(p.now, 1)}</b>
+          </div>
+        ))}
+      </div>
+      {rip && rip.path.n > 0 && <div className="border-t border-border px-3.5 py-3">
+        <h4 className="text-[13px] font-semibold">What happened next <span className="font-normal text-muted-foreground">(past {rip.path.n} reports, in {r.symbol}'s direction)</span></h4>
+        <PathChart main={rip.path.main} peers={rip.path.peers} symbol={r.symbol} />
+        {sameWay != null && <p className="mt-1 text-[11.5px] leading-snug text-muted-foreground">
+          Related stocks moved the same way about {Math.round(sameWay * 100)}% of the time{mainDay != null && peerDay != null ? `, about ${pct(peerDay, 1)} on the day vs ${pct(mainDay, 1)} for ${r.symbol}` : ""}.{rip.path.peers.length > 5 && rip.path.peers[0] != null ? (rip.path.peers[10] ?? rip.path.peers.at(-1)!) < rip.path.peers[0] ? " Their move tended to fade over the next two weeks." : " Their move tended to hold or grow over the next two weeks." : ""} Evidence from past reports, not a prediction.</p>}
+      </div>}
+    </div>
+  );
+}
+function PathChart({ main, peers, symbol }: { main: number[]; peers: number[]; symbol: string }) {
+  // the related stocks' average path (the reporting stock usually moves far more, so it's given as a number)
+  const v = peers.length > 1 ? peers : main, all = [...v, 0], lo = Math.min(...all), hi = Math.max(...all);
+  const W = 420, H = 112, x = (i: number) => 30 + (i / 10) * (W - 44), y = (n: number) => 26 + (1 - (n - lo) / (hi - lo || 1)) * (H - 48);
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="mt-1 w-full" role="img" aria-label={`Average path of related stocks after ${symbol}'s reports`}>
+      <text x={30} y={11} fontSize={10.5} fill={BLUE}>— related stocks (average): {pct(v[0], 1)} on the day → {pct(v.at(-1), 1)} by day 10</text>
+      {main.length > 1 && <text x={30} y={22} fontSize={10.5} fill={UP}>{symbol} itself: {pct(main[0], 1)} on the day → {pct(main.at(-1), 1)} by day 10</text>}
+      <line x1={30} x2={W - 14} y1={y(0)} y2={y(0)} stroke="hsl(var(--border))" /><text x={0} y={y(0) + 3} fontSize={9} fill="hsl(var(--muted-foreground))">0%</text>
+      <polyline points={v.map((p, i) => `${x(i)},${y(p)}`).join(" ")} fill="none" stroke={BLUE} strokeWidth={2.2} />
+      {v.map((p, i) => (i === 0 || i === 3 || i === 10) && <circle key={i} cx={x(i)} cy={y(p)} r={2.6} fill={BLUE} />)}
+      {[0, 3, 10].map((d) => <text key={d} x={x(d)} y={H - 3} fontSize={9} textAnchor={d === 10 ? "end" : d === 0 ? "start" : "middle"} fill="hsl(var(--muted-foreground))">{d === 0 ? "reaction day" : `day ${d}`}</text>)}
+    </svg>
+  );
+}
+function NumbersView({ r }: { r: MoverRow }) {
+  const e = r.earnings;
+  const Line = ({ k, v }: { k: string; v: ReactNode }) => <div className="flex justify-between border-b border-border py-1.5 text-[12.5px]"><span className="text-muted-foreground">{k}</span><span className="tabular-nums">{v}</span></div>;
+  return (
+    <div className="p-3.5">
+      {e ? <>
+        <h4 className="mb-1 text-[13px] font-semibold">Latest report · {e.date}{e.time ? ` ${e.time}` : ""}</h4>
+        <Line k="EPS (actual / estimate)" v={<>{e.epsA ?? "—"} / {e.epsE ?? "—"} <b style={{ color: (surprise(e.epsA, e.epsE) ?? 0) >= 0 ? UP : DOWN }}>{pct(surprise(e.epsA, e.epsE), 1)}</b></>} />
+        <Line k="Revenue (actual / estimate)" v={<>{money(e.revA)} / {money(e.revE)} <b style={{ color: (surprise(e.revA, e.revE) ?? 0) >= 0 ? UP : DOWN }}>{pct(surprise(e.revA, e.revE), 1)}</b></>} />
+        <p className="mb-3 mt-1 text-[11px] text-muted-foreground">Usually the adjusted EPS analysts estimate. Guidance, when given, is in the catalyst text.</p>
+      </> : <p className="mb-3 text-[12px] text-muted-foreground">No earnings report since yesterday's close.</p>}
+      <h4 className="mb-1 text-[13px] font-semibold">The stock</h4>
+      <Line k="Price" v={r.price != null ? `$${r.price.toFixed(2)}` : "—"} />
+      <Line k="Market cap" v={money(r.marketCap)} />
+      <Line k="Volume vs 20-day average" v={r.rvol != null ? `${r.rvol.toFixed(1)}x` : "—"} />
+      <Line k="RS (your app)" v={r.rs != null ? Math.round(r.rs) : "—"} />
+      <Line k="Stage" v={r.stage ?? "—"} />
+      <Line k="In your RS list" v={r.inRs ? "Yes" : "No"} />
+    </div>
+  );
+}
+function DriverPane({ d, rows, onPick }: { d: Driver; rows: MoverRow[]; onPick: (s: string) => void }) {
+  const hit = rows.filter((r) => d.tickers.includes(r.symbol));
+  return (
+    <div className="overflow-y-auto p-3.5">
+      <span className="text-[10.5px] font-semibold uppercase text-muted-foreground">Market driver</span>
+      <h3 className="mt-0.5 flex items-center gap-2 text-[15px] font-semibold"><span className="size-2.5 rounded-full" style={{ background: d.tone === "positive" ? UP : d.tone === "negative" ? DOWN : "hsl(43 96% 56%)" }} />{d.title}</h3>
+      <p className="mt-2 text-[13px] leading-relaxed">{d.summary}</p>
+      {d.affects.length > 0 && <p className="mt-2 text-[12px]"><span className="text-muted-foreground">Affects: </span>{d.affects.join(", ")}</p>}
+      {d.tickers.length > 0 && <div className="mt-3"><h4 className="mb-1 text-[12.5px] font-semibold">Stocks named</h4>
+        <div className="flex flex-wrap gap-1.5">{d.tickers.map((t) => { const m = hit.find((r) => r.symbol === t); return (
+          <button key={t} onClick={() => m && onPick(t)} disabled={!m} className="rounded-md border border-border px-2 py-0.5 text-[12px] disabled:cursor-default">
+            <b>{t}</b>{m && <b className="ms-1.5" style={{ color: m.chg >= 0 ? UP : DOWN }}>{pct(m.chg, 1)}</b>}
+          </button>); })}</div></div>}
+      {d.sources.length > 0 && <div className="mt-3"><h4 className="mb-1 text-[12.5px] font-semibold">Sources</h4>
+        {d.sources.map((s, i) => <a key={i} href={s.url ?? undefined} target="_blank" rel="noopener noreferrer" className="block truncate py-0.5 text-[12px] text-primary hover:underline">{s.title}</a>)}</div>}
+    </div>
+  );
 }

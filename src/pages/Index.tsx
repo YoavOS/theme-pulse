@@ -129,7 +129,7 @@ export default function Index() {
   const [moveMin, setMoveMin] = useState<number>(() => { try { const v = Number(localStorage.getItem("dashboard_move_min_v1")); return v > 0 ? v : 1; } catch { return 1; } });
   useEffect(() => { try { localStorage.setItem("dashboard_movers_only_v1", moversOnly ? "1" : "0"); localStorage.setItem("dashboard_move_min_v1", String(moveMin)); } catch { /* ignore */ } }, [moversOnly, moveMin]);
 
-  // Top Movers & Catalysts replaces the dashboard view (button in the Brief panel)
+  // Top Movers & Catalysts: full-screen workspace opened from the Brief panel (⤢ Expand)
   const [moversView, setMoversView] = useState(false);
   const [dashView, setDashView] = useState<"heatmap" | "tracker" | "session">(() => {
     try { const v = localStorage.getItem("dashboard_view_v1"); return v === "tracker" || v === "session" ? v : "heatmap"; } catch { return "heatmap"; }
@@ -746,8 +746,6 @@ export default function Index() {
       )}
 
       <main className="w-full min-w-0 px-4 py-6 lg:px-6">
-        {moversView && <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}><MoversCatalysts onBack={() => setMoversView(false)} /></Suspense>}
-        <div hidden={moversView}>
         {searchResult && (
           <div className="mb-4 flex items-center gap-2 rounded-lg border border-primary/20 bg-primary/5 px-4 py-2.5 text-sm">
             <span className="font-medium text-foreground">
@@ -892,13 +890,13 @@ export default function Index() {
         <SmartMoneyToday />
 
         <IndexBreadthStrip timeframe={activeTimeframe} />
-        </div>
       </main>
+      {moversView && <Suspense fallback={null}><MoversCatalysts onClose={() => setMoversView(false)} /></Suspense>}
       {!isWide && (
         <Sheet open={briefSheet} onOpenChange={setBriefSheet}>
           <SheetContent side={isPhone ? "bottom" : "right"} className={`p-0 [&>button]:hidden ${isPhone ? "h-[85vh] rounded-t-2xl" : "w-full sm:max-w-[420px]"}`}>
             <SheetTitle className="sr-only">Brief</SheetTitle>
-            <BriefPanel data={briefData} themes={themes} timeframe={activeTimeframe} groupLabel={isMixed ? "Industry" : GROUP_MODE_LABEL[groupMode]} onOpenGroup={(t) => { setBriefSheet(false); setDrilldownTheme(t); }} onClose={() => setBriefSheet(false)} closeIcon="x" onMovers={() => { setMoversView(v => !v); setBriefSheet(false); }} moversOn={moversView} />
+            <BriefPanel data={briefData} themes={themes} timeframe={activeTimeframe} groupLabel={isMixed ? "Industry" : GROUP_MODE_LABEL[groupMode]} onOpenGroup={(t) => { setBriefSheet(false); setDrilldownTheme(t); }} onClose={() => setBriefSheet(false)} closeIcon="x" onExpandMovers={() => { setMoversView(true); setBriefSheet(false); }} />
           </SheetContent>
         </Sheet>
       )}
@@ -957,7 +955,7 @@ export default function Index() {
           aria-label="Brief"
         >
           {briefDocked
-            ? <BriefPanel data={briefData} themes={themes} timeframe={activeTimeframe} groupLabel={isMixed ? "Industry" : GROUP_MODE_LABEL[groupMode]} onOpenGroup={setDrilldownTheme} onClose={() => setBriefDocked(false)} onMovers={() => setMoversView(v => !v)} moversOn={moversView} />
+            ? <BriefPanel data={briefData} themes={themes} timeframe={activeTimeframe} groupLabel={isMixed ? "Industry" : GROUP_MODE_LABEL[groupMode]} onOpenGroup={setDrilldownTheme} onClose={() => setBriefDocked(false)} onExpandMovers={() => setMoversView(true)} />
             : <BriefRail data={briefData} onOpen={() => setBriefDocked(true)} />}
         </aside>
       )}
