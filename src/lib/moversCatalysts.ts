@@ -1,23 +1,33 @@
+import { useSyncExternalStore } from "react";
 import { supabase } from "@/integrations/supabase/client";
 
 export type MoverSession = "pre" | "regular" | "post";
+export type CatType = "EARNINGS" | "GUIDANCE" | "ANALYST" | "DEAL" | "INDEX" | "FDA" | "OFFERING" | "PRODUCT" | "SECTOR" | "MACRO" | "NO NEWS";
+export interface Source { title: string; url: string | null; source: string | null; time: string | null }
+export interface Earn { date: string; time: string | null; epsA: number | null; epsE: number | null; revA: number | null; revE: number | null }
 export interface MoverRow {
-  symbol: string; name: string | null; chg: number; price: number | null; marketCap: number | null; sector: string | null;
-  sentiment: "Bullish" | "Bearish"; catalyst: string | null; sources: { title: string; url: string | null; source: string | null; time: string | null }[]; at: string;
+  symbol: string; name: string | null; chg: number; price: number | null; marketCap: number | null; sector: string | null; industry?: string | null;
+  rvol?: number | null; rs?: number | null; stage?: number | null; inRs?: boolean; spark?: number[];
+  sentiment: "Bullish" | "Bearish"; type?: CatType | null; catalyst: string | null; sources: Source[]; earnings?: Earn | null; search?: boolean; at: string;
 }
 export interface MoversDay { date: string; updatedAt: string | null; sessions: Record<MoverSession, MoverRow[]> }
-export interface MoversReply { ok: boolean; day: MoversDay; days: string[]; today: string; live: MoverSession | null; note?: string | null; error?: string }
+export interface Driver { title: string; summary: string; tone: "positive" | "negative" | "mixed"; affects: string[]; tickers: string[]; sources: Source[] }
+export interface Drivers { date: string; at: string; items: Driver[] }
+export interface MoversReply { ok: boolean; day: MoversDay; drivers?: Drivers | null; days: string[]; today: string; live: MoverSession | null; note?: string | null; error?: string }
+export interface RipplePeer { symbol: string; name: string | null; links: string[]; now: number | null; reports: number; sameWay: number; avgSameWay: number | null; dots: ("+" | "-")[] }
+export interface Ripple { date: string; at: string; symbol: string; industry: string | null; reports: number; peers: RipplePeer[]; path: { main: number[]; peers: number[]; n: number } }
 
-export async function moversGet(date?: string): Promise<MoversReply> {
-  const { data, error } = await supabase.functions.invoke("movers-catalysts", { body: { action: "get", date } });
+async function call<T>(body: Record<string, unknown>): Promise<T> {
+  const { data, error } = await supabase.functions.invoke("movers-catalysts", { body });
   if (error) throw new Error(error.message);
-  return data as MoversReply;
+  if ((data as { error?: string })?.error) throw new Error((data as { error: string }).error);
+  return data as T;
 }
-export async function moversRefresh(minCap: number): Promise<MoversReply> {
-  const { data, error } = await supabase.functions.invoke("movers-catalysts", { body: { action: "refresh", minCap } });
-  if (error) throw new Error(error.message);
-  return data as MoversReply;
-}
+export const moversGet = (date?: string) => call<MoversReply>({ action: "get", date });
+export const moversRefresh = (minCap: number) => call<MoversReply>({ action: "refresh", minCap });
+export const moversWrite = (date: string) => call<{ ok: boolean; day: MoversDay; left: number }>({ action: "write", date });
+export const moversDrivers = (force = false) => call<{ ok: boolean; drivers: Drivers | null }>({ action: "drivers", force });
+export const moversRipple = (symbol: string) => call<{ ok: boolean; ripple: Ripple }>({ action: "ripple", symbol });
 
 /** "{+$293.6 million}" → a positive figure, "{-$22 billion}" → a negative one; the rest is plain text. */
 export function catalystParts(text: string): { text: string; tone: "pos" | "neg" | null }[] {
@@ -37,4 +47,83 @@ export function allSessions(day: MoversDay): (MoverRow & { session: MoverSession
   const by = new Map<string, MoverRow & { session: MoverSession }>();
   for (const s of ["pre", "regular", "post"] as MoverSession[]) for (const r of day.sessions[s] ?? []) by.set(r.symbol, { ...r, session: s });
   return [...by.values()];
+}
+
+/** % surprise of an actual against its estimate. */
+export const surprise = (a: number | null | undefined, e: number | null | undefined) => a != null && e != null && e !== 0 ? ((a - e) / Math.abs(e)) * 100 : null;
+
+// ---------------- one shared store: the Brief list and the full-screen workspace show the same data ----------------
+interface State { res: MoversReply | null; loading: boolean; refreshing: boolean; writing: boolean; driversLoading: boolean; err: string | null; note: string | null }
+let state: State = { res: null, loading: false, refreshing: false, writing: false, driversLoading: false, err: null, note: null };
+const subs = new Set<() => void>();
+const set = (p: Partial<State>) => { state = { ...state, ...p }; subs.forEach((f) => f()); };
+const setDay = (day: MoversDay) => state.res && set({ res: { ...state.res, day } });
+let started = false;
+
+async function writeAll(date: string) {
+  if (state.writing) return;
+  set({ writing: true });
+  try {
+    let left = Infinity;
+    for (let i = 0; i < 14 && left > 0; i++) {
+      const r = await moversWrite(date);
+      if (state.res?.day.date === date) setDay(r.day);
+      if (r.left >= left) break; // no progress: stop
+      left = r.left;
+    }
+  } catch { /* rows stay without a catalyst */ } finally { set({ writing: false }); }
+}
+async function loadDrivers(force = false) {
+  if (state.driversLoading) return;
+  set({ driversLoading: true });
+  try { const r = await moversDrivers(force); if (state.res && r.drivers) set({ res: { ...state.res, drivers: r.drivers } }); }
+  catch { /* keep what we have */ } finally { set({ driversLoading: false }); }
+}
+
+export const movers = {
+  async open(date?: string) {
+    set({ loading: true, err: null, note: null });
+    try {
+      const r = await moversGet(date);
+      set({ res: r, loading: false });
+      if (date && date !== r.today) return;
+      const age = r.day.updatedAt ? Date.now() - Date.parse(r.day.updatedAt) : Infinity;
+      if (r.live && age > 30 * 60_000) void movers.refresh();
+      else if (r.day.date === r.today && [...r.day.sessions.pre, ...r.day.sessions.regular, ...r.day.sessions.post].some((x) => !x.catalyst)) void writeAll(r.day.date);
+      const dAge = r.drivers?.at ? Date.now() - Date.parse(r.drivers.at) : Infinity;
+      if (r.day.date === r.today && dAge > 20 * 60_000) void loadDrivers();
+    } catch (e) { set({ loading: false, err: e instanceof Error ? e.message : String(e) }); }
+  },
+  async refresh(minCap = readPrefs().minCap) {
+    if (state.refreshing) return;
+    set({ refreshing: true, err: null });
+    try {
+      // market-wide drivers first, so the catalyst writer can name them
+      await loadDrivers();
+      const r = await moversRefresh(minCap);
+      set({ res: { ...r, drivers: r.drivers ?? state.res?.drivers ?? null }, note: r.note ?? null });
+      void writeAll(r.day.date);
+    } catch (e) { set({ err: e instanceof Error ? e.message : String(e) }); }
+    finally { set({ refreshing: false }); }
+  },
+  drivers: () => loadDrivers(true),
+  ensure() { if (!started) { started = true; void movers.open(); } },
+};
+export function useMovers() {
+  return useSyncExternalStore((f) => { subs.add(f); return () => subs.delete(f); }, () => state);
+}
+
+// ---------------- options (per viewer) ----------------
+export type Prefs = { minCap: number; minMove: number; dir: "both" | "up" | "down"; withCatalyst: boolean; myList: boolean };
+export const DEFAULT_PREFS: Prefs = { minCap: 1e9, minMove: 3, dir: "both", withCatalyst: false, myList: false };
+const PREFS = "tp.movers.prefs";
+export const readPrefs = (): Prefs => { try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem(PREFS) ?? "{}") }; } catch { return DEFAULT_PREFS; } };
+export const savePrefs = (p: Prefs) => { try { localStorage.setItem(PREFS, JSON.stringify(p)); } catch { /* private mode */ } };
+export function filterRows<T extends MoverRow>(rows: T[], p: Prefs) {
+  return rows
+    .filter((r) => Math.abs(r.chg) >= p.minMove)
+    .filter((r) => r.marketCap == null || r.marketCap >= p.minCap)
+    .filter((r) => p.dir === "both" || (p.dir === "up" ? r.chg > 0 : r.chg < 0))
+    .filter((r) => !p.withCatalyst || (!!r.catalyst && r.type !== "NO NEWS"))
+    .filter((r) => !p.myList || !!r.inRs);
 }
