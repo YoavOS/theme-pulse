@@ -1,6 +1,7 @@
 import type { ConceptCard, LensPayload, Metric } from "@/lib/lens/types";
 import { heComparison, hePlainReading } from "@/lib/lens/he/companyMeaning";
 import { quarterNote } from "@/lib/lens/companyQuarterNote";
+import { extraNote, treatLine } from "@/lib/lens/companyExtraNote";
 
 /**
  * "What it means for this company": the glossary explains a term in general; this turns the
@@ -120,11 +121,19 @@ function comparison(S: string, m: Metric, higherIsBetter: boolean | null): strin
 /** The "For SYMBOL" paragraph for a glossary entry, or null when the Lens has no number for it. */
 export function companyNote(entryId: string, p: LensPayload | null | undefined, byId: Map<string, { m: Metric; c: ConceptCard }>, lang: "en" | "he" = "en"): { symbol: string; lines: string[] } | null {
   if (!p) return null;
+  const note = baseNote(entryId, p, byId, lang);
+  // every company note ends with how to treat the number, when the term has advice
+  const use = treatLine(entryId, p, lang);
+  if (note) return use ? { ...note, lines: [...note.lines, use] } : note;
+  return null;
+}
+
+function baseNote(entryId: string, p: LensPayload, byId: Map<string, { m: Metric; c: ConceptCard }>, lang: "en" | "he"): { symbol: string; lines: string[] } | null {
   const ids = ENTRY_METRICS[entryId];
   const hit = ids?.map((id) => byId.get(id)).find((h) => h && (h.m.value !== null || (h.m.display && h.m.display !== "n/a" && h.m.display !== "n/m")));
   if (!hit) {
     // no ready-made metric: use the latest reported quarter or the market snapshot, when the term has one
-    const lines = quarterNote(entryId, p, lang);
+    const lines = quarterNote(entryId, p, lang) ?? extraNote(entryId, p, byId, lang);
     return lines?.length ? { symbol: p.symbol, lines } : null;
   }
   const S = p.symbol;
