@@ -24,11 +24,12 @@ export async function scanCatalystHistory(symbol:string,company:string|null,days
   if (news.error && (filings.error || !filings.data?.covered)) throw new Error("Historical sources are unavailable.");
   const items = Array.isArray(news.data?.items) ? news.data.items as NewsItem[] : [];
   const disclosed = Array.isArray(filings.data?.rows) ? filings.data.rows as FilingEvent[] : [];
-  const events = chartCatalysts(items,disclosed,[]).filter(isChartCatalyst);
+  const subject = { symbol, company };
+  const events = chartCatalysts(items,disclosed,[],subject).filter(isChartCatalyst);
   const addDay = (difference:number) => new Date(Date.now() + difference * 864e5).toISOString().slice(0,10);
   const result: CatalystHistory = {
     from:news.data?.from ?? addDay(1-days), to:news.data?.to ?? addDay(0), checked:news.data?.checked ?? 0, total:news.data?.total ?? Math.ceil(days/61),
-    events, news:items.filter(item => chartCatalysts([item],[],[]).some(isChartCatalyst)), filings:disclosed.filter(filing => chartCatalysts([],[filing],[]).some(isChartCatalyst)), filingsLimited:!filings.data?.covered || !!filings.data?.limited, stale:!!(news.data?.stale || filings.data?.stale),
+    events, news:items.filter(item => chartCatalysts([item],[],[],subject).some(isChartCatalyst)), filings:disclosed.filter(filing => chartCatalysts([],[filing],[]).some(isChartCatalyst)), filingsLimited:!filings.data?.covered || !!filings.data?.limited, stale:!!(news.data?.stale || filings.data?.stale),
   };
   if (result.checked || result.events.length) {
     const previous = history();

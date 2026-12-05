@@ -12,6 +12,7 @@ import { DrawSettings, DrawToolbar, NO_STATS, dashArray, extRight, isLine, templ
 import { emaSeries, smaSeries, type Bars } from "@/lib/portfolio/engine";
 import { anchoredVwap, distToSegment, measure, pointAt, pointIndex, projectedSessions, rayEnd, rsLine, sessionOpen, toWeekly, weeklyRs, type ChartPoint } from "@/lib/proChart";
 import type { EarningsSummary } from "@/lib/earningsSummary";
+import type { FutureEvent } from "../../../supabase/functions/_shared/futureEvents";
 import { catalystAnchors, catalystRank, type ChartCatalyst } from "@/lib/chartCatalysts";
 
 /**
@@ -77,8 +78,10 @@ function cssColor(expr: string) {
   return c || "#888";
 }
 
-export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming, levels = [], compactPanels = false, maximized = false, className = "" }: {
+export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming, levels = [], compactPanels = false, maximized = false, className = "", future = [] }: {
   symbol: string; daily: Bars; spy?: Bars | null; markers?: ProMarker[]; catalysts?: ChartCatalyst[]; upcoming?: ProEarnings; levels?: ProLevel[]; compactPanels?: boolean; maximized?: boolean; className?: string;
+  /** Upcoming company events (FDA dates, trial data, votes…), drawn to the right of today. */
+  future?: FutureEvent[];
 }) {
   // ---- settings ----
   const [choice,setIntervalS] = useState<"D" | "W" | "2H">(() => store.get("pc-interval", "D"));
@@ -110,11 +113,23 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
   const noteAnchors = useMemo(() => catalystAnchors(catalysts ?? [],daily.d,bars.d,isTwoHour),[catalysts,daily.d,bars.d,isTwoHour]);
   const N = bars.c.length;
   const lastDate = (isTwoHour ? bars.d : daily.d).at(-1)?.slice(0,10) ?? "", upcomingDate = upcoming?.date;
+  // the empty sessions to the right reach the next earnings and the upcoming events within a year
+  const furthest = useMemo(() => {
+    const limit = lastDate ? new Date(Date.parse(lastDate) + 364 * 864e5).toISOString().slice(0,10) : "";
+    return [upcomingDate ?? "",...future.map(e => (e.end && e.end <= limit ? e.end : e.date))].filter(d => d && d <= limit).sort().at(-1) ?? "";
+  },[upcomingDate,future,lastDate]);
   const futureDates = useMemo(() => {
-    const dates = upcomingDate ? projectedSessions(lastDate,upcomingDate,interval === "W") : [];
+    const dates = furthest ? projectedSessions(lastDate,furthest,interval === "W") : [];
     return isTwoHour ? dates.map(sessionOpen) : dates;
-  },[upcomingDate,lastDate,interval,isTwoHour]);
-  const upcomingIndex = upcoming ? N + futureDates.length - 1 : -1;
+  },[furthest,lastDate,interval,isTwoHour]);
+  /** Logical index of the first projected session on or after a date (-1 when it isn't on the chart). */
+  const futureIndex = useCallback((date: string) => {
+    const k = futureDates.findIndex(d => d.slice(0,10) >= date);
+    return k < 0 ? -1 : N + k;
+  },[futureDates,N]);
+  const upcomingIndex = upcoming ? futureIndex(upcoming.date) : -1;
+  const shownFuture = useMemo(() => future.filter(e => futureIndex(e.date) >= 0), [future,futureIndex]);
+  const [futHover,setFutHover] = useState<{ e: FutureEvent; x: number } | null>(null);
   const series = useMemo(() => ({
     e9: emaSeries(bars.c, 9), e21: emaSeries(bars.c, 21), s200: smaSeries(bars.c, 200),
     rs: interval === "W" ? weeklyRs(bars,spy ?? null) : rsLine(bars,isTwoHour ? intradaySpy.data?.bars ?? null : spy ?? null),
@@ -588,6 +603,11 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
             if (range) chart.current?.timeScale().setVisibleLogicalRange({from:Math.min(range.from,N - 10),to:upcomingIndex + 3});
           }} title={`Scheduled ${upcoming.date} · ${upcoming.timing}. Show on chart.`}
             className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-amber-300">Next earnings · {NOTE_DATE.format(new Date(upcoming.date))}</button>}
+          {shownFuture.length > 0 && <button type="button" data-chart-events onClick={() => {
+            const last = Math.max(...shownFuture.map(e => futureIndex(e.end ?? e.date) >= 0 ? futureIndex(e.end ?? e.date) : futureIndex(e.date)));
+            chart.current?.timeScale().setVisibleLogicalRange({from:N - 40,to:last + 4});
+          }} title={shownFuture.map(e => `${e.date} · ${e.title}`).join("\n")}
+            className="rounded border border-sky-400/40 bg-sky-400/10 px-1.5 py-0.5 text-sky-300">Upcoming · {shownFuture.length}</button>}
           {catalysts && <button type="button" data-chart-events aria-pressed={showNotes} onClick={() => { setShowNotes(!showNotes); setNotesOpen(null); }}
             className={`rounded border px-1.5 py-0.5 ${showNotes ? "border-primary/40 bg-primary/10 text-primary" : "border-border text-muted-foreground"}`}>Catalyst notes</button>}
           <button onClick={() => chart.current?.priceScale("right").applyOptions({ autoScale: true })} className="rounded border border-border px-1.5 py-0.5 font-mono text-muted-foreground hover:text-foreground" title="Fit prices to the visible bars (or double-click the price axis)">Auto</button>
@@ -629,6 +649,29 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
                 {m.summary && !m.summary.lines.length && <p className="mt-1 text-muted-foreground">No figures saved for this report.</p>}
               </div>;
             })()}
+            {shownFuture.length > 0 && paneH > 0 && <svg className="absolute left-0 top-0 z-[4]" aria-label="Upcoming events" width={paneW} height={paneH} style={{ pointerEvents: "none" }}>
+              {shownFuture.map((e, k) => {
+                const a = xOfI(futureIndex(e.date)), endI = e.end ? futureIndex(e.end) : -1, b = endI >= 0 ? xOfI(endI) : e.end ? xOfI(N + futureDates.length - 1) : a;
+                if (b < 0 || a > paneW) return null;
+                const x = Math.max(0, a), w = Math.max(0, Math.min(paneW, b) - x), y = 6 + (k % 3) * 20, label = e.kind === "Earnings" ? "E" : e.kind;
+                return <g key={`${e.kind}${e.date}${k}`}>
+                  {e.end ? <rect x={x} y={0} width={Math.max(2, w)} height={paneH} fill="#38bdf8" opacity={0.07} />
+                    : <line x1={a} x2={a} y1={y + 16} y2={paneH} stroke="#38bdf8" strokeDasharray="3 4" opacity={0.7} />}
+                  <g style={{ pointerEvents: "auto", cursor: e.url ? "pointer" : "help" }} onPointerEnter={() => setFutHover({ e, x: a })} onPointerLeave={() => setFutHover(null)}
+                    onClick={() => { if (e.url) window.open(e.url, "_blank", "noopener"); }}>
+                    <rect x={Math.min(paneW - 8, Math.max(0, a - 2))} y={y} width={label.length * 6.2 + 12} height={16} rx={3} fill="#0c4a6e" stroke="#38bdf8" strokeOpacity={0.6} />
+                    <text x={Math.min(paneW - 8, Math.max(0, a - 2)) + 6} y={y + 11.5} fontSize={10} fill="#e0f2fe">{label}</text>
+                  </g>
+                </g>;
+              })}
+            </svg>}
+            {futHover && <div role="tooltip" aria-label="Upcoming event" className="pointer-events-none absolute z-[7] w-[280px] rounded-lg border border-border bg-popover px-3 py-2 text-[11.5px] leading-snug text-popover-foreground shadow-xl"
+              style={{ top: 70, left: Math.max(4, Math.min(futHover.x - 140, paneW - 284)) }}>
+              <p className="font-semibold">{futHover.e.title}</p>
+              <p className="text-[10.5px] text-muted-foreground">{futHover.e.end ? `Expected ${NOTE_DATE.format(new Date(futHover.e.date))} – ${NOTE_DATE.format(new Date(futHover.e.end))}` : `${futHover.e.exact ? "" : "About "}${NOTE_DATE.format(new Date(futHover.e.date))}`}{futHover.e.kind === "Lock-up expiry" ? " (estimate)" : ""}</p>
+              <p className="mt-1 text-foreground/85">“{futHover.e.quote}”</p>
+              <p className="mt-1 text-[10.5px] text-muted-foreground">{futHover.e.source}{futHover.e.found ? ` · ${futHover.e.found}` : ""}{futHover.e.url ? " · click to open" : ""}</p>
+            </div>}
             {showUpcoming && !hasTimeline && <svg className="pointer-events-none absolute left-0 top-0 z-[4]" aria-label="Scheduled earnings marker" width={paneW} height={paneH}>
               <line x1={scheduledX} x2={scheduledX} y1={0} y2={paneH-20} stroke="#ebba66" opacity={0.6} strokeDasharray="4 4" />
               <circle cx={scheduledX} cy={paneH-13} r={8} fill="#ebba66" />

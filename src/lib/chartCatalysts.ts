@@ -39,7 +39,23 @@ function marketTiming(date: string, mins: number): ChartCatalyst["timing"] {
   return mins >= marketCloseMinutes(date) ? "After the close" : mins < 570 ? "Before the open" : undefined;
 }
 
-export function chartCatalysts(news: NewsItem[], filings: FilingEvent[], reports: EarnRow[]): ChartCatalyst[] {
+/** Words that name the company in a headline: the ticker, and the first distinctive word of its name. */
+const SUFFIX = /^(?:inc|incorporated|corp|corporation|co|company|ltd|limited|plc|holdings?|group|the|n\.?v|s\.?a|ag|se|class|[a-z])$/i;
+export function mentions(subject: { symbol: string; company?: string | null } | undefined) {
+  if (!subject) return () => true;
+  const words = (subject.company ?? "").replace(/[^\p{L}\p{N}&' -]/gu, " ").split(/\s+/).filter((w) => w && !SUFFIX.test(w));
+  const raw = (subject.company ?? "").replace(/[^\p{L}\p{N}&' -]/gu, " ").split(/\s+/).filter(Boolean);
+  let name = words[0] && words[0].length >= 4 ? words[0] : words.slice(0, 2).join(" ");
+  if (name.length < 3) name = raw.slice(0, 2).join(" "); // "Nu Holdings"
+  const ticker = new RegExp(`(?:^|[^A-Za-z0-9])${subject.symbol.replace(/[.^$*+?()[\]{}|\\]/g, "\\$&")}(?![A-Za-z0-9])`);
+  const named = name.length >= 3 ? new RegExp(`\\b${name.replace(/[.^$*+?()[\]{}|\\]/g, "\\$&")}`, "i") : null;
+  return (headline: string) => ticker.test(headline) || !!named?.test(headline);
+}
+const STOP = new Set(["about","after","with","from","that","this","announces","announce","completes","reports","report","quarter","results","shares","stock","company","inc","corp","holdings"]);
+const wordsOf = (t: string) => new Set(t.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !STOP.has(w)));
+
+export function chartCatalysts(news: NewsItem[], filings: FilingEvent[], reports: EarnRow[], subject?: { symbol: string; company?: string | null }): ChartCatalyst[] {
+  const about = mentions(subject);
   const events: ChartCatalyst[] = [];
   // the same filing can arrive from more than one source (recent events and a history scan)
   const once = new Set<string>();
@@ -62,6 +78,7 @@ export function chartCatalysts(news: NewsItem[], filings: FilingEvent[], reports
   for (const item of news) {
     if (!item.time || item.time < 0 || !Number.isFinite(new Date(item.time * 1000).getTime())) continue;
     const title = clean(item.headline);
+    if (!about(title)) continue; // another company's news that came with the feed
     const type = newsCatalyst(title);
     if (!type) continue;
     const when = nyNow(new Date(item.time * 1000));
@@ -88,12 +105,28 @@ export function chartCatalysts(news: NewsItem[], filings: FilingEvent[], reports
     }
   }
   const seen = new Set<string>();
-  return events.sort((a,b) => a.date.localeCompare(b.date) || b.priority - a.priority).filter(event => {
+  const kept: ChartCatalyst[] = [];
+  for (const event of events.sort((a,b) => a.date.localeCompare(b.date) || b.priority - a.priority)) {
     const key = JSON.stringify([event.date,event.kind,event.title.toLowerCase()]);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+    // one 8-K often carries several disclosures of the same kind: one note per filing
+    const filingKey = event.priority === 2 && event.url ? JSON.stringify([event.date,event.kind,event.url]) : null;
+    if (seen.has(key) || (filingKey && seen.has(filingKey))) continue;
+    // follow-up articles in the days after: the earlier note already marks the event
+    if (event.priority === 3) {
+      const t = Date.parse(event.date), w = wordsOf(event.title);
+      const echo = kept.some(prior => {
+        const gap = (t - Date.parse(prior.date)) / 864e5;
+        if (gap <= 0 || gap > 7) return false;
+        const sameStory = (event.kind === "Earnings" || event.kind === "Guidance") ? (prior.kind === "Earnings" || prior.kind === "Guidance")
+          : prior.kind === event.kind && [...wordsOf(prior.title)].filter(x => w.has(x)).length >= 2;
+        return sameStory;
+      });
+      if (echo) continue;
+    }
+    seen.add(key); if (filingKey) seen.add(filingKey);
+    kept.push(event);
+  }
+  return kept;
 }
 
 /** Keep the release on its announcement date. Closed-market dates use the next exchange session. */

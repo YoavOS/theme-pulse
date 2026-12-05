@@ -15,7 +15,9 @@ import { ChartPaneResize, useChartPaneSize } from "@/components/chart/ChartPaneR
 import { earningsSummaries } from "@/lib/earningsSummary";
 import { ProChart, type ProLevel, type ProMarker } from "@/components/chart/ProChart";
 import { useChartFilings, WhoIsBehind, WhoStats } from "@/components/stock/WhoIsBehind";
-import { chartCatalysts, isChartCatalyst } from "@/lib/chartCatalysts";
+import { chartCatalysts, isChartCatalyst, mentions } from "@/lib/chartCatalysts";
+import { futureEvents, lockupEvent, type FutureEvent } from "../../../supabase/functions/_shared/futureEvents";
+import { UpcomingList } from "./UpcomingList";
 import { CHART_LIST_BUILDERS, CHART_LIST_OPEN, chartListSnapshot, lastCleanEmaList, removeChartList, selectChartList, subscribeChartLists, type ChartList, type ChartListBuilder } from "@/lib/chartLists";
 import { useOpenChartList } from "./ChartListButton";
 import { useCuratedThemes } from "@/hooks/useCuratedThemes";
@@ -561,11 +563,11 @@ function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkInd
     // the scan's saved sources are read together with today's news, filings and earnings rows (one note per report)
     const raw = !!history?.filings || !!history?.news;
     const current = chartCatalysts([...(news ?? []),...(bulkNews.data ?? []),...(raw ? history?.news ?? [] : [])],
-      [...filings,...(raw ? history?.filings ?? [] : [])],earn).filter(isChartCatalyst);
+      [...filings,...(raw ? history?.filings ?? [] : [])],earn,{symbol,company:row.company ?? quote?.name ?? null}).filter(isChartCatalyst);
     if (raw) return current;
     const seen = new Set(current.map(event => `${event.date}:${event.title.toLowerCase()}`));
     return [...current,...(history?.events ?? []).filter(event => !seen.has(`${event.date}:${event.title.toLowerCase()}`))];
-  },[news,bulkNews.data,filings,earn,history]);
+  },[news,bulkNews.data,filings,earn,history,symbol,row.company,quote?.name]);
   async function findCatalysts() {
     setScanning(true); setScanError(false);
     try { setHistory(await scanCatalystHistory(symbol,row.company ?? quote?.name ?? null,historyRange)); }
@@ -620,7 +622,43 @@ function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkInd
   const upcoming = nextDate && /^\d{4}-\d{2}-\d{2}$/.test(nextDate) && Number.isFinite(Date.parse(nextDate)) && Date.parse(nextDate) - Date.parse(today) < 365 * 864e5
     ? {date:nextDate,timing:plan ? bellText(plan.bell) : "Time unavailable"} : undefined;
   const summaries = useMemo(() => earningsSummaries(earn, bars), [earn, bars]);
-  const markers: ProMarker[] = useMemo(() => earn.filter((e) => e.date <= today && hasReportedEarnings(e)).map((e) => ({ date: e.date, label: "E", title: `Earnings ${e.date}`, summary: summaries.get(e.date) })), [earn, today, summaries]);
+  const markers: ProMarker[] = useMemo(() => {
+    const fromRows = earn.filter((e) => e.date <= today && hasReportedEarnings(e)).map((e) => ({ date: e.date, label: "E", title: `Earnings ${e.date}`, summary: summaries.get(e.date) }));
+    // older reports the earnings feed no longer lists: their results release (filing or press release) marks the day
+    const near = (d: string) => fromRows.some((m) => Math.abs(Date.parse(m.date) - Date.parse(d)) <= 3 * 864e5);
+    const fromReleases = new Map<string, ProMarker>();
+    for (const c of catalysts) if (c.kind === "Earnings" && c.date <= today && !near(c.date) && !fromReleases.has(c.date))
+      fromReleases.set(c.date, { date: c.date, label: "E", title: `Earnings ${c.date}`, summary: { title: "Results released", when: `${c.date}${c.timing ? ` · ${c.timing.toLowerCase()}` : ""}`, lines: [{ label: c.source, value: c.title.slice(0, 180) }] } });
+    return [...fromRows, ...fromReleases.values()];
+  }, [earn, today, summaries, catalysts]);
+  // ---- upcoming events: the company's own words in loaded news and filings, a web search, and the IPO lock-up ----
+  const [webUpcoming, setWebUpcoming] = useState<FutureEvent[] | null>(null);
+  useEffect(() => {
+    setWebUpcoming(null);
+    let live = true;
+    const h = window.setTimeout(() => {
+      void supabase.functions.invoke("portfolio-live", { body: { action: "chart-upcoming", symbol, company: row.company ?? null } })
+        .then(({ data }) => { if (live) setWebUpcoming(Array.isArray(data?.events) ? data.events : []); }).catch(() => { if (live) setWebUpcoming([]); });
+    }, 2500); // only once the list rests on the stock
+    return () => { live = false; window.clearTimeout(h); };
+  }, [symbol]); // eslint-disable-line react-hooks/exhaustive-deps
+  const future = useMemo(() => {
+    const about = mentions({ symbol, company: row.company ?? quote?.name ?? null });
+    const dayOf = (t: number | null) => (t ? nyNow(new Date(t * 1000)).date : today);
+    const sources = [...(news ?? []), ...(bulkNews.data ?? []), ...(history?.news ?? [])].filter((n) => about(n.headline))
+      .map((n) => ({ title: n.headline, text: n.summary ?? "", source: n.source || "News", url: n.url, published: dayOf(n.time) }));
+    for (const f of [...filings, ...(history?.filings ?? [])]) if (f.text) sources.push({ title: "", text: f.text, source: `SEC ${f.form ?? "8-K"} filing`, url: f.url ?? "", published: f.date });
+    const all = [...futureEvents(sources, today), ...(webUpcoming ?? [])];
+    // a stock that listed in the last ~6 months: the usual 180-day lock-up
+    if (bars && bars.d.length > 5 && bars.d.length < 130) { const l = lockupEvent(bars.d[0], today); if (l) all.push(l); }
+    const out: FutureEvent[] = [];
+    for (const e of all.sort((a, b) => Number(!!b.exact) - Number(!!a.exact) || Number(!!b.url) - Number(!!a.url))) {
+      if (e.kind === "Earnings" && upcoming && Math.abs(Date.parse(e.date) - Date.parse(upcoming.date)) <= 5 * 864e5) continue; // already on the chart
+      if (out.some((x) => x.kind === e.kind && Math.abs(Date.parse(x.date) - Date.parse(e.date)) <= 3 * 864e5)) continue;
+      out.push(e);
+    }
+    return out.sort((a, b) => a.date.localeCompare(b.date));
+  }, [news, bulkNews.data, history, filings, webUpcoming, bars, today, upcoming?.date, symbol, row.company, quote?.name]); // eslint-disable-line react-hooks/exhaustive-deps
   const link = "inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[12px] hover:text-primary";
 
   return (
@@ -657,7 +695,7 @@ function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkInd
             {history.filingsLimited && " · limited filing coverage"}
           </p>)}
         <div className="mt-2 flex min-h-0 flex-1 flex-col rounded-lg border border-border bg-card p-1.5">
-          {state === "ready" && bars ? <ProChart symbol={symbol} daily={liveBars ?? bars} spy={spy} markers={markers} catalysts={catalysts} upcoming={upcoming} levels={dark} compactPanels={compactPanels} maximized={maximized} className="h-full" />
+          {state === "ready" && bars ? <ProChart symbol={symbol} daily={liveBars ?? bars} spy={spy} markers={markers} catalysts={catalysts} upcoming={upcoming} levels={dark} compactPanels={compactPanels} maximized={maximized} future={future} className="h-full" />
             : <p className="m-auto flex items-center gap-2 text-sm text-muted-foreground">{state === "none" ? `No daily prices for ${symbol}.` : <><Loader2 size={14} className="animate-spin" />Loading prices…</>}</p>}
         </div>
         {!maximized && <div className="flex items-center gap-3 py-1.5 text-[12px] text-muted-foreground">
@@ -676,6 +714,7 @@ function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkInd
           {tab === "earnings" && (
             <div className="space-y-2 text-[12.5px]">
               {plan ? <p>Next report <b>{plan.date}</b>, {bellText(plan.bell)} — {plan.sessionsLeft <= 0 ? "already in the price" : `${plan.sessionsLeft} session${plan.sessionsLeft === 1 ? "" : "s"} away`}.</p> : <p className="text-muted-foreground">{news === null ? "Loading…" : "No upcoming report date yet."}</p>}
+              <UpcomingList events={future} loading={webUpcoming === null} />
               <ChartEarnings symbol={symbol} bars={liveBars ?? bars} />
             </div>
           )}
