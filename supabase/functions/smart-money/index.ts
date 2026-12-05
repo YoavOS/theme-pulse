@@ -3,7 +3,7 @@ import { corsHeaders } from "../_shared/cors.ts";
 import { eq, ms, smartKeys, td } from "../_shared/smartSources.ts";
 import {
   parseAnalysts, parseBrief, parseClusters, parseDarkDaily, parseDarkLevels, parseEvents, parseFlowLeaders, parseFundList, parseGamma,
-  parseFamousFunds, parseInsiders, parseIpos, parseMovers, parseOwners, parseScreener, parseSectorFlows, parseShorts, parseSqueeze, parseUnusual, parseVolatility, submissionEvents,
+  parseFamousFunds, parseInsiders, parseIpos, parseMovers, parseOwners, parseScreener, parseSectorFlows, parseShorts, parseSqueeze, parseUnusual, parseVolatility, submissionEvents, type FilingEvent,
 } from "../_shared/smartParse.ts";
 import { nyNow } from "../_shared/usMarketDates.ts";
 import { lastFinishedSession } from "../_shared/fillLogic.ts";
@@ -77,8 +77,31 @@ async function fetchPart(sym: string, part: Part): Promise<unknown | null> {
   }
 }
 
+/** 6-K reports carry no description in EDGAR's list: read the start of the document for its headline
+ *  ("Nu Holdings Ltd. Reports Second Quarter 2026 Financial Results"), so results releases can be found. */
+async function describeForeignFilings(rows: FilingEvent[]) {
+  const todo = rows.filter(row => row.form === "6-K" && !row.text && row.url).slice(0,30);
+  const named: Record<string,string> = { nbsp:" ", amp:"&", quot:'"', apos:"'", lt:"<", gt:">", mdash:"—", ndash:"–", rsquo:"’", lsquo:"‘", rdquo:"”", ldquo:"“", atilde:"ã", eacute:"é", aacute:"á", ccedil:"ç", otilde:"õ", iacute:"í", oacute:"ó", uacute:"ú" };
+  const decode = (t: string) => t.replace(/&#(\d+);/g,(_,n) => { const c = Number(n); return c > 31 && c < 0x10ffff ? String.fromCodePoint(c) : " "; })
+    .replace(/&#x([0-9a-f]+);/gi,(_,n) => String.fromCodePoint(parseInt(n,16))).replace(/&([a-z]+);/gi,(m,n) => named[n.toLowerCase()] ?? " ");
+  const lead = /\b(?:reports?|announces?|launch(?:es)?|completes?|enters?|receives?|appoints?|declares?|prices?)\b/i;
+  const topic = /\b(?:results|acquisition|agreement|approv\w*|offering|dividend|guidance|outlook|license|merger|partnership)\b/i;
+  for (let i = 0; i < todo.length; i += 3) await Promise.all(todo.slice(i,i + 3).map(async row => {
+    const response = await fetch(row.url!,{headers:{"User-Agent":SEC_UA},signal:AbortSignal.timeout(5_000)}).catch(() => null);
+    if (!response?.ok) { await response?.body?.cancel().catch(() => {}); return; }
+    const html = (await response.text().catch(() => "")).slice(0,60_000);
+    const text = decode(html.replace(/<(?:script|style)[\s\S]*?<\/(?:script|style)>/gi," ").replace(/<[^>]+>/g," ")).replace(/\s+/g," ")
+      .replace(/^[\s\S]{0,5000}?(?:Form 40-F|Form 20-F)[^.]{0,200}\./i,"").replace(/SIGNATURES?[\s\S]*$/i,"");
+    // the release's own headline: a short sentence with "reports/announces…" and what it is about
+    const sentences = text.split(/(?<=[.!?])\s+|\s{2,}/).map(x => x.trim()).filter(x => x.length >= 20 && x.length <= 260 && /^[A-Z“"]/.test(x));
+    const pick = sentences.find(x => lead.test(x) && topic.test(x) && !/assurance|auditor|forward-looking|may differ|resolution/i.test(x));
+    if (pick) row.text = pick.slice(0,220);
+  }));
+  return rows;
+}
+
 async function filingHistory(db: SupabaseClient, symbol: string, days: number) {
-  const key = `chart-filing-history:v2:${symbol}:${days}`;
+  const key = `chart-filing-history:v4:${symbol}:${days}`;
   const { data:saved } = await db.from("smart_lists").select("data,fetched_at").eq("key",key).maybeSingle();
   if (saved && Date.now() - Date.parse(saved.fetched_at) < D) return saved.data;
   const cik = await secCik(symbol).catch(() => null);
@@ -113,6 +136,7 @@ async function filingHistory(db: SupabaseClient, symbol: string, days: number) {
     } else await response?.body?.cancel().catch(() => {});
   }
   if (!covered && saved) return { ...saved.data,stale:true };
+  rows = await describeForeignFilings(rows);
   const result = { rows,covered,limited:!!payload?.next_url };
   if (covered) await db.from("smart_lists").upsert({key,data:result,as_of:to,fetched_at:new Date().toISOString()},{onConflict:"key"});
   return result;

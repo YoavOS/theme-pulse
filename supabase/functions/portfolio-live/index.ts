@@ -19,6 +19,9 @@ import { cachedEarnings, issuerCalendarActuals, verifiedEarningsSession, type Re
 import { corsHeaders } from "../_shared/cors.ts";
 import { paceApi, takeApi } from "../_shared/apiBudget.ts";
 import { googleNews } from "../_shared/googleNews.ts";
+import { extractJson, llmFetch } from "../_shared/llm.ts";
+import { newsCatalyst } from "../_shared/chartNewsSignals.ts";
+import { futureEvents, futureHint, type FutureEvent, type FutureKind } from "../_shared/futureEvents.ts";
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
 const FINNHUB_KEY = Deno.env.get("FINNHUB_API_KEY") ?? "";
@@ -170,7 +173,7 @@ async function news(symbol: string, from = day(Date.now() - 10 * 86400_000), to 
 }
 
 async function chartNews(sb: ReturnType<typeof createClient>, symbol: string, company: string, days: number) {
-  const kind = `chart-news-v2:${days}`;
+  const kind = `chart-news-v3:${days}`;
   const {data:saved} = await sb.from("portfolio_cache").select("data,fetched_at").eq("symbol",symbol).eq("kind",kind).maybeSingle();
   if (saved && Date.now() - Date.parse(saved.fetched_at) < 12 * 3600_000) return saved.data;
   const end = Date.parse(nyNow().date), start = end - (days - 1) * 86400_000;
@@ -182,12 +185,14 @@ async function chartNews(sb: ReturnType<typeof createClient>, symbol: string, co
   await pool(ranges,3,async ({from,to}) => {
     const before = day(Date.parse(to)+86400_000);
     const [primary,rss] = await Promise.all([
-      (async () => FINNHUB_KEY && await paceApi("finnhub",false,2_000) ? news(symbol,from,to,65) : null)(),
-      name.length >= 4 ? googleNews(`"${name}" (contract OR partnership OR acquisition OR results OR launch OR guidance) after:${from} before:${before}`) : [],
+      (async () => FINNHUB_KEY && await paceApi("finnhub",false,2_000) ? news(symbol,from,to,1000) : null)(),
+      name.length >= 4 ? googleNews(`"${name}" (results OR contract OR partnership OR acquisition OR launch OR guidance OR FDA OR approval OR upgrade OR downgrade OR offering OR lawsuit OR PDUFA) after:${from} before:${before}`) : [],
     ]);
     if (primary && !primary.note) checked++;
+    // busy stocks have hundreds of articles a month: keep the ones that can be a catalyst or name a coming date
     const items = (primary?.items ?? []).filter(item => {
       if (!item.time || (item.related && !String(item.related).toUpperCase().split(/[,\s]+/).includes(symbol))) return false;
+      if (!newsCatalyst(item.headline) && !futureHint.test(`${item.headline} ${item.summary ?? ""}`)) return false;
       const date = nyNow(new Date(item.time * 1000)).date;
       return date >= from && date <= to;
     });
@@ -208,6 +213,60 @@ async function chartNews(sb: ReturnType<typeof createClient>, symbol: string, co
   if (!items.length && !checked && saved) return { ...saved.data,stale:true };
   const result = { items,from:day(start),to:day(end),checked,total:ranges.length };
   if (checked || items.length) await sb.from("portfolio_cache").upsert({ symbol,kind,data:result,fetched_at:new Date().toISOString() },{onConflict:"symbol,kind"});
+  return result;
+}
+
+const UPCOMING_KINDS: FutureKind[] = ["FDA decision","FDA meeting","Trial data","Earnings","Shareholder vote","Investor day","Deal closing","Lock-up expiry","Other"];
+/** Upcoming dated events for one company from a web search (free AI with Google Search), each with the sentence
+ *  and page it came from. Saved for 3 days; a failed search keeps the last saved list. */
+async function chartUpcoming(sb: ReturnType<typeof createClient>, symbol: string, company: string) {
+  const kind = "upcoming-events-v1";
+  const {data:saved} = await sb.from("portfolio_cache").select("data,fetched_at").eq("symbol",symbol).eq("kind",kind).maybeSingle();
+  const today = nyNow().date;
+  const fresh = (d: {events?: FutureEvent[]}) => ({ ...d, events:(d.events ?? []).filter(e => (e.end ?? e.date) > today) });
+  const savedData = saved?.data as {events: FutureEvent[]; searched?: boolean} | undefined;
+  // a list with the web search in it lasts 3 days; one from headlines only is retried after 12 hours
+  if (saved && Date.now() - Date.parse(saved.fetched_at) < (savedData?.searched ? 3 * 86400_000 : 12 * 3600_000)) return fresh(savedData!);
+  // headlines that name a date ("FDA sets PDUFA date of May 1, 2027") — free, no quota
+  const name = company.replace(/[^\p{L}\p{N} &.-]/gu," ").trim().replace(/(?:[, .]+(?:incorporated|inc|corp|corporation|ltd|limited|plc|class [a-z]|holdings?))+\.?$/i,"");
+  const rss = name.length >= 3 ? (await Promise.all([
+    googleNews(`"${name}" (PDUFA OR "target action date" OR "advisory committee" OR "FDA decision") when:1y`),
+    googleNews(`"${name}" (topline OR readout OR "data expected" OR "expected to close" OR "special meeting" OR "investor day" OR "to report") when:1y`),
+  ])).flat().filter(item => item.time && item.title.toLowerCase().includes(name.toLowerCase().split(" ")[0])) : [];
+  const fromHeadlines = futureEvents(rss.map(item => ({ title:item.title, text:"", source:item.source ?? "News", url:item.url, published:nyNow(new Date(item.time!)).date })), today);
+  const system = [
+    "You list a public company's UPCOMING dated events, using web search.",
+    "Only events after today, and only when a source states the date or window (company press release, SEC filing, FDA, exchange, or a reputable news site). Never guess or estimate a date yourself.",
+    `Kinds: ${UPCOMING_KINDS.join(", ")}. Examples: FDA PDUFA/target action dates, FDA advisory committee meetings, expected clinical trial data, the next earnings date, shareholder meetings or votes, investor/analyst days, expected deal closings, IPO lock-up expiries, index changes (use Other).`,
+    'Return JSON only: {"events":[{"date":"YYYY-MM-DD","end":"YYYY-MM-DD or omit","kind":"...","title":"at most 8 words","quote":"the exact sentence from the source that gives the date","url":"the source page"}]}',
+    "Use date = first day and end = last day when only a month, quarter, half or year part is given (for example first half of 2027: 2027-01-01 to 2027-06-30). Return {\"events\":[]} if nothing is found.",
+  ].join("\n");
+  const r = await llmFetch({ model:"google/gemini-3-flash-preview", temperature:0.1, response_format:{type:"json_object"},
+    messages:[{role:"system",content:system},{role:"user",content:`Company: ${company || symbol} (ticker ${symbol}). Today is ${today}.`}] },
+    { task:"grounded", label:"chart-upcoming", skipLocal:true, budgetMs:30_000 }).catch(() => null);
+  const body = r?.ok ? await r.json().catch(() => null) : null;
+  if (!body || body.provider !== "gemini+search") {
+    const result = { events:fromHeadlines, at:new Date().toISOString(), searched:false };
+    if (fromHeadlines.length || !saved) await sb.from("portfolio_cache").upsert({ symbol,kind,data:result,fetched_at:result.at },{onConflict:"symbol,kind"});
+    return fromHeadlines.length || !saved ? result : { ...fresh(savedData!), stale:true };
+  }
+  const web = ((body.sources ?? []) as {url?: string; title?: string}[]).filter(x => x.url);
+  const limit = day(Date.now() + 550 * 86400_000);
+  const isDay = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && Number.isFinite(Date.parse(v));
+  let raw: any[] = [];
+  try { raw = JSON.parse(extractJson(body.choices?.[0]?.message?.content ?? "{}"))?.events ?? []; } catch { raw = []; }
+  const events: FutureEvent[] = (Array.isArray(raw) ? raw : []).flatMap((e: any) => {
+    if (!isDay(e?.date) || typeof e?.quote !== "string" || e.quote.trim().length < 15) return [];
+    const end = isDay(e.end) && e.end > e.date ? e.end : undefined;
+    if ((end ?? e.date) <= today || e.date > limit) return [];
+    const k = UPCOMING_KINDS.includes(e.kind) ? e.kind as FutureKind : "Other";
+    const url = typeof e.url === "string" && /^https?:\/\//.test(e.url) ? e.url : web[0]?.url;
+    return [{ date:e.date < today ? today : e.date, end, kind:k, title:String(e.title ?? k).slice(0,80), quote:e.quote.trim().slice(0,300),
+      source:"Web search", url, exact:!end, found:today } satisfies FutureEvent];
+  }).slice(0,12);
+  for (const e of fromHeadlines) if (!events.some(x => x.kind === e.kind && Math.abs(Date.parse(x.date) - Date.parse(e.date)) <= 3 * 86400_000)) events.push(e);
+  const result = { events, at:new Date().toISOString(), sources:web.slice(0,6), searched:true };
+  await sb.from("portfolio_cache").upsert({ symbol,kind,data:result,fetched_at:result.at },{onConflict:"symbol,kind"});
   return result;
 }
 
@@ -237,6 +296,12 @@ Deno.serve(async (req) => {
       return json({today,dates:scoreReportDates(rows,issuer,today)});
     }
     const symbols = [...new Set(((body?.symbols ?? []) as unknown[]).map((s) => String(s ?? "").toUpperCase().trim()).filter((s) => /^[A-Z][A-Z0-9.-]{0,9}$/.test(s)))].slice(0, 40);
+    if (body?.action === "chart-upcoming") {
+      const symbol = typeof body.symbol === "string" ? body.symbol.toUpperCase() : "";
+      if (!/^[A-Z][A-Z0-9./-]{0,14}$/.test(symbol)) return json({error:"Valid ticker required"},400);
+      const client = createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+      return json(await chartUpcoming(client,symbol,typeof body.company === "string" ? body.company.slice(0,120) : ""));
+    }
     if (body?.action === "chart-news") {
       const symbol = typeof body.symbol === "string" ? body.symbol.toUpperCase() : "";
       if (!/^[A-Z][A-Z0-9./-]{0,14}$/.test(symbol)) return json({error:"Valid ticker required"},400);
