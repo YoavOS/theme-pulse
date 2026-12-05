@@ -15,7 +15,7 @@ import { ChartPaneResize, useChartPaneSize } from "@/components/chart/ChartPaneR
 import { earningsSummaries } from "@/lib/earningsSummary";
 import { ProChart, type ProLevel, type ProMarker } from "@/components/chart/ProChart";
 import { useChartFilings, WhoIsBehind, WhoStats } from "@/components/stock/WhoIsBehind";
-import { chartCatalysts, isChartCatalyst, mentions } from "@/lib/chartCatalysts";
+import { chartCatalysts, isChartCatalyst, mentions, type ChartCatalyst } from "@/lib/chartCatalysts";
 import { futureEvents, lockupEvent, type FutureEvent } from "../../../supabase/functions/_shared/futureEvents";
 import { UpcomingList } from "./UpcomingList";
 import { CHART_LIST_BUILDERS, CHART_LIST_OPEN, chartListSnapshot, lastCleanEmaList, removeChartList, selectChartList, subscribeChartLists, type ChartList, type ChartListBuilder } from "@/lib/chartLists";
@@ -559,7 +559,7 @@ function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkInd
   const bulkNews = useQuery({ queryKey:["chart-bulk-news-symbol",symbol], queryFn:() => bulkCatalystNews(symbol),
     enabled:bulkIndexed, staleTime:60_000 });
   const filings = useChartFilings(symbol,state === "ready",tab === "story");
-  const catalysts = useMemo(() => {
+  const companyCatalysts = useMemo(() => {
     // the scan's saved sources are read together with today's news, filings and earnings rows (one note per report)
     const raw = !!history?.filings || !!history?.news;
     const current = chartCatalysts([...(news ?? []),...(bulkNews.data ?? []),...(raw ? history?.news ?? [] : [])],
@@ -568,6 +568,40 @@ function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkInd
     const seen = new Set(current.map(event => `${event.date}:${event.title.toLowerCase()}`));
     return [...current,...(history?.events ?? []).filter(event => !seen.has(`${event.date}:${event.title.toLowerCase()}`))];
   },[news,bulkNews.data,filings,earn,history,symbol,row.company,quote?.name]);
+  // ---- big moves without company news: did the industry or the whole market move too, and what was the story? ----
+  const quietDays = useMemo(() => {
+    if (!bars || bars.c.length < 3) return [] as string[];
+    const from = new Date(Date.now() - 183 * 864e5).toISOString().slice(0,10);
+    const has = (d: string) => companyCatalysts.some(c => { const g = (Date.parse(d) - Date.parse(c.date)) / 864e5; return g >= 0 && g <= 3; });
+    const days: { d: string; m: number }[] = [];
+    for (let i = 1; i < bars.c.length; i++) {
+      if (bars.d[i] < from || !(bars.c[i - 1] > 0)) continue;
+      const m = (bars.c[i] / bars.c[i - 1] - 1) * 100, gap = (bars.o[i] / bars.c[i - 1] - 1) * 100;
+      if ((Math.abs(m) >= 4 || Math.abs(gap) >= 3) && !has(bars.d[i])) days.push({ d: bars.d[i], m: Math.max(Math.abs(m), Math.abs(gap)) });
+    }
+    return days.sort((a, b) => b.m - a.m).slice(0, 15).map(x => x.d).sort();
+  }, [bars, companyCatalysts]);
+  const [sectorDays, setSectorDays] = useState<{ symbol: string; days: SectorDay[] } | null>(null);
+  const quietKey = quietDays.join(",");
+  useEffect(() => {
+    if (!quietDays.length || scanning) return;
+    let live = true;
+    const h = window.setTimeout(() => {
+      void supabase.functions.invoke("portfolio-live", { body: { action: "chart-sector-days", symbol, dates: quietDays } })
+        .then(({ data }) => { if (live && Array.isArray(data?.days)) setSectorDays({ symbol, days: data.days }); }).catch(() => {});
+    }, 3500);
+    return () => { live = false; window.clearTimeout(h); };
+  }, [symbol, quietKey, scanning]); // eslint-disable-line react-hooks/exhaustive-deps
+  const catalysts = useMemo(() => {
+    if (sectorDays?.symbol !== symbol) return companyCatalysts;
+    return [...companyCatalysts, ...sectorDays.days.flatMap((x) => sectorEvent(symbol, x))];
+  }, [companyCatalysts, sectorDays, symbol]);
+  // the past catalysts are looked up by themselves once the list rests on a stock (saved for the day)
+  useEffect(() => {
+    if (history && history.to >= nyNow().date) return;
+    const h = window.setTimeout(() => { void findCatalysts(); }, 3000);
+    return () => window.clearTimeout(h);
+  }, [symbol]); // eslint-disable-line react-hooks/exhaustive-deps
   async function findCatalysts() {
     setScanning(true); setScanError(false);
     try { setHistory(await scanCatalystHistory(symbol,row.company ?? quote?.name ?? null,historyRange)); }
@@ -739,4 +773,30 @@ export function withLiveCandle(b: Bars | null, q: { time?: number | null; open?:
     return { d: b.d, o: b.o.map((x, i) => (i === n ? o : x)), h: b.h.map((x, i) => (i === n ? h : x)), l: b.l.map((x, i) => (i === n ? l : x)), c: b.c.map((x, i) => (i === n ? q.price! : x)), v: b.v.map((x, i) => (i === n ? Math.max(x, v) : x)) };
   }
   return { d: [...b.d, d], o: [...b.o, o], h: [...b.h, h], l: [...b.l, l], c: [...b.c, q.price], v: [...b.v, v] };
+}
+
+
+type SectorDay = { date: string; stock: number | null; group: string | null; peers: number | null; peerCount: number; sameWay: number;
+  spy: number | null; qqq: number | null; driver: { title: string; summary: string; url: string | null } | null;
+  headlines: { title: string; url: string; source: string | null; about?: "group" | "market" }[] };
+const signed = (v: number) => `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)}%`;
+/** A note for a day the stock moved with its industry or with the whole market (no company news that day). */
+export function sectorEvent(symbol: string, x: SectorDay): ChartCatalyst[] {
+  if (x.stock == null) return [];
+  const dir = Math.sign(x.stock);
+  const sector = x.peers != null && x.peerCount >= 3 && Math.sign(x.peers) === dir && Math.abs(x.peers) >= Math.max(1.5, Math.abs(x.stock) * 0.3);
+  const market = (x.spy != null && Math.sign(x.spy) === dir && Math.abs(x.spy) >= 1.2) || (x.qqq != null && Math.sign(x.qqq) === dir && Math.abs(x.qqq) >= 1.5);
+  if (!sector && !market) return [];
+  const facts = [`${symbol} ${signed(x.stock)}`,
+    x.peers != null ? `${x.group ?? "industry"} peers ${signed(x.peers)} median (${x.sameWay} of ${x.peerCount} moved the same way)` : null,
+    x.spy != null ? `S&P 500 ${signed(x.spy)}` : null, x.qqq != null ? `Nasdaq-100 ${signed(x.qqq)}` : null].filter(Boolean).join(" · ");
+  const head = x.headlines.find((h) => h.about === (sector ? "group" : "market")) ?? (market ? x.headlines.find((h) => h.about === "market") : undefined);
+  const story = x.driver ?? (head ? { title: head.title, summary: "", url: head.url } : null);
+  return [{
+    date: x.date, kind: sector ? "Sector move" : "Market move", color: sector ? "#c084fc" : "#94a3b8",
+    title: story?.title ?? (sector ? `${x.group ?? "Industry"} stocks ${dir > 0 ? "rose" : "fell"} together (median ${signed(x.peers!)})` : `The whole market ${dir > 0 ? "rose" : "fell"} (S&P 500 ${signed(x.spy ?? 0)}, Nasdaq-100 ${signed(x.qqq ?? 0)})`),
+    detail: [facts, story?.summary].filter(Boolean).join(" — "),
+    source: x.driver ? "Market drivers (Movers page)" : head?.source ?? "Daily prices",
+    url: story?.url ?? undefined, priority: 1,
+  }];
 }

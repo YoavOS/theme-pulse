@@ -7,7 +7,7 @@ import type { FilingEvent } from "../../supabase/functions/_shared/smartParse";
  *  (one report = one note: the earnings figures join their SEC release instead of showing twice). */
 export type CatalystHistory = { from:string; to:string; checked:number; total:number; events:ChartCatalyst[]; filingsLimited?:boolean; stale?:boolean;
   news?:NewsItem[]; filings?:FilingEvent[] };
-const KEY = "chart-catalyst-history-v1";
+const KEY = "chart-catalyst-history-v2"; // v1 saves were read with the old rules
 function history() {
   try { return JSON.parse(localStorage.getItem(KEY) ?? "{}") as Record<string,CatalystHistory>; }
   catch { return {}; }
