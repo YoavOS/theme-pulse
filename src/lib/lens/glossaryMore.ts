@@ -86,7 +86,7 @@ export const NEW_EN: GlossaryEntry[] = [
     why: "A large benefit can make net profit jump without the business improving.",
     read: "If there's a benefit, the filing notes usually say whether it's one-time." },
   { id: "eps", term: "Earnings per share", also: ["EPS", "diluted EPS", "Reported diluted EPS", "earnings per diluted share"],
-    def: "Net profit divided by the number of shares. 'Diluted' also counts options and convertible securities that could become shares.",
+    def: "Net profit divided by the number of shares — profit, not revenue (revenue per share is a different number: revenue ÷ shares). 'Diluted' also counts options and convertible securities that could become shares.",
     why: "It's one share's slice of the profit. Company profit can rise while EPS lags if the share count grows.",
     read: "Compare EPS growth with net profit growth: slower EPS growth points to more shares (dilution); faster points to buybacks.",
     formula: "Net profit for common shareholders ÷ diluted shares" },
