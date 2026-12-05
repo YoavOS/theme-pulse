@@ -12,8 +12,6 @@ import { fundView } from "@/lib/sponsorship";
 import { getStockBars } from "@/lib/stockBars";
 import { openChart } from "@/lib/chart";
 import { ChartPaneResize, useChartPaneSize } from "@/components/chart/ChartPaneResize";
-import { useFundamentalsLens } from "@/hooks/useFundamentalsLens";
-import { fmtPe, peFromLens } from "@/lib/peHistory";
 import { ProChart, type ProLevel, type ProMarker } from "@/components/chart/ProChart";
 import { useChartFilings, WhoIsBehind, WhoStats } from "@/components/stock/WhoIsBehind";
 import { chartCatalysts, isChartCatalyst } from "@/lib/chartCatalysts";
@@ -555,11 +553,6 @@ function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkInd
   const [scanning,setScanning] = useState(false);
   const [scanError,setScanError] = useState(false);
   const [tab, setTab] = useState<"story" | "earnings" | "news">(() => store.raw("cv-tab", "story"));
-  // the company's reports (for P/E), asked for only once the list rests on a stock for a moment
-  const [lensSym, setLensSym] = useState<string | null>(null);
-  useEffect(() => { const h = window.setTimeout(() => setLensSym(symbol), 900); return () => window.clearTimeout(h); }, [symbol]);
-  const { data: lens } = useFundamentalsLens(lensSym);
-  const pe = useMemo(() => (lens?.symbol === symbol ? peFromLens(lens) : null), [lens, symbol]);
   const bulkNews = useQuery({ queryKey:["chart-bulk-news-symbol",symbol], queryFn:() => bulkCatalystNews(symbol),
     enabled:bulkIndexed, staleTime:60_000 });
   const filings = useChartFilings(symbol,state === "ready",tab === "story");
@@ -634,9 +627,6 @@ function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkInd
           </div>
           <MarkStock symbol={symbol} marked={marked} onClick={onMark} shortcut />
           <p className="font-mono"><span className="text-lg">{price != null ? price.toFixed(2) : "—"}</span> <span style={{ color: tone(chg) }}>{pct(chg, 2)}</span></p>
-          {pe && <p className="font-mono text-[12px] text-muted-foreground" title="Price ÷ the last 12 months' earnings per share. Industry: Damodaran's P/E of money-making companies in the industry. Peers: the median of its peer group in the app.">
-            P/E <span className="text-foreground">{pe.current != null ? fmtPe(pe.current) : (pe.points.at(-1)?.eps ?? 1) <= 0 ? "loss" : "—"}</span>
-            {pe.industry != null && <> · industry {fmtPe(pe.industry)}</>}{pe.peers != null && <> · peers {fmtPe(pe.peers)}</>}</p>}
           <div className="ms-auto flex flex-wrap gap-1.5 pb-1">
             {!maximized && <><select aria-label="Catalyst scan history" value={historyRange} onChange={event => setHistoryRange(Number(event.target.value))}
               className="rounded-md border border-border bg-background px-1.5 text-xs">
@@ -661,7 +651,7 @@ function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkInd
             {history.filingsLimited && " · limited filing coverage"}
           </p>)}
         <div className="mt-2 flex min-h-0 flex-1 flex-col rounded-lg border border-border bg-card p-1.5">
-          {state === "ready" && bars ? <ProChart symbol={symbol} daily={liveBars ?? bars} spy={spy} markers={markers} catalysts={catalysts} upcoming={upcoming} levels={dark} compactPanels={compactPanels} maximized={maximized} pe={pe} className="h-full" />
+          {state === "ready" && bars ? <ProChart symbol={symbol} daily={liveBars ?? bars} spy={spy} markers={markers} catalysts={catalysts} upcoming={upcoming} levels={dark} compactPanels={compactPanels} maximized={maximized} className="h-full" />
             : <p className="m-auto flex items-center gap-2 text-sm text-muted-foreground">{state === "none" ? `No daily prices for ${symbol}.` : <><Loader2 size={14} className="animate-spin" />Loading prices…</>}</p>}
         </div>
         {!maximized && <div className="flex items-center gap-3 py-1.5 text-[12px] text-muted-foreground">
@@ -680,7 +670,7 @@ function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkInd
           {tab === "earnings" && (
             <div className="space-y-2 text-[12.5px]">
               {plan ? <p>Next report <b>{plan.date}</b>, {bellText(plan.bell)} — {plan.sessionsLeft <= 0 ? "already in the price" : `${plan.sessionsLeft} session${plan.sessionsLeft === 1 ? "" : "s"} away`}.</p> : <p className="text-muted-foreground">{news === null ? "Loading…" : "No upcoming report date yet."}</p>}
-              <ChartEarnings symbol={symbol} />
+              <ChartEarnings symbol={symbol} bars={liveBars ?? bars} />
             </div>
           )}
           {tab === "news" && (news === null ? <p className="text-sm text-muted-foreground">Loading…</p> : news.length === 0 ? <p className="text-sm text-muted-foreground">No news in the last 10 days.</p>

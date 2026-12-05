@@ -11,7 +11,6 @@ import { ChartPaneResize, useChartPaneSize } from "@/components/chart/ChartPaneR
 import { DrawSettings, DrawToolbar, NO_STATS, dashArray, extRight, isLine, templateFor, type Draw } from "@/components/chart/DrawingSettings";
 import { emaSeries, smaSeries, type Bars } from "@/lib/portfolio/engine";
 import { anchoredVwap, distToSegment, measure, pointAt, pointIndex, projectedSessions, rayEnd, rsLine, sessionOpen, toWeekly, weeklyRs, type ChartPoint } from "@/lib/proChart";
-import { fmtPe, peSeries, usualPe, type PeData } from "@/lib/peHistory";
 import { catalystAnchors, catalystRank, type ChartCatalyst } from "@/lib/chartCatalysts";
 
 /**
@@ -36,9 +35,7 @@ const IND = [
   { key: "e21", label: "21 EMA", color: "#f0a830" },
   { key: "s200", label: "200 SMA", color: "#e0558f" },
 ] as const;
-type IndKey = (typeof IND)[number]["key"] | "rs" | "pe";
-const PE_COLOR = "#e8b04a";
-const PE_REF = { industry: "#e0558f", peers: "#a173e6", usual: "#8a94a6" };
+type IndKey = (typeof IND)[number]["key"] | "rs";
 const RANGES = [["1M", 21], ["3M", 63], ["6M", 126], ["1Y", 252], ["2Y", 504], ["All", 99999]] as const;
 const TIMELINE_HEIGHT = 82;
 const NOTE_GAP = 8;
@@ -79,10 +76,8 @@ function cssColor(expr: string) {
   return c || "#888";
 }
 
-export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming, levels = [], compactPanels = false, maximized = false, className = "", pe }: {
+export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming, levels = [], compactPanels = false, maximized = false, className = "" }: {
   symbol: string; daily: Bars; spy?: Bars | null; markers?: ProMarker[]; catalysts?: ChartCatalyst[]; upcoming?: ProEarnings; levels?: ProLevel[]; compactPanels?: boolean; maximized?: boolean; className?: string;
-  /** Price-to-earnings data: adds a P/E pane (undefined = no P/E button at all; null = still loading or none). */
-  pe?: PeData | null;
 }) {
   // ---- settings ----
   const [choice,setIntervalS] = useState<"D" | "W" | "2H">(() => store.get("pc-interval", "D"));
@@ -93,7 +88,7 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
   const interval = choice === "2H" && !intraday.data ? "D" : choice;
   const isTwoHour = interval === "2H";
   const waitingForBars = choice === "2H" && !intraday.data;
-  const [ind, setInd] = useState<Record<IndKey, boolean>>(() => ({ e9: false, e21: true, s200: true, rs: true, pe: true, ...store.get("pc-ind", {}) }));
+  const [ind, setInd] = useState<Record<IndKey, boolean>>(() => ({ e9: false, e21: true, s200: true, rs: true, ...store.get("pc-ind", {}) }));
   const [log, setLog] = useState<boolean>(() => store.get("pc-log", false));
   const [magnet, setMagnet] = useState<boolean>(() => store.get("pc-magnet", true));
   const [rangeKey] = useState<string>(() => store.get("pc-range", "6M"));
@@ -125,9 +120,6 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
   }), [bars,spy,interval,isTwoHour,intradaySpy.data]);
   const canShowRs = !maximized && ind.rs && series.rs.some((v) => v != null);
   const [rsSize,setRsSize,saveRsSize] = useChartPaneSize("pc-rs-pane-height",compactPanels);
-  const peLine = useMemo(() => (pe ? peSeries(bars.d, bars.c, pe.points) : bars.d.map(() => null)), [pe, bars]);
-  const peUsual = useMemo(() => (isTwoHour ? null : usualPe(bars.d, peLine)), [bars, peLine, isTwoHour]);
-  const hasPe = !maximized && ind.pe && !!pe && peLine.some((v) => v != null);
 
   // ---- drawings ----
   const dkey = `pc-draw-${symbol}${isTwoHour ? "-2h" : ""}`;
@@ -147,7 +139,6 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
   const chartHeight = wrap.current?.clientHeight ?? 640;
   const rsMax = Math.round(chartHeight * 0.55);
   const rsHeight = canShowRs ? Math.min(rsMax,rsSize ?? Math.round(chartHeight * (compactPanels ? 0.10 : 0.17))) : 0;
-  const peHeight = hasPe ? Math.round(chartHeight * (compactPanels ? 0.12 : 0.18)) : 0;
   const mainEl = useRef<HTMLDivElement>(null);
   const rsEl = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
@@ -156,9 +147,6 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
   const vol = useRef<ISeriesApi<"Histogram"> | null>(null);
   const lines = useRef<Record<string, ISeriesApi<"Line">>>({});
   const rsSeries = useRef<ISeriesApi<"Line"> | null>(null);
-  const peEl = useRef<HTMLDivElement>(null);
-  const peSer = useRef<ISeriesApi<"Line"> | null>(null);
-  const peRefLines = useRef<IPriceLine[]>([]);
   const avwapSeries = useRef<Map<string, ISeriesApi<"Line">>>(new Map());
   const priceLines = useRef<IPriceLine[]>([]);
   const [tick, setTick] = useState(0); // re-draw the overlay when the chart moves
@@ -198,15 +186,7 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
       rc.priceScale("right").applyOptions({ scaleMargins: { top: 0.12, bottom: 0.08 } });
       c.timeScale().subscribeVisibleLogicalRangeChange((r) => { if (r) rc!.timeScale().setVisibleLogicalRange(r); });
     }
-    // P/E in its own pane too
-    let pc: IChartApi | null = null;
-    if (peEl.current) {
-      pc = createChart(peEl.current, { ...base, timeScale: { ...base.timeScale, visible: false }, crosshair: { mode: CrosshairMode.Normal, vertLine: { visible: true, labelVisible: false }, horzLine: { visible: false } }, handleScroll: false, handleScale: false, localization: { priceFormatter: (v: number) => `${v.toFixed(0)}x` } });
-      peSer.current = pc.addLineSeries({ color: PE_COLOR, lineWidth: 2, priceLineVisible: false, lastValueVisible: true, crosshairMarkerVisible: false });
-      pc.priceScale("right").applyOptions({ scaleMargins: { top: 0.18, bottom: 0.08 } });
-      c.timeScale().subscribeVisibleLogicalRangeChange((r) => { if (r) pc!.timeScale().setVisibleLogicalRange(r); });
-    }
-    return () => { c.remove(); rc?.remove(); pc?.remove(); chart.current = null; rsChart.current = null; peSer.current = null; peRefLines.current = []; avwapSeries.current.clear(); priceLines.current = []; };
+    return () => { c.remove(); rc?.remove(); chart.current = null; rsChart.current = null; avwapSeries.current.clear(); priceLines.current = []; };
   }, [theme]);
 
   useEffect(() => {
@@ -236,27 +216,10 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
     for (const x of IND) lines.current[x.key].setData(series[x.key].map((v, i) => (v == null ? { time: t[i] } : { time: t[i], value: v })));
     rsSeries.current?.setData([...series.rs.map((v, i) => (v == null ? { time: t[i] } : { time: t[i], value: v })),
       ...futureDates.map(date => ({ time:ts(date) }))]);
-    peSer.current?.setData([...peLine.map((v, i) => (v == null ? { time: t[i] } : { time: t[i], value: v })),
-      ...futureDates.map(date => ({ time:ts(date) }))]);
     const mk = markers.map(m => ({ i:isTwoHour ? bars.d.findIndex(date => date.startsWith(m.date))
       : Math.max(0,pointIndex(bars.d,{t:m.date,p:0})), m })).filter(x => x.i >= 0 && x.i < N).sort((a, b) => a.i - b.i);
     candle.current.setMarkers(mk.map(({ i, m }) => ({ time: t[i], position: "belowBar" as const, color: m.color ?? "#5b8def", shape: "circle" as const, text: m.label })));
-  }, [bars,series,peLine,markers,theme,N,futureDates,isTwoHour]);
-  // P/E reference lines: the industry's usual P/E, the peers' median, and the stock's own 3-year median
-  useEffect(() => {
-    const s = peSer.current; if (!s) return;
-    for (const l of peRefLines.current) s.removePriceLine(l);
-    const refs: [number | null | undefined, string, string, LineStyle][] = [
-      [pe?.industry, "industry", PE_REF.industry, LineStyle.Dashed], [pe?.peers, "peers", PE_REF.peers, LineStyle.Dotted], [peUsual, "its usual", PE_REF.usual, LineStyle.Dashed],
-    ];
-    const vals = refs.map(([v]) => v).filter((v): v is number => v != null && v > 0);
-    // keep the reference lines on screen even when the stock trades far from them
-    s.applyOptions({ autoscaleInfoProvider: (orig: () => { priceRange: { minValue: number; maxValue: number } } | null) => {
-      const r = orig(); if (!r || !vals.length) return r;
-      return { ...r, priceRange: { minValue: Math.min(r.priceRange.minValue, ...vals) * 0.95, maxValue: Math.max(r.priceRange.maxValue, ...vals) * 1.05 } };
-    } });
-    peRefLines.current = refs.filter(([v]) => v != null && v > 0).map(([v, title, color, lineStyle]) => s.createPriceLine({ price: v!, color, lineWidth: 1, lineStyle, axisLabelVisible: true, title }));
-  }, [pe, peUsual, hasPe]);
+  }, [bars,series,markers,theme,N,futureDates,isTwoHour]);
 
   // A fresh stock or interval starts at the right edge with the saved opening range.
   const fit = useCallback((key: string) => {
@@ -602,7 +565,7 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
             {k === "D" ? "Daily" : k === "W" ? "Weekly" : "2H"}</button>)}
         </div>
         <div className="flex flex-wrap gap-1">
-          {[...IND, ...(!maximized ? [{ key:"rs",label:"RS line",color:"#5b8def" } as const] : []), ...(!maximized && pe !== undefined ? [{ key:"pe",label:"P/E",color:PE_COLOR } as const] : [])].map(indicator => {
+          {[...IND, ...(!maximized ? [{ key:"rs",label:"RS line",color:"#5b8def" } as const] : [])].map(indicator => {
             const collapsed = indicator.key === "rs" && canShowRs && rsHeight === 0;
             const active = ind[indicator.key] && !collapsed;
             return <button key={indicator.key} aria-pressed={active} onClick={() => {
@@ -733,16 +696,6 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
             <div ref={rsEl} className="absolute inset-0" />
             <span className="pointer-events-none absolute left-2 top-1 z-[2] text-[10.5px] text-muted-foreground">RS line vs SPY</span>
           </div>
-          <div aria-label="P/E pane" className="relative shrink-0 overflow-hidden border-t border-border/60" style={{ height: peHeight, display: peHeight ? undefined : "none" }}>
-            <div ref={peEl} className="absolute inset-0" />
-            <p className="pointer-events-none absolute left-2 top-1 z-[2] flex flex-wrap gap-x-2.5 text-[10.5px] text-muted-foreground">
-              <span title="Price ÷ earnings per share of the last 12 months that were reported by that day">P/E <span style={{ color: PE_COLOR }}>{fmtPe(peLine[li] ?? null)}</span></span>
-              {pe?.industry != null && <span style={{ color: PE_REF.industry }} title={`Damodaran's ${pe.industryName ?? "industry"} P/E, money-making companies only (January data)`}>industry {fmtPe(pe.industry)}</span>}
-              {pe?.peers != null && <span style={{ color: PE_REF.peers }} title={`Median P/E of ${pe.peerGroup ?? "its peers"} in this app`}>peers {fmtPe(pe.peers)}</span>}
-              {peUsual != null && <span style={{ color: PE_REF.usual }} title="The median of this stock's own P/E over the last 3 years">its usual {fmtPe(peUsual)}</span>}
-            </p>
-          </div>
-          {!maximized && ind.pe && pe && !hasPe && pe.note && <p className="px-2 pt-1 text-[10.5px] text-muted-foreground">P/E: {pe.note}</p>}
           {notesOpen != null && <section data-chart-events aria-label="Chart catalyst details"
             className="mt-1 max-h-[min(24%,10rem)] shrink-0 overflow-y-auto rounded-md border border-border bg-card px-3 pb-2 text-xs">
             <div className="sticky top-0 flex items-center justify-between gap-2 bg-card py-1">
