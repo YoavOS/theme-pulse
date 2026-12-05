@@ -12,6 +12,7 @@ import { fundView } from "@/lib/sponsorship";
 import { getStockBars } from "@/lib/stockBars";
 import { openChart } from "@/lib/chart";
 import { ChartPaneResize, useChartPaneSize } from "@/components/chart/ChartPaneResize";
+import { earningsSummaries } from "@/lib/earningsSummary";
 import { ProChart, type ProLevel, type ProMarker } from "@/components/chart/ProChart";
 import { useChartFilings, WhoIsBehind, WhoStats } from "@/components/stock/WhoIsBehind";
 import { chartCatalysts, isChartCatalyst } from "@/lib/chartCatalysts";
@@ -614,7 +615,8 @@ function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkInd
   const nextDate = plan?.date ?? (row.nextReport && row.nextReport >= today && !earn.some(report => report.date === row.nextReport && hasReportedEarnings(report)) ? row.nextReport : null);
   const upcoming = nextDate && /^\d{4}-\d{2}-\d{2}$/.test(nextDate) && Number.isFinite(Date.parse(nextDate)) && Date.parse(nextDate) - Date.parse(today) < 365 * 864e5
     ? {date:nextDate,timing:plan ? bellText(plan.bell) : "Time unavailable"} : undefined;
-  const markers: ProMarker[] = earn.filter((e) => e.date <= today && hasReportedEarnings(e)).map((e) => ({ date: e.date, label: "E", title: `Earnings ${e.date}` }));
+  const summaries = useMemo(() => earningsSummaries(earn, bars), [earn, bars]);
+  const markers: ProMarker[] = useMemo(() => earn.filter((e) => e.date <= today && hasReportedEarnings(e)).map((e) => ({ date: e.date, label: "E", title: `Earnings ${e.date}`, summary: summaries.get(e.date) })), [earn, today, summaries]);
   const link = "inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[12px] hover:text-primary";
 
   return (
