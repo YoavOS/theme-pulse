@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { catalystAnchors, chartCatalysts, isChartCatalyst } from "./chartCatalysts";
 import type { EarnRow } from "@/lib/portfolio/engine";
+import { newsCatalyst } from "../../supabase/functions/_shared/chartNewsSignals";
 
 describe("candle catalyst notes", () => {
   it("uses the Eastern announcement date and marks releases after an early close", () => {
@@ -74,5 +75,29 @@ describe("catalyst scan results on the chart", () => {
   it("doesn't take meeting or trial results for earnings", () => {
     const other = [{ date: "2026-05-01", category: "issuer_filing", detail: null, text: "Results of annual general meeting voting", url: null, form: "6-K" as const }];
     expect(chartCatalysts([], other, []).filter(isChartCatalyst)).toEqual([]);
+  });
+});
+
+describe("headline categories found missing in the live audit", () => {
+  it.each([
+    ["Stifel Upgrades Staar Surgical to Buy, Raises Price Target to $31", "Analyst"],
+    ["Raymond James Downgrades Carter Bankshares to Market Perform", "Analyst"],
+    ["Wells Fargo Initiates Coverage On Denali Therapeutics with Overweight Rating", "Analyst"],
+    ["Grindr pays £26m to settle UK lawsuit over allegedly sharing users' HIV status", "Legal"],
+    ["Acme Inc. set to join S&P 500", "Index"],
+    ["Hindenburg Research discloses short position in Acme, alleges accounting issues", "Short report"],
+    ["Acme shares plunge after short-seller report from Muddy Waters", "Short report"],
+    ["BKV Corporation Prices Upsized $500 Million Convertible Senior Notes Offering", "Financing"],
+    ["Denali Therapeutics Reports Second Quarter 2026 Financial Results and Business Highlights", "Earnings"],
+  ])("%s → %s", (title, kind) => {
+    expect(newsCatalyst(title)?.label).toBe(kind);
+  });
+  it.each([
+    "Denali Therapeutics to Report Second Quarter 2026 Financial Results on August 6, 2026",
+    "Rosen Law Firm Encourages Acme Investors to Secure Counsel Before Important Deadline in Securities Class Action",
+    "Update: Market Chatter: Nu in Talks to Acquire Monzo",
+    "Proto Labs: Improved Margins, But Durability Of Growth Is A Concern (Upgrade)",
+  ])("not a catalyst: %s", (title) => {
+    expect(newsCatalyst(title)).toBeNull();
   });
 });

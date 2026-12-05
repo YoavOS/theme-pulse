@@ -8,6 +8,7 @@ export const categories = [
   { label: "Leadership", color: "#aeb6cb", match: /\b(?:executive leadership|executive officer|(?:ceo|cfo) (?:steps down|resigns|retires)|appoints?\b.{0,45}\b(?:ceo|cfo))\b/i },
   { label: "Analyst", color: "#9fb3ff", match: /\b(?:upgrades?|downgrades?|upgraded|downgraded|initiates? coverage|initiated (?:at|with)|(?:resumes?|reinstates?) coverage)\b/i },
   { label: "Legal", color: "#e88a7a", match: /\b(?:legal proceedings|litigation|lawsuits?|sues|sued|settles?|settlement|class action|investigation|probe|subpoena|indict(?:ed|ment)|antitrust|injunction|verdict)\b/i },
+  { label: "Short report", color: "#f87171", match: /\b(?:short[- ]sellers?|short report|short position (?:in|on)|(?:hindenburg|muddy waters|citron|spruce point|grizzly research|kerrisdale|culper|fuzzy panda|wolfpack|iceberg research|morpheus research|bleecker street|blue orca|j capital|scorpion capital|viceroy research|gotham city research)\b.{0,60}\b(?:report|short|bet|alleg\w*|accus\w*|target\w*)|(?:report|short|bet|alleg\w*|accus\w*|target\w*)\b.{0,40}\b(?:hindenburg|muddy waters|citron|spruce point|grizzly research|kerrisdale|culper|fuzzy panda|wolfpack|iceberg research|morpheus research|bleecker street|blue orca|j capital|scorpion capital|viceroy research|gotham city research))\b/i },
   { label: "Index", color: "#7fd1c7", match: /\b(?:(?:to join|added to|joins?|joining|will replace|to replace|removed from|deleted from)\b.{0,40}\b(?:s&p (?:500|midcap 400|smallcap 600)|nasdaq-100|nasdaq 100|russell (?:1000|2000|3000)|dow jones industrial))\b/i },
 ] as const;
 export const earnings = { label:"Earnings", color:"#ebba66" } as const;
@@ -23,7 +24,7 @@ const preview = /\b(?:to (?:report|announce|release|host|hold|present|discuss)|w
 const lawFirmAd = /\b(?:law firm|investor alert|shareholder alert|investors? (?:who|with) (?:lost|losses)|deadline|reminds? (?:investors|shareholders)|encourages? (?:investors|shareholders)|on behalf of (?:investors|shareholders)|investigation (?:of|into) (?:possible|potential)|pomerantz|rosen law|levi & korsinsky|bragar|faruqi|gross law|kessler topaz|bernstein liebhard|glancy|schall law|rigrodsky|holzer|kirby mcinerney|bronstein|portnoy|johnson fistel|robbins llp|hagens berman|bleichmar|block & leviton|halper sadeh|ademi|monteverde|wohl & fruchter)\b/i;
 const byLabel = (label: string) => categories.find(c => c.label === label)!;
 /** News order: what the event is, most specific first. */
-const NEWS_ORDER = ["Deal", "Clinical / regulatory", "Index", "Analyst", "Legal", "Earnings", "Guidance", "Financing", "Product", "Contract / partnership", "Leadership"] as const;
+const NEWS_ORDER = ["Short report", "Deal", "Clinical / regulatory", "Index", "Analyst", "Legal", "Earnings", "Guidance", "Financing", "Product", "Contract / partnership", "Leadership"] as const;
 
 const moveRecap = /\b(?:stocks?|shares?|ticker)\b.{0,28}\b(?:snaps?|tracks?|gains?|surges?|soars?|jumps?|rallies|rallied|slides?|plunges?|falls?|rises?|drops?|climbs?|dips?|sinks?|tumbles?|hits?|extends?|rall(?:y|ies)|mov(?:es?|ing)|trad(?:es?|ing)|on the move)\b/i;
 export function newsCatalyst(title: string): (typeof categories)[number] | typeof earnings | null {

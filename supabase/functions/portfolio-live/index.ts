@@ -231,6 +231,77 @@ async function chartNews(sb: ReturnType<typeof createClient>, symbol: string, co
   return result;
 }
 
+type SectorDay = { date: string; stock: number | null; group: string | null; peers: number | null; peerCount: number; sameWay: number;
+  spy: number | null; qqq: number | null; driver: { title: string; summary: string; url: string | null } | null;
+  headlines: { title: string; url: string; source: string | null; about: "group" | "market" }[] };
+/** For days a stock moved a lot without company news: did its industry peers or the whole market move the same way,
+ *  and what was the story that day (the Movers page's saved market drivers, else dated news headlines)?
+ *  Evidence is the saved daily closes of the stock's peers (same sub-industry, else industry), SPY and QQQ. */
+async function chartSectorDays(sb: ReturnType<typeof createClient>, symbol: string, dates: string[]) {
+  const kind = "sector-days-v3";
+  const { data:saved } = await sb.from("portfolio_cache").select("data").eq("symbol",symbol).eq("kind",kind).maybeSingle();
+  const have: Record<string, SectorDay> = (saved?.data as {days?: Record<string, SectorDay>} | undefined)?.days ?? {};
+  const todo = dates.filter(d => !have[d] && d < nyNow().date);
+  if (!todo.length) return { days:dates.map(d => have[d]).filter(Boolean) };
+  const { data:cls } = await sb.from("ticker_classification").select("industry,sub_industry,sector").eq("symbol",symbol).maybeSingle();
+  let peers: string[] = [], group: string | null = null;
+  for (const [col, value] of [["sub_industry", cls?.sub_industry], ["industry", cls?.industry]] as const) {
+    if (!value) continue;
+    const { data } = await sb.from("ticker_classification").select("symbol").eq(col,value).neq("symbol",symbol).limit(80);
+    peers = (data ?? []).map((r: {symbol: string}) => r.symbol);
+    group = value;
+    if (peers.length >= 5) break;
+  }
+  const words = (group ?? "").toLowerCase().split(/[^a-z]+/).filter(w => w.length >= 4 && !["and","other","services","products","equipment"].includes(w));
+  await pool(todo,3,async date => {
+    const from = day(Date.parse(date) - 7 * 86400_000);
+    const symbols = [symbol,"SPY","QQQ",...peers];
+    const rows: {symbol: string; d: string; c: number}[] = [];
+    for (let i = 0; i < symbols.length; i += 25) {
+      const { data } = await sb.from("daily_bars").select("symbol,d,c").in("symbol",symbols.slice(i,i + 25)).gte("d",from).lte("d",date).limit(1000);
+      rows.push(...((data ?? []) as {symbol: string; d: string; c: number}[]));
+    }
+    const move = (s: string) => {
+      const own = rows.filter(r => r.symbol === s).sort((a,b) => a.d.localeCompare(b.d));
+      const k = own.findIndex(r => r.d === date);
+      return k > 0 && own[k - 1].c > 0 ? (own[k].c / own[k - 1].c - 1) * 100 : null;
+    };
+    const stock = move(symbol);
+    const pm = peers.map(move).filter((v): v is number => v != null).sort((a,b) => a - b);
+    const median = pm.length ? pm[Math.floor(pm.length / 2)] : null;
+    const sameWay = stock == null ? 0 : pm.filter(v => Math.sign(v) === Math.sign(stock) && Math.abs(v) >= 1).length;
+    // the Movers page saves the day's market drivers; pick the one about this industry (or the stock)
+    const { data:drv } = await sb.from("smart_lists").select("data").eq("key",`drivers:${date}`).maybeSingle();
+    const items = ((drv?.data as {items?: any[]} | undefined)?.items ?? []);
+    const hit = items.find(it => (it.tickers ?? []).includes(symbol) || words.some(w => `${it.title} ${(it.affects ?? []).join(" ")}`.toLowerCase().includes(w)));
+    const next = day(Date.parse(date) + 2 * 86400_000);
+    // dated searches return plenty of unrelated pieces: keep headlines about the group or the market moving
+    const moving = /\b(?:rall(?:y|ies|ied)|surg\w*|jump\w*|soar\w*|gain\w*|ris(?:e|es|ing)|climb\w*|fall\w*|fell|drop\w*|slid\w*|slide|tumbl\w*|plung\w*|sink\w*|sank|sell-?off|rout|rebound\w*|lead(?:s)? (?:gains|losses)|higher|lower|selloff)\b/i;
+    const noise = /trefis|fair value|\betf\b|options chain|top holdings|dividend|reddit says|buy this|should you|\?|most shorted|price target|valuation/i;
+    const score = (title: string, about: RegExp) => (about.test(title) ? 2 : 0) + (moving.test(title) ? 2 : 0) - (noise.test(title) ? 4 : 0);
+    const groupRe = words.length ? new RegExp(`\\b(?:${words.join("|")})`, "i") : /$^/;
+    const marketRe = /\b(?:stocks?|stock market|wall street|dow|s&p|nasdaq|market)\b/i;
+    // the headline must move the same way the stock did (dated searches also return the next day's wrap)
+    const upWords = /\b(?:rall(?:y|ies|ied)|surg\w*|jump\w*|soar\w*|gain\w*|ris(?:e|es|ing)|climb\w*|higher|rebound\w*|record|lead(?:s)? gains|outperf\w*|spik\w*)\b/i;
+    const downWords = /\b(?:fall\w*|fell|drop\w*|slid\w*|slide|tumbl\w*|plung\w*|sink\w*|sank|sell-?off|selloff|rout|lower|declin\w*|lead(?:s)? losses|retreat\w*|correction|slump\w*|dives?)\b/i;
+    const stockMove = move(symbol);
+    const withMove = (t: string) => stockMove == null ? true : stockMove > 0 ? upWords.test(t) && !downWords.test(t) : downWords.test(t) && !upWords.test(t);
+    const pick = (list: Awaited<ReturnType<typeof googleNews>>, about: RegExp) => list
+      .filter(h => h.time && nyNow(new Date(h.time)).date >= date && nyNow(new Date(h.time)).date <= next && withMove(h.title))
+      .map(h => ({ title:h.title, url:h.url, source:h.source, s:score(h.title,about) })).filter(h => h.s >= 4)
+      .sort((a,b) => b.s - a.s).slice(0,3).map(({s:_s,...h}) => h);
+    const [groupNews, marketNews] = hit ? [[],[]] : await Promise.all([
+      group ? googleNews(`"${group}" stocks after:${date} before:${next}`) : Promise.resolve([]),
+      googleNews(`(stocks OR "stock market" OR "Wall Street") (Dow OR "S&P 500" OR Nasdaq) after:${date} before:${day(Date.parse(date) + 86400_000)}`),
+    ]);
+    const headlines = [...pick(groupNews,groupRe).map(h => ({...h,about:"group"})), ...pick(marketNews,marketRe).map(h => ({...h,about:"market"}))];
+    have[date] = { date, stock, group, peers:median, peerCount:pm.length, sameWay, spy:move("SPY"), qqq:move("QQQ"),
+      driver:hit ? { title:String(hit.title), summary:String(hit.summary ?? ""), url:hit.sources?.[0]?.url ?? null } : null, headlines };
+  });
+  await sb.from("portfolio_cache").upsert({ symbol,kind,data:{days:have},fetched_at:new Date().toISOString() },{onConflict:"symbol,kind"});
+  return { days:dates.map(d => have[d]).filter(Boolean) };
+}
+
 const UPCOMING_KINDS: FutureKind[] = ["FDA decision","FDA meeting","Trial data","Earnings","Shareholder vote","Investor day","Deal closing","Lock-up expiry","Other"];
 /** Upcoming dated events for one company from a web search (free AI with Google Search), each with the sentence
  *  and page it came from. Saved for 3 days; a failed search keeps the last saved list. */
@@ -311,6 +382,13 @@ Deno.serve(async (req) => {
       return json({today,dates:scoreReportDates(rows,issuer,today)});
     }
     const symbols = [...new Set(((body?.symbols ?? []) as unknown[]).map((s) => String(s ?? "").toUpperCase().trim()).filter((s) => /^[A-Z][A-Z0-9.-]{0,9}$/.test(s)))].slice(0, 40);
+    if (body?.action === "chart-sector-days") {
+      const symbol = typeof body.symbol === "string" ? body.symbol.toUpperCase() : "";
+      if (!/^[A-Z][A-Z0-9./-]{0,14}$/.test(symbol)) return json({error:"Valid ticker required"},400);
+      const dates = (Array.isArray(body.dates) ? body.dates : []).filter((d: unknown): d is string => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d)).slice(0,15);
+      const client = createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+      return json(await chartSectorDays(client,symbol,dates));
+    }
     if (body?.action === "chart-upcoming") {
       const symbol = typeof body.symbol === "string" ? body.symbol.toUpperCase() : "";
       if (!/^[A-Z][A-Z0-9./-]{0,14}$/.test(symbol)) return json({error:"Valid ticker required"},400);
