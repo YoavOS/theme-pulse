@@ -3,7 +3,10 @@ import { chartCatalysts, isChartCatalyst, type ChartCatalyst } from "@/lib/chart
 import type { NewsItem } from "@/lib/portfolio/engine";
 import type { FilingEvent } from "../../supabase/functions/_shared/smartParse";
 
-export type CatalystHistory = { from:string; to:string; checked:number; total:number; events:ChartCatalyst[]; filingsLimited?:boolean; stale?:boolean };
+/** `news` and `filings` are the raw sources, so the chart can read them together with its own earnings rows
+ *  (one report = one note: the earnings figures join their SEC release instead of showing twice). */
+export type CatalystHistory = { from:string; to:string; checked:number; total:number; events:ChartCatalyst[]; filingsLimited?:boolean; stale?:boolean;
+  news?:NewsItem[]; filings?:FilingEvent[] };
 const KEY = "chart-catalyst-history-v1";
 function history() {
   try { return JSON.parse(localStorage.getItem(KEY) ?? "{}") as Record<string,CatalystHistory>; }
@@ -25,7 +28,7 @@ export async function scanCatalystHistory(symbol:string,company:string|null,days
   const addDay = (difference:number) => new Date(Date.now() + difference * 864e5).toISOString().slice(0,10);
   const result: CatalystHistory = {
     from:news.data?.from ?? addDay(1-days), to:news.data?.to ?? addDay(0), checked:news.data?.checked ?? 0, total:news.data?.total ?? Math.ceil(days/61),
-    events, filingsLimited:!filings.data?.covered || !!filings.data?.limited, stale:!!(news.data?.stale || filings.data?.stale),
+    events, news:items.filter(item => chartCatalysts([item],[],[]).some(isChartCatalyst)), filings:disclosed.filter(filing => chartCatalysts([],[filing],[]).some(isChartCatalyst)), filingsLimited:!filings.data?.covered || !!filings.data?.limited, stale:!!(news.data?.stale || filings.data?.stale),
   };
   if (result.checked || result.events.length) {
     const previous = history();

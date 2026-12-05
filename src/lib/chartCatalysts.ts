@@ -6,6 +6,8 @@ import { indexOfDate } from "@/lib/proChart";
 import { categories, earnings, newsCatalyst, speculation } from "../../supabase/functions/_shared/chartNewsSignals";
 
 const filingOnly = { label:"Issuer filing", color:"#aeb6cb" } as const;
+/** A results release in a filing's own words ("Third Quarter 2026 Results", "Q3 financial results", "first half results"). */
+const resultsRelease = /\b(?:(?:first|second|third|fourth|q[1-4]|full[- ]year|fiscal(?: year)?|half[- ]year|first half|second half|interim|annual|quarter(?:ly)?)\b.{0,40}\b(?:results|earnings)|\b(?:results|earnings)\b.{0,30}\b(?:quarter|half[- ]year|first half|second half|full[- ]year|fiscal year|q[1-4])|(?:financial|operating) results|results of operations|quarterly earnings)\b/i;
 
 export type ChartCatalyst = {
   date: string; kind: string; color: string; title: string; detail?: string; source: string; url?: string;
@@ -39,11 +41,16 @@ function marketTiming(date: string, mins: number): ChartCatalyst["timing"] {
 
 export function chartCatalysts(news: NewsItem[], filings: FilingEvent[], reports: EarnRow[]): ChartCatalyst[] {
   const events: ChartCatalyst[] = [];
+  // the same filing can arrive from more than one source (recent events and a history scan)
+  const once = new Set<string>();
   for (const filing of filings) {
+    const id = `${filing.date}|${filing.url ?? ""}|${filing.category}|${filing.text ?? ""}`;
+    if (once.has(id)) continue;
+    once.add(id);
     const classification = [filing.category,filing.detail].filter(Boolean).join(" ").replace(/_/g," ");
     const detail = clean(filing.text ?? "");
     const type = categories.find(c => c.match.test(classification) || (filing.form === "6-K" && c.match.test(detail)))
-      ?? (/earnings and performance|results of operations|quarterly earnings/i.test(classification + " " + (filing.form === "6-K" ? detail : "")) &&
+      ?? ((/earnings and performance|results of operations|quarterly earnings/i.test(classification) || (resultsRelease.test(detail) && !/\b(?:meeting|vot(?:e|es|ing)|election|trial|study|topline)\b/i.test(detail))) &&
         !/nav per share/i.test(classification) ? earnings : filing.form ? filingOnly : null);
     if (!type || (type !== filingOnly && speculation.test(detail || classification))) continue;
     const heading = type === filingOnly ? `Form ${filing.form} filed with the SEC` : (filing.detail ?? filing.category).replace(/_/g," ");

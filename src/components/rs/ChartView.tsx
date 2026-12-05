@@ -558,7 +558,11 @@ function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkInd
     enabled:bulkIndexed, staleTime:60_000 });
   const filings = useChartFilings(symbol,state === "ready",tab === "story");
   const catalysts = useMemo(() => {
-    const current = chartCatalysts([...(news ?? []),...(bulkNews.data ?? [])],filings,earn).filter(isChartCatalyst);
+    // the scan's saved sources are read together with today's news, filings and earnings rows (one note per report)
+    const raw = !!history?.filings || !!history?.news;
+    const current = chartCatalysts([...(news ?? []),...(bulkNews.data ?? []),...(raw ? history?.news ?? [] : [])],
+      [...filings,...(raw ? history?.filings ?? [] : [])],earn).filter(isChartCatalyst);
+    if (raw) return current;
     const seen = new Set(current.map(event => `${event.date}:${event.title.toLowerCase()}`));
     return [...current,...(history?.events ?? []).filter(event => !seen.has(`${event.date}:${event.title.toLowerCase()}`))];
   },[news,bulkNews.data,filings,earn,history]);
