@@ -1,4 +1,5 @@
 import type { Bars } from "@/lib/portfolio/engine";
+import { isTradingDay, nextTradingDay, nyNow } from "../../supabase/functions/_shared/usMarketDates";
 
 /**
  * Pure helpers for the chart view (ProChart): weekly bars, anchored VWAP, drawings stored by date,
@@ -6,12 +7,36 @@ import type { Bars } from "@/lib/portfolio/engine";
  */
 
 /** Weekly bars from daily ones; each week is dated by its first trading day (so a date inside the week finds it). */
+function chartWeek(date: string) {
+  const t = new Date(`${date}T12:00:00Z`);
+  return new Date(t.getTime() - ((t.getUTCDay() + 6) % 7) * 864e5).toISOString().slice(0,10);
+}
+
+export function projectedSessions(last: string, until: string, weekly: boolean) {
+  if (!last || !/^\d{4}-\d{2}-\d{2}$/.test(until) || !Number.isFinite(Date.parse(until)) || until <= last) return [];
+  if (Date.parse(until) - Date.parse(last) > 365 * 864e5) return [];
+  const end = isTradingDay(until) ? until : nextTradingDay(until);
+  const dates: string[] = [];
+  let prior = weekly ? chartWeek(last) : last;
+  for (let day = nextTradingDay(last); day <= end; day = nextTradingDay(day)) {
+    const key = weekly ? chartWeek(day) : day;
+    if (key !== prior) dates.push(day);
+    prior = key;
+  }
+  return dates;
+}
+
+/** ISO timestamp of a regular U.S. market open, observing New York daylight saving time. */
+export function sessionOpen(date: string) {
+  const noon = new Date(date + "T12:00:00Z");
+  return new Date(noon.getTime() + (570 - nyNow(noon).mins) * 60_000).toISOString();
+}
+
 export function toWeekly(b: Bars): Bars {
   const out: Bars = { d: [], o: [], h: [], l: [], c: [], v: [] };
   let key = "";
   for (let i = 0; i < b.c.length; i++) {
-    const t = new Date(`${b.d[i]}T12:00:00Z`);
-    const monday = new Date(t.getTime() - ((t.getUTCDay() + 6) % 7) * 864e5).toISOString().slice(0, 10);
+    const monday = chartWeek(b.d[i]);
     if (monday !== key) {
       key = monday;
       out.d.push(b.d[i]); out.o.push(b.o[i]); out.h.push(b.h[i]); out.l.push(b.l[i]); out.c.push(b.c[i]); out.v.push(b.v[i]);

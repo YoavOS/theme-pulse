@@ -1,3 +1,4 @@
+import { ChartListButton } from "@/components/rs/ChartListButton";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, Crown, Download, ExternalLink, LayoutList, Search } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -253,7 +254,7 @@ export default function IndustryLeadersModal({ open, onOpenChange, stocks, isOtc
         )}
 
         {tab === "export" ? (
-          <IndustryExportTab groups={groups.filter((g) => fundBy.has(g.group))} fundBy={fundBy} membersOf={membersOf} rating={rating} savedBy={savedBy} tfRs={tfRs} tfLabel={tfInfo.label} />
+          <IndustryExportTab groups={groups.filter((g) => fundBy.has(g.group))} fundBy={fundBy} membersOf={membersOf} rating={rating} savedBy={savedBy} tfRs={tfRs} tfLabel={tfInfo.label} onOpen={() => onOpenChange(false)} />
         ) : (<>
         {/* Industries tab: filters */}
         <div className="flex flex-wrap items-center gap-3 border-b border-border px-5 py-2 text-xs">
@@ -267,6 +268,7 @@ export default function IndustryLeadersModal({ open, onOpenChange, stocks, isOtc
               </span>
               <label className="flex items-center gap-1.5" title={`Top 25% of industries on ${tfInfo.label} (${leadingCut} of ${industries.length})`}><Checkbox checked={leadingOnly} onCheckedChange={(v) => setLeadingOnly(v === true)} /> Leading industries only</label>
               <label className="flex items-center gap-1.5" title={BUCKET_INFO.confirmed.tip}><Checkbox checked={confirmedOnly} onCheckedChange={(v) => setConfirmedOnly(v === true)} /> Leader is confirmed (RS 80+)</label>
+              <ChartListButton name="Industry leaders" symbols={industries.flatMap(({f}) => f.leaders[0] ? [f.leaders[0].symbol] : [])} onOpen={() => onOpenChange(false)} />
               <button onClick={() => setTab("export")} className="ml-auto inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"><Download size={12} /> Export this order</button>
             </>
           )}

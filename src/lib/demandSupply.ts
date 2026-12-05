@@ -1,4 +1,5 @@
 import type { SmartStock } from "@/lib/whoIsBehind";
+import { adjacentFundQuarters, fundOwnership } from "../../supabase/functions/_shared/smartParse";
 
 /**
  * The "I" and "S" of CAN SLIM, from data the app now has:
@@ -17,13 +18,14 @@ export function demandSupply(s: SmartStock | null, yearShares: (number | null)[]
   const o = s?.parts.owners?.data, sp = s?.sponsorship, sh = s?.parts.shorts?.data;
   // I1 — shares held by funds (falls back to the number of funds when share counts are missing)
   const q = o?.quarters ?? [], last = q.at(-1), prev = q.at(-2);
-  if (o?.sharesChangePct != null) {
+  const consecutive = !!last && !!prev && adjacentFundQuarters(prev.date,last.date);
+  if (o?.sharesChangePct != null && consecutive) {
     const c = o.sharesChangePct, n = last?.funds != null && prev?.funds ? (last.funds / prev.funds - 1) * 100 : null;
-    out.push({ key: "funds-shares", group: "I", label: "Funds hold more of the company than a quarter ago", status: c >= 2 ? "pass" : c <= -2 ? "fail" : "neutral",
-      value: `${c >= 0 ? "+" : "−"}${Math.abs(c).toFixed(1)}% shares held${last?.pctOut != null ? ` (${last.pctOut.toFixed(1)}% of the company)` : ""}${n != null ? ` · funds ${n >= 0 ? "+" : "−"}${Math.abs(n).toFixed(1)}%` : ""}`,
+    out.push({ key: "funds-shares", group: "I", label: "Funds reported more shares than a quarter ago", status: c >= 2 ? "pass" : c <= -2 ? "fail" : "neutral",
+      value: `${c >= 0 ? "+" : "−"}${Math.abs(c).toFixed(1)}% shares held${n != null ? ` · funds ${n >= 0 ? "+" : "−"}${Math.abs(n).toFixed(1)}%` : ""}`,
       why: "O'Neil looked for growing institutional sponsorship. What counts is how many shares funds hold together, not how many funds there are: many small new funds can hide big ones selling." });
   }
-  const ch = last?.funds != null && prev?.funds ? (last.funds / prev.funds - 1) * 100 : sp?.filer_count != null && sp.filer_delta != null && sp.filer_count - sp.filer_delta > 0 ? (sp.filer_delta / (sp.filer_count - sp.filer_delta)) * 100 : null;
+  const ch = consecutive && last?.funds != null && prev?.funds ? (last.funds / prev.funds - 1) * 100 : sp?.filer_count != null && sp.filer_delta != null && sp.filer_count - sp.filer_delta > 0 ? (sp.filer_delta / (sp.filer_count - sp.filer_delta)) * 100 : null;
   const funds = last?.funds ?? sp?.filer_count ?? null;
   if (ch != null && o?.sharesChangePct == null) out.push({ key: "funds-trend", group: "I", label: "More funds own it than a quarter ago", status: ch >= 2 ? "pass" : ch <= -3 ? "fail" : "neutral",
     value: `${ch >= 0 ? "+" : "−"}${Math.abs(ch).toFixed(1)}%${funds != null ? ` (${funds.toLocaleString("en-US")} funds)` : ""}`,
@@ -35,7 +37,7 @@ export function demandSupply(s: SmartStock | null, yearShares: (number | null)[]
       value: `${o.totalBuyers.toLocaleString("en-US")} added · ${o.totalSellers.toLocaleString("en-US")} cut`, why: "Counts every fund that changed its position last quarter." });
   }
   // I3 — owned, not crowded
-  const inst = o?.instPct ?? sp?.inst_own_pct ?? null;
+  const inst = fundOwnership(o,sp?.inst_own_pct);
   if (inst != null) out.push({ key: "owned", group: "I", label: "Owned by funds, but not crowded", status: inst >= 25 && inst <= 90 ? "pass" : inst < 10 ? "fail" : "neutral",
     value: `${Math.round(inst)}% of shares`, why: "Some sponsorship is needed; when nearly every share is already in funds there are few new buyers left, and selling by a few can weigh on it." });
   // S1 — float size (information)

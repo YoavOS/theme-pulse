@@ -1,3 +1,5 @@
+import { getChartTwoHour } from "../_shared/chartTwoHour.ts";
+import { chartBulkNews } from "../_shared/chartBulkNews.ts";
 import { scoreReportDates } from "../_shared/scoreReportDates.ts";
 import { cachedTradyticsCalendar, hasTradytics, tradyticsHistory, tradyticsCalendar, tradyticsData } from "../_shared/tradytics.ts";
 import { mergeReportPairs } from "../_shared/earningsCalendar.ts";
@@ -15,7 +17,8 @@ import { consensusAmounts, type ConsensusAmounts } from "../_shared/earningsCons
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 import { cachedEarnings, issuerCalendarActuals, verifiedEarningsSession, type ReportedQuarter } from "../_shared/earningsFacts.ts";
 import { corsHeaders } from "../_shared/cors.ts";
-import { takeApi } from "../_shared/apiBudget.ts";
+import { paceApi, takeApi } from "../_shared/apiBudget.ts";
+import { googleNews } from "../_shared/googleNews.ts";
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
 const FINNHUB_KEY = Deno.env.get("FINNHUB_API_KEY") ?? "";
@@ -153,22 +156,75 @@ async function equiblesData(symbol: string, path: "guidance" | "analyst-estimate
   return await response.json().catch(() => null);
 }
 
-async function news(symbol: string) {
+async function news(symbol: string, from = day(Date.now() - 10 * 86400_000), to = day(Date.now()), limit = 12) {
   if (!FINNHUB_KEY) return { items: [], note: "no_finnhub_key" };
-  const r = await fetch(`https://finnhub.io/api/v1/company-news?symbol=${encodeURIComponent(symbol)}&from=${day(Date.now() - 10 * 86400_000)}&to=${day(Date.now())}&token=${FINNHUB_KEY}`).catch(() => null);
+  const r = await fetch(`https://finnhub.io/api/v1/company-news?symbol=${encodeURIComponent(symbol)}&from=${from}&to=${to}&token=${FINNHUB_KEY}`,
+    {signal:AbortSignal.timeout(7_000)}).catch(() => null);
   if (!r || !r.ok) { await r?.body?.cancel(); return null; }
   const arr = ((await r.json().catch(() => [])) ?? []) as any[];
   const seen = new Set<string>();
   const items = arr.filter((n) => n?.headline && n?.url).sort((a, b) => (b.datetime ?? 0) - (a.datetime ?? 0))
     .filter((n) => { const k = String(n.headline).toLowerCase().slice(0, 80); if (seen.has(k)) return false; seen.add(k); return true; })
-    .slice(0, 12).map((n) => ({ headline: String(n.headline).slice(0, 300), summary: n.summary ? String(n.summary).slice(0, 400) : null, source: n.source ?? null, url: String(n.url), time: num(n.datetime), related: n.related ?? null }));
+    .slice(0, limit).map((n) => ({ headline: String(n.headline).slice(0, 300), summary: n.summary ? String(n.summary).slice(0, 400) : null, source: n.source ?? null, url: String(n.url), time: num(n.datetime), related: n.related ?? null }));
   return { items };
+}
+
+async function chartNews(sb: ReturnType<typeof createClient>, symbol: string, company: string, days: number) {
+  const kind = `chart-news-v2:${days}`;
+  const {data:saved} = await sb.from("portfolio_cache").select("data,fetched_at").eq("symbol",symbol).eq("kind",kind).maybeSingle();
+  if (saved && Date.now() - Date.parse(saved.fetched_at) < 12 * 3600_000) return saved.data;
+  const end = Date.parse(nyNow().date), start = end - (days - 1) * 86400_000;
+  const ranges: {from:string;to:string}[] = [];
+  for (let at = start; at <= end; at += 61 * 86400_000) ranges.push({ from:day(at),to:day(Math.min(end,at + 60 * 86400_000)) });
+  const name = company.replace(/[^\p{L}\p{N} &.-]/gu," ").trim().replace(/(?:[, .]+(?:incorporated|inc|corp|corporation|ltd|limited|plc|class [a-z]))+\.?$/i,"");
+  const results: NonNullable<Awaited<ReturnType<typeof news>>>["items"] = [];
+  let checked = 0;
+  await pool(ranges,3,async ({from,to}) => {
+    const before = day(Date.parse(to)+86400_000);
+    const [primary,rss] = await Promise.all([
+      (async () => FINNHUB_KEY && await paceApi("finnhub",false,2_000) ? news(symbol,from,to,65) : null)(),
+      name.length >= 4 ? googleNews(`"${name}" (contract OR partnership OR acquisition OR results OR launch OR guidance) after:${from} before:${before}`) : [],
+    ]);
+    if (primary && !primary.note) checked++;
+    const items = (primary?.items ?? []).filter(item => {
+      if (!item.time || (item.related && !String(item.related).toUpperCase().split(/[,\s]+/).includes(symbol))) return false;
+      const date = nyNow(new Date(item.time * 1000)).date;
+      return date >= from && date <= to;
+    });
+    results.push(...items,...rss.flatMap(item => {
+      if (!item.time || !item.title.toLowerCase().includes(name.toLowerCase())) return [];
+      const date = nyNow(new Date(item.time)).date;
+      return date >= from && date <= to ? [{ headline:item.title,summary:null,source:item.source,url:item.url,time:Date.parse(item.time)/1000,related:symbol }] : [];
+    }));
+  });
+  const seen = new Set<string>();
+  const items = results.sort((a,b) => (b.time ?? 0) - (a.time ?? 0)).filter(item => {
+    const key = item.headline.toLowerCase().replace(/[^a-z0-9]/g,"");
+    if (!item.time || seen.has(key)) return false;
+    const published = nyNow(new Date(item.time*1000)).date;
+    if (published < day(start) || published > day(end)) return false;
+    seen.add(key); return true;
+  });
+  if (!items.length && !checked && saved) return { ...saved.data,stale:true };
+  const result = { items,from:day(start),to:day(end),checked,total:ranges.length };
+  if (checked || items.length) await sb.from("portfolio_cache").upsert({ symbol,kind,data:result,fetched_at:new Date().toISOString() },{onConflict:"symbol,kind"});
+  return result;
 }
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   try {
     const body = await req.json().catch(() => ({}));
+    if (body?.action === "chart-bars-2h") {
+      const symbol = typeof body.symbol === "string" ? body.symbol.toUpperCase() : "";
+      if (!/^[A-Z][A-Z0-9.-]{0,14}$/.test(symbol)) return json({error:"Valid ticker required"},400);
+      const db = createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+      return json({ series:await getChartTwoHour(db,symbol) });
+    }
+    if (["chart-bulk-news-status", "chart-bulk-news-start", "chart-bulk-news-tick", "chart-bulk-news-symbol"].includes(body?.action)) {
+      const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+      return json(await chartBulkNews(db, body.action, typeof body.symbol === "string" ? body.symbol.toUpperCase() : undefined));
+    }
     if (body?.action === "score-report-dates") {
       const sb = createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
       const today = nyNow().date;
@@ -181,6 +237,13 @@ Deno.serve(async (req) => {
       return json({today,dates:scoreReportDates(rows,issuer,today)});
     }
     const symbols = [...new Set(((body?.symbols ?? []) as unknown[]).map((s) => String(s ?? "").toUpperCase().trim()).filter((s) => /^[A-Z][A-Z0-9.-]{0,9}$/.test(s)))].slice(0, 40);
+    if (body?.action === "chart-news") {
+      const symbol = typeof body.symbol === "string" ? body.symbol.toUpperCase() : "";
+      if (!/^[A-Z][A-Z0-9./-]{0,14}$/.test(symbol)) return json({error:"Valid ticker required"},400);
+      const days = [183,365,730].includes(body.days) ? Number(body.days) : 365;
+      const client = createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+      return json(await chartNews(client,symbol,typeof body.company === "string" ? body.company.slice(0,120) : "",days));
+    }
     const parts: string[] = Array.isArray(body?.parts) && body.parts.length ? body.parts : ["quotes", "earnings", "news"];
     const force = !!body?.force;
     if (!symbols.length) return json({ quotes: {}, earnings: {}, news: {} });

@@ -1,3 +1,4 @@
+import { ChartListButton } from "@/components/rs/ChartListButton";
 import { useEffect, useMemo, useState } from "react";
 import StageFilterBlock from "@/components/stages/StageFilterBlock";
 import BaseFilterBlock from "@/components/stages/BaseFilterBlock";
@@ -27,7 +28,7 @@ import { useFiftyTwoWeekHighs } from "@/hooks/useFiftyTwoWeekHighs";
 import type { FiftyTwoWeekHigh } from "@/hooks/useFiftyTwoWeekHighs";
 import CandleSummaryBar from "@/components/rs/CandleSummaryBar";
 import { useCuratedThemes } from "@/hooks/useCuratedThemes";
-import { GROUP_MODE_LABEL, groupKeyForIndustry, type GroupMode } from "@/lib/groupColors";
+import { GROUP_MODE_LABEL, sectionForStock, themeBySymbol, type GroupMode } from "@/lib/groupColors";
 import { EXPORT_FORMAT_LABEL, rankedGroups, tvSectionsText, type ExportFormat } from "@/lib/tvSections";
 import {
   useSetupMetrics,
@@ -202,6 +203,7 @@ interface Props {
   onOpenChange: (o: boolean) => void;
   tabId: CustomListTab;
   tabLabel: string;
+  onTabChange?: (tab: CustomListTab) => void;
   stocks: RsStock[];
   ratingMap: Map<string, number | null>;
   getRsForTab: (s: RsStock, t: CustomListTab) => number | null;
@@ -276,11 +278,12 @@ function saveUserProfiles(list: ScannerProfile[]) {
 }
 
 export default function CustomTradingViewListModal({
-  open, onOpenChange, tabId, tabLabel, stocks, ratingMap,
+  open, onOpenChange, tabId, tabLabel, onTabChange, stocks, ratingMap,
   getRsForTab, getReturnField, isOtcSymbol, fundamentalsMap,
   coilScores, coilShortDays, coilLongDays, emaDistances, qqqPctChange, superperfSets,
   nh52wMap,
 }: Props) {
+  const [chartListName,setChartListName] = useState("");
   const [state, setState] = useState<FilterState>({ ...DEFAULT_FILTERS });
   const [superperfFilters, setSuperperfFilters] = useState<Record<"current" | "minervini" | "oneil" | "ryan", boolean>>({ current: false, minervini: false, oneil: false, ryan: false });
   const [sectorSearch, setSectorSearch] = useState<string>("");
@@ -606,11 +609,10 @@ export default function CustomTradingViewListModal({
   const { themes: curatedThemes } = useCuratedThemes();
   const sectionItems = useMemo(() => {
     if (fmt !== "sections") return [];
-    const themeOf = new Map<string, string>();
-    if (groupBy === "theme") for (const t of curatedThemes) for (const sym of t.symbols) if (!themeOf.has(sym.toUpperCase())) themeOf.set(sym.toUpperCase(), t.name);
+    const themeOf = themeBySymbol(groupBy === "theme" ? curatedThemes : []);
     return filtered.map((s) => ({
       symbol: s.symbol,
-      group: groupBy === "theme" ? (themeOf.get(s.symbol.toUpperCase()) ?? "No theme") : groupKeyForIndustry(s.sector, groupBy),
+      group: sectionForStock(s.symbol, s.sector, groupBy, themeOf),
       score: getRsForTab(s, tabId),
     }));
   }, [fmt, groupBy, filtered, curatedThemes, getRsForTab, tabId]);
@@ -652,7 +654,7 @@ export default function CustomTradingViewListModal({
             Create Custom TradingView List · {tabLabel}
           </DialogTitle>
           <DialogDescription className="text-xs">
-            Refine the qualified universe with custom filters before exporting.
+            Refine the qualified universe with custom filters before exporting or opening the chart.
           </DialogDescription>
         </DialogHeader>
 
@@ -1301,9 +1303,17 @@ export default function CustomTradingViewListModal({
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
+          {onTabChange && <label className="text-xs text-muted-foreground">RS period <select value={tabId}
+            onChange={event => onTabChange(event.target.value as CustomListTab)} className="rounded-md border border-border bg-background px-2 py-1.5 text-xs">
+            {(["overall","1d","1w","1m","3m","6m"] as const).map(period => <option key={period} value={period}>{period === "overall" ? "Overall" : period.toUpperCase()}</option>)}
+          </select></label>}
           <button onClick={() => onOpenChange(false)} className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground transition-colors">
             <X size={12} className="mr-1 inline" /> Close
           </button>
+          <input value={chartListName} onChange={event => setChartListName(event.target.value)} aria-label="Chart list name"
+            placeholder="Name this chart list" className="me-auto w-40 rounded-md border border-border bg-background px-2 py-1.5 text-xs" />
+          <ChartListButton name={chartListName.trim() || "RS Alpha custom list"} symbols={symbols}
+            sections={fmt === "sections" ? sections : undefined} onOpen={() => onOpenChange(false)} />
           <button onClick={handleDownload} disabled={symbols.length === 0} className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground transition-colors disabled:opacity-50">
             <Download size={12} /> Download .txt
           </button>

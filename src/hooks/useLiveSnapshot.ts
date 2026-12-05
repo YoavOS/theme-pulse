@@ -165,17 +165,15 @@ export function useLiveSnapshot() {
 
 // ── Live watchlist persisted in localStorage ──
 const LIVE_WATCH_KEY = "live-execution-watchlist-v1";
+export function readLiveWatchlist(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LIVE_WATCH_KEY) ?? "[]");
+    return Array.isArray(raw) ? raw.filter((symbol): symbol is string => typeof symbol === "string") : [];
+  } catch { return []; }
+}
 
 export function useLiveWatchlist() {
-  const [tickers, setTickers] = useState<string[]>(() => {
-    if (typeof window === "undefined") return [];
-    try {
-      const raw = localStorage.getItem(LIVE_WATCH_KEY);
-      return raw ? (JSON.parse(raw) as string[]) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [tickers, setTickers] = useState<string[]>(readLiveWatchlist);
 
   useEffect(() => {
     localStorage.setItem(LIVE_WATCH_KEY, JSON.stringify(tickers));

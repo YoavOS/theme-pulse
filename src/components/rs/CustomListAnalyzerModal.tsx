@@ -1,3 +1,4 @@
+import { ChartListButton } from "@/components/rs/ChartListButton";
 import { useMemo, useRef, useState, useEffect, useCallback } from "react";
 import StageFilterBlock from "@/components/stages/StageFilterBlock";
 import BaseFilterBlock from "@/components/stages/BaseFilterBlock";
@@ -884,6 +885,9 @@ export default function CustomListAnalyzerModal({
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button onClick={handleReset} className="rounded-md border border-border px-3 py-1.5 text-xs hover:bg-accent">← Edit list</button>
+                <ChartListButton name="Imported and analyzed list" symbols={exportSymbols}
+                  sections={fmt === "sections" ? sections.map(group => ({ name:group.name,symbols:group.stocks.map(stock => stock.symbol) })) : undefined}
+                  onOpen={() => onOpenChange(false)} />
                 <button onClick={handleCopy} className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs hover:bg-accent"><Copy size={12} /> Copy</button>
                 <button onClick={handleDownload} className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs hover:bg-accent"><Download size={12} /> .txt</button>
                 <button onClick={handleOpenTV} className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90"><ExternalLink size={12} /> Open in TradingView</button>

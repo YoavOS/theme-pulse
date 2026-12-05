@@ -7,7 +7,7 @@ export interface CuratedTheme {
   symbols: string[]; // upper-case
 }
 
-export function useCuratedThemes() {
+export function useCuratedThemes(enabled = true) {
   const [themes, setThemes] = useState<CuratedTheme[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -36,7 +36,7 @@ export function useCuratedThemes() {
     }
   }, []);
 
-  useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => { if (enabled) void reload(); }, [enabled, reload]);
 
   return { themes, loading, reload };
 }

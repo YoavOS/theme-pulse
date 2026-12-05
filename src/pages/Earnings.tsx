@@ -1,3 +1,4 @@
+import { useOpenChartList } from "@/components/rs/ChartListButton";
 import { CalendarFinancialPreviews, EarningsLogoPreview } from "@/components/earnings/EarningsLogoPreview";
 import type { QuarterReport } from "@/lib/quarterConsensus";
 import { useEffect, useMemo, useState, useCallback, useRef } from "react";
@@ -113,6 +114,7 @@ const matchesTime = (t: TodayRow["reportTime"], f: TimeFilter) => f === "all" ||
 type Scope = "qualified" | "all";
 
 export default function Earnings() {
+  const openChartList = useOpenChartList();
   // shared filters
   const [scope, setScope] = useState<Scope>("all");
   const [minMcap, setMinMcap] = useState<number>(0);
@@ -319,6 +321,9 @@ export default function Earnings() {
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
+                  <DropdownMenuItem onSelect={() => openChartList("Earnings calendar",exportDates.map(date => ({
+                    name:date,symbols:filteredToday.filter(row => row.date === date).map(row => row.symbol),
+                  })))}>View visible reports in Chart View</DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => exportCalendar()}>
                     <Download size={13} className="mr-2" /> All visible reports
                   </DropdownMenuItem>

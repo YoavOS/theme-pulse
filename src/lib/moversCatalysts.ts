@@ -1,5 +1,10 @@
 import { useSyncExternalStore } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import type { StageFilterMode } from "@/lib/stageAnalysis";
+import { nyNow } from "../../supabase/functions/_shared/usMarketDates";
+import type { WeekendNews, WeekendRecap, WeekendWindow, WeeklyMoveNews } from "../../supabase/functions/_shared/moversWeekend";
+import type { CatalystImpact, StockNews, StockNewsBrief } from "../../supabase/functions/_shared/moversStockNews";
+import type { DriverBrief } from "../../supabase/functions/_shared/moversDriverBrief";
 
 export type MoverSession = "pre" | "regular" | "post";
 export type CatType = "EARNINGS" | "GUIDANCE" | "ANALYST" | "DEAL" | "INDEX" | "FDA" | "OFFERING" | "PRODUCT" | "SECTOR" | "MACRO" | "NO NEWS";
@@ -15,7 +20,7 @@ export interface LiveQ { pre: number | null; regular: number | null; post: numbe
 export interface MoversDay { date: string; updatedAt: string | null; sessions: Record<MoverSession, MoverRow[]> }
 export interface Driver { title: string; summary: string; tone: "positive" | "negative" | "mixed"; affects: string[]; tickers: string[]; sources: Source[] }
 export interface Drivers { date: string; at: string; items: Driver[] }
-export interface MoversReply { ok: boolean; day: MoversDay; drivers?: Drivers | null; days: string[]; today: string; live: MoverSession | null; note?: string | null; error?: string }
+export interface MoversReply { ok: boolean; weekend?: WeekendWindow | null; day: MoversDay; drivers?: Drivers | null; days: string[]; today: string; live: MoverSession | null; note?: string | null; error?: string }
 export interface RipplePeer { symbol: string; name: string | null; links: string[]; now: number | null; reports: number; sameWay: number; avgSameWay: number | null; dots: ("+" | "-")[] }
 export interface Ripple { date: string; at: string; symbol: string; industry: string | null; reports: number; peers: RipplePeer[]; path: { main: number[]; peers: number[]; n: number } }
 
@@ -29,6 +34,20 @@ export const moversGet = (date?: string) => call<MoversReply>({ action: "get", d
 export const moversRefresh = (minCap: number) => call<MoversReply>({ action: "refresh", minCap });
 export const moversWrite = (date: string) => call<{ ok: boolean; day: MoversDay; left: number }>({ action: "write", date });
 export const moversDrivers = (force = false) => call<{ ok: boolean; drivers: Drivers | null }>({ action: "drivers", force });
+export const moversDriverBrief = (date: string, title: string) =>
+  call<{ ok: boolean; brief: DriverBrief | null }>({ action: "driver-brief", date, title }).then(result => result.brief);
+export const moversStockNews = (date: string, symbol: string) =>
+  call<{ news: StockNews | null }>({ action: "stock-news", date, symbol }).then(result => result.news);
+export const moversStockNewsBrief = (date: string, symbol: string, session?: MoverSession) =>
+  call<{ brief: StockNewsBrief | null }>({ action: "stock-news-brief", date, symbol, session }).then(result => result.brief);
+export const moversCatalystImpact = (date: string, symbol: string, title: string) =>
+  call<{ impact: CatalystImpact | null }>({ action: "stock-catalyst-impact", date, symbol, title }).then(result => result.impact);
+export const moversWeekendRecap = () => call<{ recap: WeekendRecap | null }>({ action: "weekend-recap" }).then(result => result.recap);
+export const moversWeekendMoveHeadlines = (date: string) =>
+  call<{ headlines: Record<string, { summary: string; source: Source } | null> }>({ action: "weekend-move-headlines", date }).then(result => result.headlines);
+export const moversWeekendMoveNews = (date: string, symbol: string) =>
+  call<{ news: WeeklyMoveNews }>({ action: "weekend-move-news", date, symbol }).then(result => result.news);
+export const moversWeekendNews = (force = false) => call<{ news: WeekendNews | null }>({ action: "weekend-news", force }).then(result => result.news);
 export const moversLive = (symbols: string[]) => call<{ ok: boolean; at: string; quotes: Record<string, LiveQ> }>({ action: "live", symbols });
 export const moversRipple = (symbol: string) => call<{ ok: boolean; ripple: Ripple }>({ action: "ripple", symbol });
 
@@ -65,7 +84,12 @@ let started = false;
 let ticking = false;
 async function tick() {
   const r = state.res;
-  if (ticking || !watchers || !r || r.day.date !== r.today || document.hidden) return;
+  if (!watchers || !r || document.hidden || state.loading || state.refreshing) return;
+  if (r.today !== nyNow().date) {
+    void movers.open();
+    return;
+  }
+  if (ticking || r.day.date !== r.today) return;
   const syms = [...new Set(allSessions(r.day).map((x) => x.symbol))].slice(0, 200);
   if (!syms.length) return;
   ticking = true;
@@ -90,7 +114,7 @@ async function writeAll(date: string) {
 async function loadDrivers(force = false) {
   if (state.driversLoading) return;
   set({ driversLoading: true });
-  try { const r = await moversDrivers(force); if (state.res && r.drivers) set({ res: { ...state.res, drivers: r.drivers } }); }
+  try { const r = await moversDrivers(force); if (state.res && r.drivers?.date === state.res.day.date) set({ res: { ...state.res, drivers: r.drivers } }); }
   catch { /* keep what we have */ } finally { set({ driversLoading: false }); }
 }
 
@@ -110,20 +134,20 @@ export const movers = {
     } catch (e) { set({ loading: false, err: e instanceof Error ? e.message : String(e) }); }
   },
   async refresh(minCap = readPrefs().minCap) {
-    if (state.refreshing) return;
+    if (state.refreshing || state.res?.weekend) return;
     set({ refreshing: true, err: null });
     try {
       // market-wide drivers first, so the catalyst writer can name them
       await loadDrivers();
       const r = await moversRefresh(minCap);
-      set({ res: { ...r, drivers: r.drivers ?? state.res?.drivers ?? null }, note: r.note ?? null });
+      set({ res: { ...r, drivers: r.drivers ?? (state.res?.drivers?.date === r.day.date ? state.res.drivers : null) }, note: r.note ?? null });
       void tick();
       void writeAll(r.day.date);
     } catch (e) { set({ err: e instanceof Error ? e.message : String(e) }); }
     finally { set({ refreshing: false }); }
   },
-  drivers: () => loadDrivers(true),
-  ensure() { if (!started) { started = true; void movers.open(); } },
+  drivers: () => state.res?.weekend ? undefined : loadDrivers(true),
+  ensure() { if (!started || (!state.res && !state.loading)) { started = true; void movers.open(); } },
   /** Keep the moves live: every few seconds, only the prices of the stocks on the list (today only). Returns a stop function. */
   watch(everyMs = 5000) {
     watchers++;
@@ -136,8 +160,12 @@ export function useMovers() {
 }
 
 // ---------------- options (per viewer) ----------------
-export type Prefs = { minCap: number; minMove: number; dir: "both" | "up" | "down"; withCatalyst: boolean; myList: boolean; dense: boolean; sections: "none" | "group" | "type" | "direction" | "session" };
-export const DEFAULT_PREFS: Prefs = { minCap: 1e9, minMove: 3, dir: "both", withCatalyst: false, myList: false, dense: true, sections: "none" };
+export const DEFAULT_RS_FILTERS = {
+  minRating: 0, minAdr: 0, minDollarVolumeMillions: 0, acceleratingRs: false,
+  stage: "any" as StageFilterMode, minStageConfidence: 0, withinHighPct: 0,
+};
+export type Prefs = typeof DEFAULT_RS_FILTERS & { minCap: number; minMove: number; dir: "both" | "up" | "down"; withCatalyst: boolean; myList: boolean; dense: boolean; groupStrongFirst: boolean; sections: "none" | "group" | "type" | "direction" | "session" };
+export const DEFAULT_PREFS: Prefs = { ...DEFAULT_RS_FILTERS, minCap: 1e9, minMove: 3, dir: "both", withCatalyst: false, myList: false, dense: true, groupStrongFirst: true, sections: "none" };
 const PREFS = "tp.movers.prefs";
 export const readPrefs = (): Prefs => { try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem(PREFS) ?? "{}") }; } catch { return DEFAULT_PREFS; } };
 export const savePrefs = (p: Prefs) => { try { localStorage.setItem(PREFS, JSON.stringify(p)); } catch { /* private mode */ } };

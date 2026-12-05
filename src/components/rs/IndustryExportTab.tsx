@@ -1,3 +1,4 @@
+import { ChartListButton } from "@/components/rs/ChartListButton";
 import { useEffect, useMemo, useState } from "react";
 import { Copy, Download } from "lucide-react";
 import { toast } from "sonner";
@@ -30,7 +31,7 @@ const DEFAULTS: Settings = { topGroups: 20, perGroup: 5, sort: "fund", dropNoDat
 const KEY = "industry-export-v1";
 const ALL = 0;
 
-export default function IndustryExportTab({ groups, fundBy, membersOf, rating, savedBy, tfRs, tfLabel }: {
+export default function IndustryExportTab({ groups, fundBy, membersOf, rating, savedBy, tfRs, tfLabel, onOpen }: {
   groups: GroupRank[];                       // already in display order (strongest first)
   fundBy: Map<string, IndustrySummary>;
   membersOf: (group: string) => string[];    // upper-case symbols
@@ -38,6 +39,7 @@ export default function IndustryExportTab({ groups, fundBy, membersOf, rating, s
   savedBy: Map<string, SavedRow>;
   tfRs: (sym: string) => number | null;
   tfLabel: string;
+  onOpen?: () => void;
 }) {
   const [st, setSt] = useState<Settings>(() => { try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) ?? "{}") }; } catch { return DEFAULTS; } });
   useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch { /* ignore */ } }, [st]);
@@ -65,6 +67,7 @@ export default function IndustryExportTab({ groups, fundBy, membersOf, rating, s
     }).filter((s) => s.stocks.length > 0);
   }, [groups, fundBy, membersOf, rating, savedBy, tfRs, st]);
 
+  const chartSections = sections.map(section => ({ name:section.g.group,symbols:section.stocks.map(stock => stock.sym) }));
   const out = useMemo(() => buildTvText(sections.map((s) => ({
     name: st.headerInfo ? tvSectionHeader(s.g.rank, withGroupStage(s.g.group, undefined, 999), `${tfLabel} ${s.g.pct}`) : withGroupStage(s.g.group),
     symbols: s.stocks.map((x) => x.sym),
@@ -147,6 +150,7 @@ export default function IndustryExportTab({ groups, fundBy, membersOf, rating, s
         <button onClick={() => setShowText((v) => !v)} className="text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">{showText ? "Show preview" : "Show file text"}</button>
         <span className="ml-auto flex gap-2">
           <button onClick={copy} disabled={!out.symbols} className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 hover:bg-accent disabled:opacity-40"><Copy size={12} /> Copy</button>
+          <ChartListButton name="Ranked industries" sections={chartSections} onOpen={onOpen} />
           <button onClick={download} disabled={!out.symbols} className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-40"><Download size={12} /> Download .txt</button>
         </span>
         <p className="basis-full text-[11px] leading-snug text-muted-foreground">

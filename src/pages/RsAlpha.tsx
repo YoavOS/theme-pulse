@@ -1,6 +1,8 @@
 import { lazyPage } from "@/lib/lazyPage";
 import { useState, useMemo, useEffect, useCallback, useRef, Suspense, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
+import { CHART_LIST_OPEN, type ChartListBuilder } from "@/lib/chartLists";
+import { ChartListButton } from "@/components/rs/ChartListButton";
 import { ArrowLeft, RefreshCw, Loader2, Info, ChevronDown, ChevronUp, ArrowUpDown, Filter, Hammer, Pause, Play, RotateCcw, Download, Settings2, PieChart as PieChartIcon, Database, BarChart3, Trophy, Crown, TrendingUp } from "lucide-react";
 import { toast } from "sonner";
 import { useRsAlpha, RsStock, RS_FILTER_THRESHOLDS } from "@/hooks/useRsAlpha";
@@ -277,7 +279,18 @@ export default function RsAlpha() {
   // Days-ago cutoff for the chosen window (see hlWindowDays).
   const nh52wWindowDays = useMemo(() => hlWindowDays(hlRange), [hlRange]);
 
-  const [chartView, setChartViewState] = useState<boolean>(() => { try { return localStorage.getItem("rs-chart-view") === "1"; } catch { return false; } });
+  const location = useLocation();
+  const [chartView, setChartViewState] = useState<boolean>(() => { try { return localStorage.getItem("rs-chart-view") === "1" || location.state?.openChartList === true; } catch { return !!location.state?.openChartList; } });
+  useEffect(() => {
+    const open = () => setChartViewState(true);
+    window.addEventListener(CHART_LIST_OPEN,open);
+    return () => window.removeEventListener(CHART_LIST_OPEN,open);
+  },[]);
+  const openChartBuilder = (builder: ChartListBuilder) => {
+    const actions = { custom:setCustomListOpen, ema:setClean21EmaOpen, import:setAnalyzerOpen, superperformance:setSuperperfScanOpen,
+      leaders:setLeadersOpen, industry:setIndustryLeadersOpen, sectors:setSectorDistOpen, themes:setThemeDistOpen };
+    actions[builder](true);
+  };
   const setChartViewOn = (v: boolean) => { setChartViewState(v); try { localStorage.setItem("rs-chart-view", v ? "1" : "0"); } catch { /* ignore */ } };
 
   const { highsMap: nh52wMap, loading: nh52wLoading } = useFiftyTwoWeekHighs(
@@ -580,7 +593,8 @@ export default function RsAlpha() {
 
   return (
     <div className="flex min-h-screen">
-    {chartView && stocks.length > 0 && <ChartView stocks={stocks} nhDays={nhDaysMap} onExit={() => setChartViewOn(false)} />}
+    {chartView && <ChartView stocks={stocks} overallRs={overallRsForExport} nhDays={nhDaysMap} highLowStocks={hlStocks} highLowRange={hlRange}
+      onOpenBuilder={openChartBuilder} onExit={() => setChartViewOn(false)} />}
     <div className="min-w-0 flex-1">
       <header className="z-30 border-b border-border bg-background/80 backdrop-blur-md md:sticky md:top-0">
         <div className="container flex flex-wrap items-center justify-between gap-y-2 py-3">
@@ -1054,6 +1068,8 @@ export default function RsAlpha() {
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  <ChartListButton name={`RS Alpha · ${TABS.find(tab => tab.id === activeTab)?.label ?? activeTab}`}
+                    symbols={sortedStocks.map(stock => stock.symbol)} sections={exFmt === "sections" ? rankedGroups(exportItems()) : undefined} />
                   <button
                     onClick={() => {
                       const symbols = sortedStocks.map(s => s.symbol);
@@ -1301,6 +1317,7 @@ export default function RsAlpha() {
       <DeferredDialog open={customListOpen}><CustomTradingViewListModal
         open={customListOpen}
         onOpenChange={setCustomListOpen}
+        onTabChange={setActiveTab}
         tabId={activeTab}
         tabLabel={`${TABS.find(t => t.id === activeTab)?.label ?? ""} Best RS`}
         stocks={sortedStocks}

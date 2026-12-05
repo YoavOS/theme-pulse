@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { ArrowDown, ArrowUp, BarChart3, Briefcase, ChevronDown, ExternalLink, GraduationCap, Loader2, PanelLeft, PanelRight, Search, Settings2, Star, Table2, Trophy, X } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowDown, ArrowUp, BarChart3, Briefcase, Building2, ChevronDown, Cpu, Database, Factory, Fuel, Gem, HeartPulse, Landmark, Layers, Radio, ShoppingBag, Zap, ExternalLink, GraduationCap, Loader2, Maximize2, Minimize2, PanelLeft, PanelRight, Search, Settings2, Star, Table2, Trophy, X } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import type { RsStock } from "@/hooks/useRsAlpha";
 import { useStockStages } from "@/hooks/useStockStages";
@@ -10,16 +11,32 @@ import { useInsiderBuys } from "@/hooks/useInsiderBuys";
 import { fundView } from "@/lib/sponsorship";
 import { getStockBars } from "@/lib/stockBars";
 import { openChart } from "@/lib/chart";
+import { ChartPaneResize, useChartPaneSize } from "@/components/chart/ChartPaneResize";
+import { useFundamentalsLens } from "@/hooks/useFundamentalsLens";
+import { fmtPe, peFromLens } from "@/lib/peHistory";
 import { ProChart, type ProLevel, type ProMarker } from "@/components/chart/ProChart";
-import { WhoIsBehind, WhoStats } from "@/components/stock/WhoIsBehind";
+import { useChartFilings, WhoIsBehind, WhoStats } from "@/components/stock/WhoIsBehind";
+import { chartCatalysts, isChartCatalyst } from "@/lib/chartCatalysts";
+import { CHART_LIST_BUILDERS, CHART_LIST_OPEN, chartListSnapshot, lastCleanEmaList, removeChartList, selectChartList, subscribeChartLists, type ChartList, type ChartListBuilder } from "@/lib/chartLists";
+import { useOpenChartList } from "./ChartListButton";
+import { useCuratedThemes } from "@/hooks/useCuratedThemes";
+import { readLiveWatchlist } from "@/hooks/useLiveSnapshot";
+import { hlWindowDays, type HlStock, type HlWindow } from "./HighsLowsPanel";
+import { EarningsCompanyLogo } from "@/components/earnings/EarningsCompanyLogo";
+import ChartEarnings from "./ChartEarnings";
+import { bulkCatalystNews, bulkCatalystStatus, readCatalystHistory, scanCatalystHistory, type CatalystHistory } from "@/lib/chartCatalystHistory";
+import { nyNow } from "../../../supabase/functions/_shared/usMarketDates";
 import { CHART } from "@/components/lens/QuarterlyChart";
 import { backedLeaders, signalsBySymbol, type SmartLists } from "@/lib/smartMoney";
-import { bellText, hasReportedEarnings, nextEarnings, pastReports, technicals, type Bars, type EarnRow, type NewsItem, type Quote } from "@/lib/portfolio/engine";
-import { DEFAULTS, SOURCES, activeChips, applySettings, cleared, ratingsFor, type ListSettings, type Period, type SourceKey, type ViewRow, type ViewStock } from "@/lib/chartViewLists";
+import { bellText, hasReportedEarnings, nextEarnings, type Bars, type EarnRow, type NewsItem, type Quote } from "@/lib/portfolio/engine";
+import { DEFAULTS, SOURCES, activeChips, applySettings, cleared, ratingsFor, sectionRows, type ListSettings, type SectionMode, type Period, type SourceKey, type ViewRow, type ViewStock } from "@/lib/chartViewLists";
+import { colorForGroup, GROUP_MODE_LABEL, themeBySymbol, type GroupMode } from "@/lib/groupColors";
+import { classifyIndustry } from "@/lib/sectorTaxonomy";
+
 
 /**
  * RS Alpha "Chart view": a list on one side, the chart and what we know about the stock beside it.
- * ↑/↓ move through the list (Shift+↓ next industry), Enter opens the full chart, T opens TradingView.
+ * Up/down or D moves through the list, A twice toggles the current stock’s mark. Enter opens the full chart.
  * The list comes from a source (RS Alpha, Leaders shortlist, Industry leaders, 52-week highs, smart-money
  * lists, portfolio) with its own settings; a combination can be saved as a setup.
  * While moving through a list nothing paid is fetched: fund/insider/short data shows what is saved,
@@ -32,7 +49,40 @@ const PERIODS: Period[] = ["overall", "1d", "1w", "1m", "3m", "6m"];
 const rsOf = (s: RsStock, p: Period) => (p === "1d" ? s.rs1d : p === "1w" ? s.rs1w : p === "1m" ? s.rs1m : p === "3m" ? s.rs3m : p === "6m" ? s.rs6m : s.rsOverall);
 interface Setup { name: string; source: SourceKey; settings: ListSettings }
 
-export default function ChartView({ stocks, nhDays, onExit }: { stocks: RsStock[]; nhDays: Map<string, number | null>; onExit: () => void }) {
+const SECTION_MODES: GroupMode[] = ["industry", "subIndustry", "sector", "theme"];
+const sectorIcons = {
+  "Information Technology": Cpu, "Health Care": HeartPulse, "Energy": Fuel, "Industrials": Factory,
+  "Financials": Landmark, "Real Estate": Building2, "Materials": Gem, "Communication Services": Radio,
+  "Consumer Discretionary": ShoppingBag, "Consumer Staples": ShoppingBag, "Utilities": Zap,
+};
+
+function SectionPicker({ value, onChange, original = false }: { value: SectionMode; onChange: (mode: SectionMode) => void; original?: boolean }) {
+  return <select aria-label="Sections by" value={value} onChange={event => onChange(event.target.value as SectionMode)}
+    className="min-w-0 rounded border border-border bg-background px-1 py-0.5 text-[11px] text-foreground">
+    {original && <option value="original">As saved</option>}
+    <option value="none">None</option>
+    {SECTION_MODES.map(mode => <option value={mode} key={mode}>{GROUP_MODE_LABEL[mode]}</option>)}
+  </select>;
+}
+
+function SectionTitle({ name, mode, raw }: { name: string; mode: SectionMode; raw: string | null }) {
+  const sector = classifyIndustry(name).sector;
+  const mapped = sectorIcons[sector as keyof typeof sectorIcons];
+  const fromStock = classifyIndustry(raw).sector;
+  const iconFromName = /\b(?:semiconductor|chip|software|cyber|artificial intelligence|AI)\b/i.test(name) ? Cpu
+    : /\b(?:biotech|pharma|health|medical)\b/i.test(name) ? HeartPulse : undefined;
+  const Icon = mapped ?? iconFromName ?? (mode === "theme" ? Layers : sectorIcons[fromStock as keyof typeof sectorIcons] ?? Layers);
+  const color = colorForGroup(name, mode === "none" || mode === "original" ? "theme" : mode);
+  return <p className="sticky top-0 z-[1] flex items-center gap-1.5 bg-background/95 px-2.5 pb-0.5 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground">
+    <Icon size={12} aria-hidden="true" className="shrink-0" style={{ color }} />
+    <span className="truncate" title={name}>{name}</span>
+  </p>;
+}
+
+export default function ChartView({ stocks, overallRs, nhDays, highLowStocks, highLowRange, onExit, onOpenBuilder }: {
+  stocks: RsStock[]; overallRs: (stock: RsStock) => number | null; nhDays: Map<string, number | null>; highLowStocks: HlStock[]; highLowRange: HlWindow;
+  onExit: () => void; onOpenBuilder: (builder: ChartListBuilder) => void;
+}) {
   const [side, setSide] = useState<"left" | "right">(() => store.raw("cv-side", "left"));
   useEffect(() => store.set("cv-side", side), [side]);
   const [source, setSource] = useState<SourceKey>(() => store.raw("cv-source", "rs"));
@@ -43,6 +93,59 @@ export default function ChartView({ stocks, nhDays, onExit }: { stocks: RsStock[
   const [setups, setSetups] = useState<Setup[]>(() => store.raw("cv-setups", []));
   const [picker, setPicker] = useState(false);
   const [q, setQ] = useState("");
+  const [listOptionsVisible,setListOptionsVisible] = useState(() => store.raw("cv-list-options-visible",true));
+  const [listVisible,setListVisible] = useState(() => store.raw("cv-list-visible",true));
+  const [detailsVisible,setDetailsVisible] = useState(() => store.raw("cv-details-visible",window.innerWidth >= 1280));
+  const queryClient = useQueryClient();
+  const bulkKey = ["chart-bulk-news-status"];
+  const bulkJob = useQuery({ queryKey:bulkKey, queryFn:() => bulkCatalystStatus(), staleTime:10_000,
+    refetchInterval:query => query.state.data?.status === "running" ? 10_000 : false });
+  const startBulk = useMutation({ mutationFn:() => bulkCatalystStatus(true),
+    onSuccess:data => queryClient.setQueryData(bulkKey,data) });
+  const bulk = bulkJob.data;
+  useEffect(() => {
+    if (bulk?.hasIndex) void queryClient.invalidateQueries({ queryKey:["chart-bulk-news-symbol"] });
+  }, [bulk?.hasIndex, bulk?.pages, bulk?.through, queryClient]);
+  const [focus,setFocus] = useState(false);
+  const [listSize,setListSize,saveListSize] = useChartPaneSize("cv-list-width",focus);
+  const [detailsSize,setDetailsSize,saveDetailsSize] = useChartPaneSize("cv-details-width",focus);
+  const [workspaceWidth,setWorkspaceWidth] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const update = () => setWorkspaceWidth(window.innerWidth);
+    window.addEventListener("resize",update);
+    return () => window.removeEventListener("resize",update);
+  }, []);
+  const [maximized,setMaximized] = useState(false);
+  const showListHandle = listVisible && !maximized;
+  const showDetailsHandle = detailsVisible && !maximized;
+  const sidebarRoom = Math.max(0,workspaceWidth - Math.min(360,workspaceWidth * 0.55) - 16);
+  const listDefault = focus ? Math.max(154,Math.min(212,workspaceWidth * 0.14)) : 300;
+  const detailsDefault = focus ? Math.max(240,Math.min(315,workspaceWidth * 0.21)) : Math.min(380,workspaceWidth * 0.42);
+  const requestedDetails = showDetailsHandle ? detailsSize ?? detailsDefault : 0;
+  const listWidth = showListHandle ? Math.min(listSize ?? listDefault,540,Math.max(0,sidebarRoom - Math.min(220,requestedDetails))) : 0;
+  const detailsWidth = Math.min(requestedDetails,880,sidebarRoom - listWidth);
+  const denseList = listWidth < 260;
+  const [markedOnly,setMarkedOnly] = useState(false);
+  const [markedSections,setMarkedSections] = useState<SectionMode>(() => store.raw("cv-marked-sections","none"));
+  const sectionMode = markedOnly ? markedSections : settings.sections;
+  const { themes } = useCuratedThemes(sectionMode === "theme");
+  const sectionThemes = useMemo(() => themeBySymbol(themes),[themes]);
+  useEffect(() => store.set("cv-marked-sections",markedSections),[markedSections]);
+  const [marks,setMarks] = useState<string[]>(() => store.raw("cv-marked-stocks",[]));
+  const marked = useMemo(() => new Set(marks),[marks]);
+  const previousSymbol = useRef<string | null>(null);
+  useEffect(() => store.set("cv-marked-stocks",marks),[marks]);
+  const toggleMark = useCallback((symbol: string) => setMarks(previous => previous.includes(symbol)
+    ? previous.filter(item => item !== symbol) : [symbol,...previous]),[]);
+  useEffect(() => store.set("cv-list-visible",listVisible),[listVisible]);
+  useEffect(() => store.set("cv-details-visible",detailsVisible),[detailsVisible]);
+  const listState = useSyncExternalStore(subscribeChartLists,chartListSnapshot);
+  const savedList = listState.lists.find(list => list.id === listState.active);
+  useEffect(() => {
+    const open = () => { setSource("saved"); setSettings(store.get("cv-set-saved",DEFAULTS.saved)); setMarkedOnly(false); setQ(""); setPicker(false); };
+    window.addEventListener(CHART_LIST_OPEN,open);
+    return () => window.removeEventListener(CHART_LIST_OPEN,open);
+  },[]);
 
   // ---- data for the lists ----
   const { bySymbol: stages } = useStockStages(true);
@@ -53,8 +156,8 @@ export default function ChartView({ stocks, nhDays, onExit }: { stocks: RsStock[
   const [smart, setSmart] = useState<SmartLists | null>(null);
   useEffect(() => {
     if (source === "portfolio" && !positions.length) void (supabase as any).from("trade_positions").select("symbol, status").then(({ data }: { data: { symbol: string; status: string }[] | null }) => setPositions([...new Set((data ?? []).filter((p) => p.status === "open").map((p) => p.symbol.toUpperCase()))]));
-    if (source === "smart" && !smart) void supabase.functions.invoke("smart-money", { body: { action: "lists" } }).then(({ data }) => setSmart((data?.lists ?? {}) as SmartLists));
-  }, [source, positions.length, smart]);
+    if ((source === "smart" || picker) && !smart) void supabase.functions.invoke("smart-money", { body: { action: "lists" } }).then(({ data }) => setSmart((data?.lists ?? {}) as SmartLists));
+  }, [source, positions.length, smart,picker]);
 
   const nextBy = useMemo(() => new Map(sp.map((r) => [r.symbol.toUpperCase(), r.next_report ?? null])), [sp]);
   const views = useMemo(() => {
@@ -63,13 +166,13 @@ export default function ChartView({ stocks, nhDays, onExit }: { stocks: RsStock[
       const sym = s.symbol.toUpperCase(), st = stages.get(sym), f = st?.features;
       m.set(sym, {
         symbol: sym, company: s.companyName, industry: s.sector, price: s.price, dollarVol: s.avgDollarVolume, change1d: s.return1d,
-        rs: Object.fromEntries(PERIODS.map((p) => [p, rsOf(s, p)])), rsNh20: !!s.rsNh20d, rsNh6m: !!s.rsNh6m,
+        rs: Object.fromEntries(PERIODS.map((p) => [p, p === "overall" ? overallRs(s) : rsOf(s, p)])), rsNh20: !!s.rsNh20d, rsNh6m: !!s.rsNh6m,
         nhDays: nhDays.get(s.symbol) ?? null, stage: st?.stage ?? null, fromHigh: typeof f?.pctFrom52wHigh === "number" ? f.pctFrom52wHigh : null,
         ema21Pct: typeof f?.dly?.ema21Pct === "number" ? f.dly.ema21Pct : null, nextReport: nextBy.get(sym) ?? null, fundsAdding: fundView(sponsors.get(sym))?.trend === "adding",
       });
     }
     return m;
-  }, [stocks, stages, nhDays, nextBy, sponsors]);
+  }, [stocks, overallRs, stages, nhDays, nextBy, sponsors]);
   const allViews = useMemo(() => [...views.values()], [views]);
   const rating = useMemo(() => ratingsFor(allViews, settings.period), [allViews, settings.period]);
 
@@ -84,18 +187,36 @@ export default function ChartView({ stocks, nhDays, onExit }: { stocks: RsStock[
       case "insiders": return { symbols: [...insiders.entries()].filter(([, i]) => i.buyers > 0).sort((a, b) => Number(b[1].cluster) - Number(a[1].cluster) || b[1].value - a[1].value).map(([s]) => s) };
       case "smart": return smart ? { symbols: backedLeaders(signalsBySymbol(smart, sponsors), new Map(allViews.map((v) => [v.symbol, { rating: rating.get(v.symbol) ?? null, company: v.company, industry: v.industry }])), 0).map((b) => b.symbol) } : { symbols: [], note: "Loading the smart-money lists…" };
       case "portfolio": return { symbols: positions };
+      case "saved": return { symbols: savedList?.sections.flatMap(section => section.symbols) ?? [] };
     }
-  }, [source, allViews, sponsors, insiders, smart, positions, rating]);
+  }, [source, allViews, sponsors, insiders, smart, positions, rating, savedList]);
   const rows = useMemo(() => {
-    const r = applySettings(baseList.symbols, views, settings, rating, new Date().toISOString().slice(0, 10));
+    const sections = markedOnly ? [{name:"",symbols:marks}] : savedList?.sections ?? [];
+    const r = markedOnly || source === "saved" ? sections.flatMap(section => section.symbols.map((symbol,order): ViewRow => ({
+      ...(views.get(symbol) ?? { symbol,company:null,industry:null,price:null,dollarVol:null,change1d:null,rs:{},rsNh20:false,rsNh6m:false,
+        nhDays:null,stage:null,fromHigh:null,ema21Pct:null,nextReport:null,fundsAdding:false }),
+      rating:rating.get(symbol) ?? null, order, group:section.name || undefined,
+    }))) : applySettings(baseList.symbols, views, settings, rating);
     const needle = q.trim().toUpperCase();
-    return needle ? r.filter((x) => x.symbol.startsWith(needle) || (x.company ?? "").toUpperCase().includes(needle)) : r;
-  }, [baseList, views, settings, rating, q]);
+    const visible = needle ? r.filter((x) => x.symbol.startsWith(needle) || (x.company ?? "").toUpperCase().includes(needle)) : r;
+    return sectionRows(visible,sectionMode,settings.period,sectionThemes);
+  }, [baseList, views, settings, rating, q, source, savedList, markedOnly, marks, sectionMode, sectionThemes]);
 
   // ---- position in the list ----
   const [sym, setSym] = useState<string | null>(() => store.raw("cv-sym", null));
+  const openMarks = () => {
+    if (markedOnly) setSym(previousSymbol.current);
+    else {
+      previousSymbol.current = sym;
+      setListVisible(true);
+      if (!listSize) setListSize(null);
+    }
+    setMarkedOnly(!markedOnly);
+    setQ("");
+  };
   const idx = Math.max(0, rows.findIndex((r) => r.symbol === sym));
   const cur = rows[idx] ?? null;
+  useEffect(() => { if (!cur) setMaximized(false); },[cur]);
   useEffect(() => { if (cur && cur.symbol !== sym) setSym(cur.symbol); }, [cur, sym]);
   useEffect(() => { if (sym) store.set("cv-sym", sym); }, [sym]);
   const [seen, setSeen] = useState<Set<string>>(() => { const x = store.raw<{ d: string; s: string[] }>("cv-seen", { d: "", s: [] }); return new Set(x.d === new Date().toISOString().slice(0, 10) ? x.s : []); });
@@ -103,67 +224,124 @@ export default function ChartView({ stocks, nhDays, onExit }: { stocks: RsStock[
   const go = useCallback((d: number, section = false) => {
     if (!rows.length) return;
     let i = idx;
-    if (section) { const g = rows[idx]?.industry; i = d > 0 ? rows.findIndex((r, k) => k > idx && r.industry !== g) : (() => { let k = idx - 1; const pg = rows[k]?.industry; while (k > 0 && rows[k - 1].industry === pg) k--; return k; })(); if (i < 0) i = d > 0 ? rows.length - 1 : 0; }
+    if (section && rows[idx]?.group) {
+      if (d > 0) {
+        const next = rows.findIndex((row, k) => k > idx && row.group !== rows[idx].group);
+        i = next < 0 ? rows.length - 1 : next;
+      } else {
+        i = idx - 1;
+        while (i > 0 && rows[i - 1].group === rows[i].group) i--;
+        i = Math.max(0,i);
+      }
+    }
     else i = Math.max(0, Math.min(rows.length - 1, idx + d));
     setSym(rows[i].symbol);
   }, [rows, idx]);
+  const lastA = useRef<{ symbol: string; time: number } | null>(null);
+  useEffect(() => { lastA.current = null; },[cur?.symbol]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.closest?.("input,textarea,select,[role=dialog]") || picker) return;
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); go(e.key === "ArrowDown" ? 1 : -1, e.shiftKey); }
-      else if (e.key === "Enter" && cur) openChart(cur.symbol);
-      else if ((e.key === "t" || e.key === "T") && cur) window.open(`https://www.tradingview.com/chart/?symbol=${encodeURIComponent(cur.symbol)}`, "_blank", "noopener");
+      const target = e.target as HTMLElement | null;
+      if (e.defaultPrevented || e.isComposing || target?.closest?.("input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=dialog],[data-chart-events],[data-chart-resize]")
+        || picker || document.querySelector('[role="dialog"][data-state="open"]') || e.ctrlKey || e.metaKey || e.altKey) {
+        lastA.current = null;
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (key !== "a") lastA.current = null;
+      if (key === "a" && cur && !e.repeat) {
+        const previous = lastA.current;
+        const time = Date.now();
+        if (previous?.symbol === cur.symbol && time - previous.time <= 450) {
+          e.preventDefault();
+          lastA.current = null;
+          toggleMark(cur.symbol);
+        } else {
+          lastA.current = { symbol:cur.symbol,time };
+        }
+      } else if (key === "d" && cur && !e.repeat) {
+        e.preventDefault();
+        go(1);
+      } else if (key === "arrowdown" || key === "arrowup") {
+        e.preventDefault();
+        go(key === "arrowdown" ? 1 : -1,e.shiftKey);
+      } else if (key === "escape" && maximized) setMaximized(false);
+      else if (key === "enter" && cur && !target?.closest?.("button,a")) openChart(cur.symbol);
+      else if (key === "t" && cur) window.open(`https://www.tradingview.com/chart/?symbol=${encodeURIComponent(cur.symbol)}`,"_blank","noopener");
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [go, cur, picker]);
+    window.addEventListener("keydown",onKey);
+    return () => window.removeEventListener("keydown",onKey);
+  }, [go,cur,picker,maximized,toggleMark]);
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => { listRef.current?.querySelector(`[data-sym="${cur?.symbol}"]`)?.scrollIntoView({ block: "nearest" }); }, [cur?.symbol]);
 
-  const chips = activeChips(settings, DEFAULTS[source]);
-  const srcLabel = SOURCES.find((s) => s.key === source)!.label;
+  const chips = markedOnly ? [] : activeChips(settings, DEFAULTS[source]);
+  const srcLabel = markedOnly ? "Marked stocks" : source === "saved" ? savedList?.name ?? "Saved lists" : SOURCES.find(s => s.key === source)?.label ?? "RS Alpha";
   const list = (
-    <aside className={`flex w-[300px] shrink-0 flex-col border-border bg-background ${side === "left" ? "border-e" : "border-s"}`}>
+    <aside aria-label="Stock list" style={{ width:listWidth }} className="flex shrink-0 flex-col overflow-hidden bg-background">
       <div className="space-y-2 border-b border-border p-2.5">
         <button onClick={() => setPicker(true)} className="flex w-full items-center gap-2 rounded-lg border border-primary/50 bg-primary/10 px-2.5 py-1.5 text-start text-[13px]">
-          <span className="text-[10px] uppercase tracking-wider text-muted-foreground">List</span><b className="truncate">{srcLabel}</b>{settings.period !== "overall" && <span className="text-[11px] text-muted-foreground">· {settings.period.toUpperCase()}</span>}<ChevronDown size={13} className="text-muted-foreground" /><Settings2 size={13} className="ms-auto text-muted-foreground" />
+          <span className="text-[10px] uppercase tracking-wider text-muted-foreground">List</span><b className="truncate">{srcLabel}</b>{!markedOnly && settings.period !== "overall" && <span className="text-[11px] text-muted-foreground">· {settings.period.toUpperCase()}</span>}<ChevronDown size={13} className="text-muted-foreground" /><Settings2 size={13} className="ms-auto text-muted-foreground" />
         </button>
         {chips.length > 0 && <div className="flex flex-wrap gap-1">{chips.map((c) => <button key={c.key} onClick={() => set(c.key, cleared(c.key))} className="rounded-full bg-muted px-2 py-0.5 text-[11px] hover:bg-muted/70" title="Remove">{c.label} ×</button>)}</div>}
         <label className="flex items-center gap-1.5 rounded-md bg-muted px-2 py-1 text-[12px]"><Search size={12} className="text-muted-foreground" /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Search ${rows.length} stocks…`} className="w-full bg-transparent outline-none" /></label>
-        <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-          <span>Sort</span>
-          <select value={settings.sort} onChange={(e) => set("sort", e.target.value as ListSettings["sort"])} className="h-6 rounded border border-border bg-background px-1 text-[11px] text-foreground">
-            <option value="list">list order</option><option value="rating">RS rating</option><option value="change">today's change</option><option value="symbol">A–Z</option>
-          </select>
-          <span>Sections</span>
-          <select value={settings.sections} onChange={(e) => set("sections", e.target.value as ListSettings["sections"])} className="h-6 rounded border border-border bg-background px-1 text-[11px] text-foreground">
-            <option value="industry">industry</option><option value="none">none</option>
-          </select>
+        <div className="flex items-center justify-end gap-1.5 text-[11px] text-muted-foreground">
+          <div id="chart-list-display-options" hidden={!listOptionsVisible} className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {!markedOnly && source !== "saved" && <label className="flex items-center gap-1">
+                Sort
+                <select value={settings.sort} onChange={event => set("sort",event.target.value as ListSettings["sort"])}
+                  className="rounded border border-border bg-background px-1 py-0.5 text-[11px] text-foreground">
+                  <option value="list">List order</option><option value="rating">RS rating</option><option value="change">Today's change</option><option value="symbol">A–Z</option>
+                </select>
+              </label>}
+              <label className="flex min-w-0 items-center gap-1">Sections
+                <SectionPicker value={sectionMode} original={!markedOnly && source === "saved"}
+                  onChange={mode => markedOnly ? setMarkedSections(mode) : set("sections",mode)} />
+              </label>
+            </div>
+          </div>
+          <button type="button" aria-controls="chart-list-display-options" aria-expanded={listOptionsVisible}
+            aria-label={listOptionsVisible ? "Hide sort and sections" : "Show sort and sections"}
+            className="shrink-0 rounded px-1.5 py-0.5 hover:bg-accent hover:text-foreground"
+            onClick={() => {
+              setListOptionsVisible(!listOptionsVisible);
+              store.set("cv-list-options-visible",!listOptionsVisible);
+            }}>{listOptionsVisible ? "Hide" : "Show"}</button>
         </div>
       </div>
       <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
-        {baseList.note && <p className="px-3 py-2 text-[11px] text-muted-foreground">{baseList.note}</p>}
-        {rows.length === 0 && !baseList.note && <p className="px-3 py-4 text-[12px] text-muted-foreground">No stock passes these settings. Remove a chip above or open the list settings.</p>}
+        {!markedOnly && baseList.note && <p className="px-3 py-2 text-[11px] text-muted-foreground">{baseList.note}</p>}
+        {rows.length === 0 && (markedOnly || !baseList.note) && <p className="px-3 py-4 text-[12px] text-muted-foreground">
+          {markedOnly ? marks.length ? "No marked stocks match the search." : "Use the star beside a ticker to save it here."
+            : "No stock passes these settings. Remove a chip above or open the list settings."}
+        </p>}
         {rows.map((r, i) => (
           <div key={r.symbol}>
-            {settings.sections === "industry" && (i === 0 || rows[i - 1].industry !== r.industry) && <p className="sticky top-0 z-[1] flex justify-between bg-background/95 px-3 pb-0.5 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground"><span className="truncate">{r.industry ?? "Other"}</span></p>}
-            <button data-sym={r.symbol} onClick={() => setSym(r.symbol)}
-              className={`grid w-full grid-cols-[64px_1fr_30px_52px] items-center gap-1.5 border-s-2 px-3 py-1 text-start ${r.symbol === cur?.symbol ? "border-primary bg-primary/10" : "border-transparent hover:bg-muted/40"}`}>
-              <span className={`font-mono text-[12.5px] font-semibold ${seen.has(r.symbol) && r.symbol !== cur?.symbol ? "text-muted-foreground" : ""}`}>{r.symbol}</span>
-              <span className="truncate text-[11px] text-muted-foreground">{r.company}</span>
-              <span className="rounded bg-muted text-center font-mono text-[11px]">{r.rating ?? "—"}</span>
-              <span className="text-end font-mono text-[11.5px]" style={{ color: tone(r.change1d) }}>{pct(r.change1d)}</span>
-            </button>
+            {r.group && (i === 0 || rows[i - 1].group !== r.group) &&
+              <SectionTitle name={r.group} mode={sectionMode} raw={r.industry} />}
+            <div className="flex items-center pe-1">
+              <button data-sym={r.symbol} onClick={() => setSym(r.symbol)}
+                title={r.company ?? undefined}
+                className={`grid min-w-0 flex-1 items-center ${denseList ? "grid-cols-[24px_minmax(0,1fr)_22px_41px] gap-0.5 !ps-1" : "grid-cols-[24px_50px_minmax(0,1fr)_29px_49px] gap-1.5"} border-s-2 ps-2 pe-1 py-1 text-start ${r.symbol === cur?.symbol ? "border-primary bg-primary/10" : "border-transparent hover:bg-muted/40"}`}>
+                <EarningsCompanyLogo symbol={r.symbol} />
+                <span className={`font-mono text-[12.5px] font-semibold ${seen.has(r.symbol) && r.symbol !== cur?.symbol ? "text-muted-foreground" : ""}`}>{r.symbol}</span>
+                {!denseList && <span className="truncate text-[11px] text-muted-foreground">{r.company}</span>}
+                <span className="rounded bg-muted text-center font-mono text-[11px]">{r.rating ?? "—"}</span>
+                <span className="text-end font-mono text-[11.5px]" style={{ color: tone(r.change1d) }}>{pct(r.change1d)}</span>
+              </button>
+              <MarkStock symbol={r.symbol} marked={marked.has(r.symbol)} onClick={() => toggleMark(r.symbol)} />
+            </div>
           </div>
         ))}
       </div>
-      <p className="flex justify-between border-t border-border px-3 py-1.5 text-[10.5px] text-muted-foreground"><span>{rows.length ? `${idx + 1} of ${rows.length}` : "—"} · {seen.size} viewed today</span><span>↑ ↓ · ⇧↓ next section</span></p>
+      <p className="flex justify-between border-t border-border px-3 py-1.5 text-[10.5px] text-muted-foreground"><span>{rows.length ? `${idx + 1} of ${rows.length}` : "—"} · {seen.size} viewed today</span><span title="Up/down to move · Shift + arrow to jump sections · A twice to mark">D next · AA mark</span></p>
     </aside>
   );
 
   return (
     <div className="fixed inset-0 z-40 flex flex-col bg-background">
-      <header className="flex items-center gap-3 border-b border-border px-3 py-2">
+      {!maximized && <header className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
         <h1 className="font-['Syne',sans-serif] text-lg font-bold tracking-tight">RS Alpha</h1>
         <div className="inline-flex rounded-md border border-border p-0.5 text-[12px]">
           <button onClick={onExit} className="flex items-center gap-1 rounded px-2.5 py-1 text-muted-foreground hover:text-foreground"><Table2 size={13} />Table</button>
@@ -173,17 +351,52 @@ export default function ChartView({ stocks, nhDays, onExit }: { stocks: RsStock[
           <button onClick={() => setSide("left")} aria-pressed={side === "left"} className={`flex items-center gap-1 rounded px-2 py-1 ${side === "left" ? "bg-primary/15 text-primary" : "text-muted-foreground"}`}><PanelLeft size={13} />List left</button>
           <button onClick={() => setSide("right")} aria-pressed={side === "right"} className={`flex items-center gap-1 rounded px-2 py-1 ${side === "right" ? "bg-primary/15 text-primary" : "text-muted-foreground"}`}>List right<PanelRight size={13} /></button>
         </div>
-        <span className="ms-auto hidden text-[11px] text-muted-foreground lg:inline">↑ ↓ move · ⇧↓ next section · Enter full chart · T TradingView · Esc drops a drawing tool</span>
+        <button type="button" onClick={() => setPicker(true)} className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent"><Search size={12} className="me-1 inline" />Find lists</button>
+        <button type="button" onClick={openMarks} aria-pressed={markedOnly}
+          className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-accent aria-pressed:border-amber-500/40 aria-pressed:text-amber-300"><Star size={12} />Marked stocks <span className="tabular-nums text-muted-foreground">{marks.length}</span></button>
+        <button type="button" disabled={startBulk.isPending || bulk?.status === "running"} onClick={() => startBulk.mutate()}
+          title="Scan Massive headlines across the market. The first six-month index takes about 30 minutes."
+          className="inline-flex items-center gap-1.5 rounded-md border border-primary/40 px-2 py-1 text-xs text-primary hover:bg-primary/10 disabled:opacity-70">
+          {bulk?.status === "running" || startBulk.isPending ? <Loader2 size={13} className="animate-spin" /> : <Database size={13} />}
+          {startBulk.isPending ? "Starting…"
+            : bulk?.status === "running" ? `Market scan · ${bulk.percent ?? 0}%`
+            : bulk?.status === "paused" ? "Resume catalyst backfill"
+            : bulk?.status === "complete" ? "Refresh 6-month catalysts" : "Backfill 6 months"}
+        </button>
+        <div className="ms-auto flex items-center gap-1">
+          <button type="button" aria-pressed={listWidth > 0} onClick={() => { if (listSize === 0) setListSize(null); setListVisible(!listWidth); }}
+            className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent aria-pressed:bg-primary/15">Stock list</button>
+          <button type="button" aria-pressed={detailsWidth > 0} onClick={() => { if (detailsSize === 0) setDetailsSize(null); setDetailsVisible(!detailsWidth); }}
+            className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent aria-pressed:bg-primary/15">Stock details</button>
+          <button type="button" aria-pressed={focus} title="Give the chart more room with narrower side panels" onClick={() => setFocus(!focus)}
+            className="rounded-md border border-primary/35 px-2 py-1 text-xs text-primary hover:bg-accent aria-pressed:bg-primary/15">{focus ? "Exit chart focus" : "Focus chart"}</button>
+        </div>
         <button onClick={onExit} className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground" aria-label="Back to the table"><X size={16} /></button>
-      </header>
+      </header>}
+      {!maximized && (bulk?.status === "running" || bulk?.status === "paused" || bulk?.status === "complete" || startBulk.error) &&
+        <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-card px-3 py-1.5 text-[11px] text-muted-foreground">
+          {bulk?.status === "running" && <progress aria-label="Market catalyst scan progress" value={bulk.percent ?? 0} max={100} className="h-1.5 w-24 accent-primary" />}
+          <span>{startBulk.error?.message ?? bulk?.message ?? (bulk?.status === "complete" ? "Market catalyst scan complete" : "Scanning market-wide news in the background")}</span>
+          {!!bulk?.pages && <span>{bulk.matches?.toLocaleString() ?? 0} candidate headlines · {bulk.articles?.toLocaleString() ?? 0} articles checked</span>}
+        </div>}
       <div className={`flex min-h-0 flex-1 ${side === "right" ? "flex-row-reverse" : ""}`}>
-        {list}
-        {cur ? <StockPane key={cur.symbol} row={cur} prev={rows[idx - 1]?.symbol ?? null} next={rows[idx + 1]?.symbol ?? null} onGo={go} />
-          : <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">Pick a list on the {side}.</div>}
+        {listWidth > 0 && list}
+        {showListHandle && <ChartPaneResize label="Resize stock list" axis="x" direction={side === "left" ? 1 : -1}
+          size={listWidth} min={146} max={Math.min(540,sidebarRoom - detailsWidth)} onResize={setListSize} onCommit={saveListSize} />}
+        {cur ? <StockPane key={cur.symbol} row={cur} detailsWidth={detailsWidth}
+          detailsHandle={showDetailsHandle && <ChartPaneResize label="Resize stock details and earnings" axis="x" direction={-1}
+            size={detailsWidth} min={220} max={Math.min(880,sidebarRoom - listWidth)} onResize={setDetailsSize} onCommit={saveDetailsSize} />}
+          bulkIndexed={!!bulk?.hasIndex} compactPanels={focus} maximized={maximized}
+          onMaximize={() => setMaximized(!maximized)} marked={marked.has(cur.symbol)} onMark={() => toggleMark(cur.symbol)} prev={rows[idx - 1]?.symbol ?? null} next={rows[idx + 1]?.symbol ?? null} onGo={go} />
+          : <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">{markedOnly ? "Open another list and mark a stock to view it here." : "Pick a list on the " + side + "."}</div>}
       </div>
-      {picker && <ListPicker source={source} settings={settings} setups={setups} count={(s, st) => applySettings(s === source ? baseList.symbols : s === "rs" || s === "highs" ? allViews.map((v) => v.symbol) : baseList.symbols, views, st, s === source ? rating : ratingsFor(allViews, st.period), new Date().toISOString().slice(0, 10)).length}
+      {picker && <ListPicker source={source} settings={settings} setups={setups}
+        count={st => applySettings(baseList.symbols,views,st,st.period === settings.period ? rating : ratingsFor(allViews,st.period)).length}
+        highLowStocks={highLowStocks} highLowRange={highLowRange}
+        lists={listState.lists} smart={smart} onBuilder={builder => { setPicker(false); onOpenBuilder(builder); }}
+        onSaved={id => { selectChartList(id); setSource("saved"); setSettings(store.get("cv-set-saved",DEFAULTS.saved)); setMarkedOnly(false); setQ(""); setPicker(false); }}
         onClose={() => setPicker(false)}
-        onApply={(s, st) => { setSource(s); store.set(`cv-set-${s}`, st); setSettings(st); setPicker(false); }}
+        onApply={(s, st) => { setSource(s); setMarkedOnly(false); store.set(`cv-set-${s}`, st); setSettings(st); setQ(""); setPicker(false); }}
         onSaveSetup={(name, s, st) => { const n = [...setups.filter((x) => x.name !== name), { name, source: s, settings: st }]; setSetups(n); store.set("cv-setups", n); }}
         onDeleteSetup={(name) => { const n = setups.filter((x) => x.name !== name); setSetups(n); store.set("cv-setups", n); }} />}
     </div>
@@ -191,16 +404,44 @@ export default function ChartView({ stocks, nhDays, onExit }: { stocks: RsStock[
 }
 
 /** The list picker: lists on the left, the chosen list's settings on the right. */
-function ListPicker({ source, settings, setups, count, onClose, onApply, onSaveSetup, onDeleteSetup }: {
-  source: SourceKey; settings: ListSettings; setups: Setup[]; count: (s: SourceKey, st: ListSettings) => number;
+const smartListNames = {
+  "funds-top-buys":"Most shares bought", "funds-new-positions":"Biggest new fund positions", "funds-most-new-holders":"Most new fund holders",
+  "insider-clusters":"Insider buying clusters", squeeze:"Short squeeze", "flow-bullish":"Bullish options flow", "flow-bearish":"Bearish options flow",
+  "options-unusual":"Unusual options", "darkpool-daily":"Dark pool activity", ipos:"Recent IPOs", movers:"Smart Money movers",
+} as const;
+const otherTools = [
+  ["Earnings Calendar","/earnings"],["Earnings Gappers, Power Earnings Growth, and AI lists","/ai"],
+  ["Stage Analysis lists","/stages"],["Dashboard Top Leaders, base scans and theme groups","/"],["Top Movers & Catalysts","/?brief=1"],
+] as const;
+
+function ListPicker({ source, settings, setups, count, lists, smart, highLowStocks, highLowRange, onSaved, onBuilder, onClose, onApply, onSaveSetup, onDeleteSetup }: {
+  source: SourceKey; settings: ListSettings; setups: Setup[]; count: (st: ListSettings) => number;
+  lists: ChartList[]; smart: SmartLists | null; onSaved: (id: string) => void; onBuilder: (builder: ChartListBuilder) => void;
+  highLowStocks: HlStock[]; highLowRange: HlWindow;
   onClose: () => void; onApply: (s: SourceKey, st: ListSettings) => void; onSaveSetup: (name: string, s: SourceKey, st: ListSettings) => void; onDeleteSetup: (name: string) => void;
 }) {
-  const [src, setSrc] = useState<SourceKey>(source);
-  const [st, setSt] = useState<ListSettings>(settings);
+  const [src, setSrc] = useState<SourceKey>(source === "saved" ? "rs" : source);
+  const [st, setSt] = useState<ListSettings>(source === "saved" ? store.get("cv-set-rs",DEFAULTS.rs) : settings);
+  const [find,setFind] = useState("");
+  const matches = (label: string) => label.toLowerCase().includes(find.trim().toLowerCase());
+  const { themes } = useCuratedThemes();
+  const openList = useOpenChartList();
+  const liveWatchlist = readLiveWatchlist();
+  const lastEma = lastCleanEmaList();
+  const cutoff = hlWindowDays(highLowRange);
+  const highsLows = (["hi","lo"] as const).map(metric => ({
+    name:`52-week ${metric === "hi" ? "highs" : "lows"} · ${highLowRange}`,
+    symbols:highLowStocks.filter(stock => stock[metric] != null && stock[metric]! <= cutoff)
+      .sort((a,b) => a[metric]! - b[metric]! || (b.rating ?? -1) - (a.rating ?? -1)).map(stock => stock.symbol),
+  }));
+  const marketLists = (Object.entries(smartListNames) as [keyof typeof smartListNames,string][]).flatMap(([key,label]) => {
+    const symbols = smart?.[key]?.data.rows.flatMap(row => row.symbol ? [row.symbol] : []) ?? [];
+    return symbols.length && matches(label) ? [{label,symbols}] : [];
+  });
   const pick = (s: SourceKey) => { setSrc(s); setSt(s === source ? settings : store.get(`cv-set-${s}`, DEFAULTS[s])); };
   const up = <K extends keyof ListSettings>(k: K, v: ListSettings[K]) => setSt((p) => ({ ...p, [k]: v }));
   const [name, setName] = useState("");
-  const n = src === source ? count(src, st) : null;
+  const n = src === source ? count(st) : null;
   const seg = <T extends string>(k: keyof ListSettings, opts: [T, string][]) => (
     <div className="inline-flex overflow-hidden rounded-md border border-border">{opts.map(([v, l]) => <button key={v} onClick={() => up(k, v as never)} className={`px-2 py-0.5 text-[11.5px] ${st[k] === v ? "bg-primary/15 font-semibold text-primary" : "text-muted-foreground hover:text-foreground"}`}>{l}</button>)}</div>
   );
@@ -213,26 +454,64 @@ function ListPicker({ source, settings, setups, count, onClose, onApply, onSaveS
     <div className="fixed inset-0 z-50 bg-black/40" onClick={onClose} role="dialog" aria-label="Choose a list">
       <div className="absolute left-3 top-14 grid w-[min(720px,calc(100vw-24px))] grid-cols-[220px_1fr] overflow-hidden rounded-xl border border-border bg-card shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="max-h-[78vh] overflow-y-auto border-e border-border p-2">
+          <input autoFocus aria-label="Find a list or scanner" placeholder="Find a list or scanner…" value={find} onChange={event => setFind(event.target.value)}
+            className="sticky top-0 z-[2] mb-1 w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs" />
+          <p className="px-2 pb-1 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground">Build a list</p>
+          {CHART_LIST_BUILDERS.filter(item => matches(item.label)).map(item => <button key={item.id} onClick={() => onBuilder(item.id)}
+            title={item.description} className="block w-full rounded-md px-2 py-1.5 text-start text-[12.5px] hover:bg-muted">{item.label}</button>)}
+          {lists.some(list => matches(list.name)) && <p className="px-2 pb-1 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground">Saved stock lists</p>}
+          {lists.filter(list => matches(list.name)).map(list => <div className="flex items-center" key={list.id}>
+            <button onClick={() => onSaved(list.id)} className="min-w-0 flex-1 truncate rounded-md px-2 py-1.5 text-start text-[12.5px] hover:bg-muted">{list.name}</button>
+            <button onClick={() => removeChartList(list.id)} aria-label={`Remove saved list ${list.name}`} className="p-1 text-muted-foreground hover:text-foreground"><X size={12} /></button>
+          </div>)}
+          {lastEma && matches(lastEma.name) && <button onClick={() => openList(lastEma.name,[{name:"",symbols:lastEma.symbols}])}
+            className="block w-full rounded-md px-2 py-1.5 text-start text-[12.5px] hover:bg-muted">{lastEma.name}</button>}
           {groups.map((g) => <div key={g}><p className="px-2 pb-1 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground">{g}</p>
-            {SOURCES.filter((s) => s.group === g).map((s) => <button key={s.key} onClick={() => pick(s.key)} title={s.help} className={`block w-full rounded-md px-2 py-1.5 text-start text-[12.5px] ${src === s.key ? "bg-primary/15 text-primary" : "hover:bg-muted"}`}>{s.label}</button>)}</div>)}
-          {setups.length > 0 && <><p className="px-2 pb-1 pt-3 text-[10px] uppercase tracking-wider text-muted-foreground">Saved setups</p>
-            {setups.map((s) => <div key={s.name} className="group flex items-center"><button onClick={() => onApply(s.source, s.settings)} className="flex-1 rounded-md px-2 py-1.5 text-start text-[12.5px] hover:bg-muted"><Star size={11} className="me-1 inline text-amber-400" />{s.name}</button><button onClick={() => onDeleteSetup(s.name)} className="px-1 text-muted-foreground opacity-0 group-hover:opacity-100" aria-label={`Delete ${s.name}`}><X size={12} /></button></div>)}</>}
+            {SOURCES.filter((s) => s.group === g && matches(s.label)).map((s) => <button key={s.key} onClick={() => pick(s.key)} title={s.help} className={`block w-full rounded-md px-2 py-1.5 text-start text-[12.5px] ${src === s.key ? "bg-primary/15 text-primary" : "hover:bg-muted"}`}>{s.label}</button>)}</div>)}
+          {matches("Live Execution Watchlist") && <button disabled={!liveWatchlist.length} onClick={() => openList("Live Execution Watchlist",[{name:"",symbols:liveWatchlist}])}
+            className="block w-full rounded-md px-2 py-1.5 text-start text-[12.5px] hover:bg-muted disabled:opacity-40">Live Execution Watchlist</button>}
+          {highsLows.filter(item => matches(item.name)).map(item => <button key={item.name} disabled={!item.symbols.length}
+            onClick={() => openList(item.name,[{name:"",symbols:item.symbols}])}
+            className="block w-full rounded-md px-2 py-1.5 text-start text-[12.5px] hover:bg-muted disabled:opacity-40">{item.name}</button>)}
+          {themes.some(theme => matches(theme.name) && theme.symbols.length) && <p className="px-2 pb-1 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground">Theme watchlists</p>}
+          {themes.filter(theme => matches(theme.name) && theme.symbols.length).map(theme => <button key={theme.id}
+            className="block w-full truncate rounded-md px-2 py-1.5 text-start text-[12.5px] hover:bg-muted"
+            onClick={() => openList(theme.name,[{name:"",symbols:theme.symbols}])}>{theme.name}</button>)}
+          {marketLists.length > 0 && <p className="px-2 pb-1 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground">Smart Money results</p>}
+          {marketLists.map(list => <button key={list.label} className="block w-full rounded-md px-2 py-1.5 text-start text-[12.5px] hover:bg-muted"
+            onClick={() => openList(list.label,[{name:"",symbols:list.symbols}])}>{list.label}</button>)}
+          {setups.some(item => matches(item.name)) && <><p className="px-2 pb-1 pt-3 text-[10px] uppercase tracking-wider text-muted-foreground">Saved setups</p>
+            {setups.filter(item => matches(item.name)).map((s) => <div key={s.name} className="group flex items-center"><button onClick={() => onApply(s.source, s.settings)} className="flex-1 rounded-md px-2 py-1.5 text-start text-[12.5px] hover:bg-muted"><Star size={11} className="me-1 inline text-amber-400" />{s.name}</button><button onClick={() => onDeleteSetup(s.name)} className="px-1 text-muted-foreground opacity-0 group-hover:opacity-100" aria-label={`Delete ${s.name}`}><X size={12} /></button></div>)}</>}
+          {otherTools.some(([label]) => matches(label)) && <p className="px-2 pb-1 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground">Other list tools</p>}
+          {otherTools.filter(([label]) => matches(label)).map(([label,path]) => <Link key={label} to={path}
+            className="block rounded-md px-2 py-1.5 text-xs hover:bg-muted">{label}<ExternalLink size={10} className="ms-1 inline" /></Link>)}
         </div>
         <div className="max-h-[78vh] space-y-3 overflow-y-auto p-4">
-          <p className="text-[12px] text-muted-foreground">{SOURCES.find((s) => s.key === src)!.help}</p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[12px] text-muted-foreground">{SOURCES.find((s) => s.key === src)!.help}</p>
+            <button type="button" onClick={() => onBuilder("custom")} className="inline-flex items-center gap-1 rounded border border-primary/40 px-2 py-1 text-xs text-primary hover:bg-primary/10">
+              <Settings2 size={12} /> Full custom list settings
+            </button>
+          </div>
           <div><p className="mb-1 text-[11px] text-muted-foreground">RS period (for the rating)</p>{seg("period", [["overall", "Overall"], ["1d", "1D"], ["1w", "1W"], ["1m", "1M"], ["3m", "3M"], ["6m", "6M"]])}</div>
-          {num("minRs", "Minimum RS rating", "+", 5, 95)}
+          <div>
+            <label className="mb-1 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+              Minimum RS rating
+              <input type="number" min={0} max={99} step={1} value={st.minRs || ""} placeholder="Off"
+                onChange={event => up("minRs",Math.min(99,Math.max(0,Math.trunc(Number(event.target.value) || 0))))}
+                className="w-14 rounded border border-border bg-background px-1.5 py-0.5 text-end font-mono text-foreground" />
+            </label>
+            <input type="range" aria-label="Minimum RS rating slider" min={0} max={99} step={1} value={st.minRs}
+              onChange={event => up("minRs",Number(event.target.value))} className="w-full accent-[hsl(var(--primary))]" />
+          </div>
+          <label className="flex items-center gap-2 text-[11px] text-muted-foreground">Sections
+            <SectionPicker value={st.sections} onChange={mode => up("sections",mode)} />
+          </label>
           <div className="flex flex-wrap gap-x-6 gap-y-2">
             <div><p className="mb-1 text-[11px] text-muted-foreground">RS line new high before price</p>{seg("rsNh", [["off", "Off"], ["20d", "20D"], ["6m", "6M"], ["any", "Any"]])}</div>
             <div><p className="mb-1 text-[11px] text-muted-foreground">New 52-week high within</p>{seg("nh52", [["off", "Off"], ["1w", "1W"], ["1m", "1M"], ["3m", "3M"]])}</div>
           </div>
-          <div className="grid grid-cols-2 gap-x-6 gap-y-3">
-            {num("minPrice", "Min price", "$", 5, 100)}
-            {num("minDollarVolM", "Min avg $ volume", "M", 5, 200)}
-            {num("maxFromHigh", "Max below the 52-week high", "%", 5, 50)}
-            {num("near21", "Within ±% of the 21-day EMA", "%", 1, 15)}
-            {num("hideReportingDays", "Hide stocks reporting within", " days", 1, 14)}
-          </div>
+          {num("maxFromHigh", "Max below the 52-week high", "%", 5, 50)}
           <div className="flex flex-wrap gap-4 text-[12.5px]">
             <label className="flex items-center gap-1.5"><input type="checkbox" checked={st.stage2} onChange={(e) => up("stage2", e.target.checked)} />Stage 2 only</label>
             <label className="flex items-center gap-1.5"><input type="checkbox" checked={st.fundsAdding} onChange={(e) => up("fundsAdding", e.target.checked)} />Funds adding (13F)</label>
@@ -252,7 +531,18 @@ function ListPicker({ source, settings, setups, count, onClose, onApply, onSaveS
 }
 
 /** The middle and right side: header, key numbers, the chart, and the story tabs. */
-function StockPane({ row, prev, next, onGo }: { row: ViewRow; prev: string | null; next: string | null; onGo: (d: number) => void }) {
+function MarkStock({ symbol, marked, onClick, shortcut = false }: { symbol: string; marked: boolean; onClick: () => void; shortcut?: boolean }) {
+  const label = marked ? "Remove " + symbol + " from marked stocks" : "Mark " + symbol;
+  return <button type="button" aria-label={label} title={shortcut ? label + " · Press A twice" : label} aria-pressed={marked} onClick={onClick}
+    className="grid size-6 shrink-0 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-amber-300 aria-pressed:text-amber-300">
+    <Star size={13} fill={marked ? "currentColor" : "none"} />
+  </button>;
+}
+
+function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkIndexed, compactPanels, maximized, onMaximize, marked, onMark }: {
+  row: ViewRow; prev: string | null; next: string | null; onGo: (d: number) => void; detailsWidth: number; detailsHandle: ReactNode; bulkIndexed: boolean;
+  compactPanels: boolean; maximized: boolean; onMaximize: () => void; marked: boolean; onMark: () => void;
+}) {
   const symbol = row.symbol;
   const [bars, setBars] = useState<Bars | null>(null);
   const [spy, setSpy] = useState<Bars | null>(null);
@@ -260,7 +550,30 @@ function StockPane({ row, prev, next, onGo }: { row: ViewRow; prev: string | nul
   const [quote, setQuote] = useState<Quote | null>(null);
   const [earn, setEarn] = useState<EarnRow[]>([]);
   const [news, setNews] = useState<NewsItem[] | null>(null);
+  const [history,setHistory] = useState<CatalystHistory | null>(() => readCatalystHistory(symbol));
+  const [historyRange,setHistoryRange] = useState(365);
+  const [scanning,setScanning] = useState(false);
+  const [scanError,setScanError] = useState(false);
   const [tab, setTab] = useState<"story" | "earnings" | "news">(() => store.raw("cv-tab", "story"));
+  // the company's reports (for P/E), asked for only once the list rests on a stock for a moment
+  const [lensSym, setLensSym] = useState<string | null>(null);
+  useEffect(() => { const h = window.setTimeout(() => setLensSym(symbol), 900); return () => window.clearTimeout(h); }, [symbol]);
+  const { data: lens } = useFundamentalsLens(lensSym);
+  const pe = useMemo(() => (lens?.symbol === symbol ? peFromLens(lens) : null), [lens, symbol]);
+  const bulkNews = useQuery({ queryKey:["chart-bulk-news-symbol",symbol], queryFn:() => bulkCatalystNews(symbol),
+    enabled:bulkIndexed, staleTime:60_000 });
+  const filings = useChartFilings(symbol,state === "ready",tab === "story");
+  const catalysts = useMemo(() => {
+    const current = chartCatalysts([...(news ?? []),...(bulkNews.data ?? [])],filings,earn).filter(isChartCatalyst);
+    const seen = new Set(current.map(event => `${event.date}:${event.title.toLowerCase()}`));
+    return [...current,...(history?.events ?? []).filter(event => !seen.has(`${event.date}:${event.title.toLowerCase()}`))];
+  },[news,bulkNews.data,filings,earn,history]);
+  async function findCatalysts() {
+    setScanning(true); setScanError(false);
+    try { setHistory(await scanCatalystHistory(symbol,row.company ?? quote?.name ?? null,historyRange)); }
+    catch { setScanError(true); }
+    finally { setScanning(false); }
+  }
   useEffect(() => store.set("cv-tab", tab), [tab]);
   const [dark, setDark] = useState<ProLevel[]>([]);
   const onDark = useCallback((l: { price: number; label: string }[]) => setDark(l.map((x) => ({ ...x, color: "hsl(265 70% 65%)" }))), []);
@@ -303,50 +616,62 @@ function StockPane({ row, prev, next, onGo }: { row: ViewRow; prev: string | nul
   const last = bars?.c.at(-1) ?? null;
   const price = quote?.price ?? last, base = quote?.price != null ? quote.prevClose : bars && bars.c.length > 1 ? bars.c[bars.c.length - 2] : null;
   const chg = price != null && base ? (price / base - 1) * 100 : null;
-  const t = technicals(bars, spy, price);
   const plan = nextEarnings(earn);
-  const reports = pastReports(earn, bars);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = nyNow().date;
+  const nextDate = plan?.date ?? (row.nextReport && row.nextReport >= today && !earn.some(report => report.date === row.nextReport && hasReportedEarnings(report)) ? row.nextReport : null);
+  const upcoming = nextDate && /^\d{4}-\d{2}-\d{2}$/.test(nextDate) && Number.isFinite(Date.parse(nextDate)) && Date.parse(nextDate) - Date.parse(today) < 365 * 864e5
+    ? {date:nextDate,timing:plan ? bellText(plan.bell) : "Time unavailable"} : undefined;
   const markers: ProMarker[] = earn.filter((e) => e.date <= today && hasReportedEarnings(e)).map((e) => ({ date: e.date, label: "E", title: `Earnings ${e.date}` }));
   const link = "inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[12px] hover:text-primary";
 
   return (
     <div className="flex min-w-0 flex-1">
       <div className="flex min-w-0 flex-1 flex-col px-3 pt-2">
-        <div className="flex flex-wrap items-end gap-x-4 gap-y-1">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <div className="min-w-0">
-            <p className="truncate text-[11px] font-semibold uppercase tracking-widest text-primary">{row.industry ?? "—"}</p>
+            {!maximized && <p className="truncate text-[11px] font-semibold uppercase tracking-widest text-primary">{row.industry ?? "—"}</p>}
             <p className="flex items-baseline gap-2"><span className="font-mono text-2xl font-bold">{symbol}</span><span className="truncate text-sm text-muted-foreground">{row.company}</span></p>
           </div>
-          <p className="pb-1 font-mono"><span className="text-lg">{price != null ? price.toFixed(2) : "—"}</span> <span style={{ color: tone(chg) }}>{pct(chg, 2)}</span></p>
+          <MarkStock symbol={symbol} marked={marked} onClick={onMark} shortcut />
+          <p className="font-mono"><span className="text-lg">{price != null ? price.toFixed(2) : "—"}</span> <span style={{ color: tone(chg) }}>{pct(chg, 2)}</span></p>
+          {pe && <p className="font-mono text-[12px] text-muted-foreground" title="Price ÷ the last 12 months' earnings per share. Industry: Damodaran's P/E of money-making companies in the industry. Peers: the median of its peer group in the app.">
+            P/E <span className="text-foreground">{pe.current != null ? fmtPe(pe.current) : (pe.points.at(-1)?.eps ?? 1) <= 0 ? "loss" : "—"}</span>
+            {pe.industry != null && <> · industry {fmtPe(pe.industry)}</>}{pe.peers != null && <> · peers {fmtPe(pe.peers)}</>}</p>}
           <div className="ms-auto flex flex-wrap gap-1.5 pb-1">
+            {!maximized && <><select aria-label="Catalyst scan history" value={historyRange} onChange={event => setHistoryRange(Number(event.target.value))}
+              className="rounded-md border border-border bg-background px-1.5 text-xs">
+              <option value={183}>6 months</option><option value={365}>1 year</option><option value={730}>2 years</option>
+            </select>
+            <button type="button" className={link} disabled={scanning} onClick={() => void findCatalysts()}>{scanning ? <Loader2 size={12} className="animate-spin" /> : <Search size={12} />}
+              {scanning ? "Scanning news…" : "Find past catalysts"}</button>
             <a href={`https://www.tradingview.com/chart/?symbol=${encodeURIComponent(symbol)}`} target="_blank" rel="noreferrer" className={link}><ExternalLink size={12} />TradingView</a>
             <Link to={`/lens?symbol=${symbol}`} className={link}><GraduationCap size={12} />Fundamentals</Link>
             <Link to={`/minervini?symbol=${symbol}`} className={link}><Trophy size={12} />Minervini</Link>
-            <Link to={`/portfolio?add=${symbol}`} className={`${link} border-primary/40 bg-primary/10 text-primary`}><Briefcase size={12} />Portfolio</Link>
+            <Link to={`/portfolio?add=${symbol}`} className={`${link} border-primary/40 bg-primary/10 text-primary`}><Briefcase size={12} />Portfolio</Link></>}
+            <button type="button" className={link + " border-primary/40 text-primary"} aria-pressed={maximized} onClick={onMaximize}>
+              {maximized ? <Minimize2 size={13}/> : <Maximize2 size={13}/>}
+              {maximized ? "Restore chart layout" : "Maximize chart"}
+            </button>
           </div>
         </div>
-        <div className="mt-1.5 grid grid-cols-3 overflow-hidden rounded-lg border border-border bg-card text-[11px] sm:grid-cols-6">
-          {[
-            ["RS rating", String(row.rating ?? "—"), t?.rs?.newHigh ? "RS line at a new high" : t?.rs ? `RS line ${pct(t.rs.fromHigh)} from high` : ""],
-            ["Stage", row.stage != null ? String(row.stage) : "—", ""],
-            ["vs 21-day EMA", pct(t?.vsEma21), t?.ema21 != null ? t.ema21.toFixed(2) : ""],
-            ["From 52-week high", pct(t?.fromHigh), t?.high52 != null ? `high ${t.high52.toFixed(2)}` : ""],
-            ["ATR", t?.atrPct != null ? `${t.atrPct.toFixed(1)}%` : "—", ""],
-            ["Next report", plan ? new Date(`${plan.date}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }) : row.nextReport ? row.nextReport.slice(5) : "—", plan ? bellText(plan.bell) : ""],
-          ].map(([k, v, sub]) => <div key={k} className="border-e border-border px-2.5 py-1.5 last:border-e-0"><p className="text-muted-foreground">{k}</p><p className="font-mono text-[14px]">{v}</p>{sub && <p className="truncate text-[10px] text-muted-foreground">{sub}</p>}</div>)}
-        </div>
+        {!maximized && (scanError ? <p role="status" className="px-1 text-[11px] text-muted-foreground">Historical search failed. Try again.</p>
+          : history && <p role="status" className="px-1 text-[11px] text-muted-foreground">
+            {history.events.length} catalyst events · {history.from} to {history.to}
+            {history.stale ? " · showing saved results" : history.checked < history.total ? " · partial news coverage" : ""}
+            {history.filingsLimited && " · limited filing coverage"}
+          </p>)}
         <div className="mt-2 flex min-h-0 flex-1 flex-col rounded-lg border border-border bg-card p-1.5">
-          {state === "ready" && bars ? <ProChart symbol={symbol} daily={liveBars ?? bars} spy={spy} markers={markers} levels={dark} className="h-full" />
+          {state === "ready" && bars ? <ProChart symbol={symbol} daily={liveBars ?? bars} spy={spy} markers={markers} catalysts={catalysts} upcoming={upcoming} levels={dark} compactPanels={compactPanels} maximized={maximized} pe={pe} className="h-full" />
             : <p className="m-auto flex items-center gap-2 text-sm text-muted-foreground">{state === "none" ? `No daily prices for ${symbol}.` : <><Loader2 size={14} className="animate-spin" />Loading prices…</>}</p>}
         </div>
-        <div className="flex items-center gap-3 py-1.5 text-[12px] text-muted-foreground">
+        {!maximized && <div className="flex items-center gap-3 py-1.5 text-[12px] text-muted-foreground">
           <button onClick={() => onGo(-1)} disabled={!prev} className="flex items-center gap-1 disabled:opacity-30"><ArrowUp size={13} />previous: <b className="font-mono text-foreground">{prev ?? "—"}</b></button>
           <span className="flex-1" />
-          <button onClick={() => onGo(1)} disabled={!next} className="flex items-center gap-1 disabled:opacity-30">next: <b className="font-mono text-foreground">{next ?? "—"}</b><ArrowDown size={13} /></button>
-        </div>
+          <button onClick={() => onGo(1)} aria-keyshortcuts="D" title="Next stock · D" disabled={!next} className="flex items-center gap-1 disabled:opacity-30">next: <b className="font-mono text-foreground">{next ?? "—"}</b><ArrowDown size={13} /></button>
+        </div>}
       </div>
-      <aside className="hidden w-[380px] shrink-0 flex-col border-s border-border xl:flex">
+      {detailsHandle}
+      {detailsWidth > 0 && <aside aria-label="Stock details" style={{ width:detailsWidth }} className="flex shrink-0 flex-col overflow-hidden">
         <div className="flex border-b border-border px-2">
           {([["story", "Who's behind it"], ["earnings", "Earnings"], ["news", "News"]] as const).map(([k, l]) => <button key={k} onClick={() => setTab(k)} className={`-mb-px border-b-2 px-2.5 py-2 text-[12.5px] ${tab === k ? "border-primary font-semibold" : "border-transparent text-muted-foreground hover:text-foreground"}`}>{l}</button>)}
         </div>
@@ -355,14 +680,13 @@ function StockPane({ row, prev, next, onGo }: { row: ViewRow; prev: string | nul
           {tab === "earnings" && (
             <div className="space-y-2 text-[12.5px]">
               {plan ? <p>Next report <b>{plan.date}</b>, {bellText(plan.bell)} — {plan.sessionsLeft <= 0 ? "already in the price" : `${plan.sessionsLeft} session${plan.sessionsLeft === 1 ? "" : "s"} away`}.</p> : <p className="text-muted-foreground">{news === null ? "Loading…" : "No upcoming report date yet."}</p>}
-              {reports.length > 0 && <table className="w-full text-[12px]"><thead className="text-[10.5px] text-muted-foreground"><tr className="text-end"><th className="text-start font-medium">Report</th><th className="font-medium">EPS vs est.</th><th className="font-medium">Sales</th><th className="font-medium">Gap</th><th className="font-medium">Day</th></tr></thead>
-                <tbody>{reports.map((r) => <tr key={r.date} className="border-t border-border/50 text-end"><td className="py-1 text-start font-mono">{r.date.slice(2)}</td><td className="font-mono" style={{ color: tone(r.epsSurprisePct) }}>{pct(r.epsSurprisePct, 0)}</td><td className="font-mono" style={{ color: tone(r.revSurprisePct) }}>{pct(r.revSurprisePct)}</td><td className="font-mono" style={{ color: tone(r.gapPct) }}>{pct(r.gapPct)}</td><td className="font-mono" style={{ color: tone(r.dayPct) }}>{pct(r.dayPct)}</td></tr>)}</tbody></table>}
+              <ChartEarnings symbol={symbol} />
             </div>
           )}
           {tab === "news" && (news === null ? <p className="text-sm text-muted-foreground">Loading…</p> : news.length === 0 ? <p className="text-sm text-muted-foreground">No news in the last 10 days.</p>
             : <ul className="divide-y divide-border/60">{news.slice(0, 12).map((n, i) => <li key={i} className="py-1.5"><a href={n.url} target="_blank" rel="noreferrer" className="text-[12.5px] hover:text-primary">{n.headline}</a><p className="text-[10.5px] text-muted-foreground">{n.source}</p></li>)}</ul>)}
         </div>
-      </aside>
+      </aside>}
     </div>
   );
 }

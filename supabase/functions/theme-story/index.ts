@@ -15,6 +15,7 @@
 // POST { name, mode, symbols: [{symbol, pct}], stats: {...}, refresh?: boolean, cacheOnly?: boolean }
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
+import { googleNews } from "../_shared/googleNews.ts";
 import { extractJson, hasAnyLlm, llmFetch } from "../_shared/llm.ts";
 
 const corsHeaders = {
@@ -52,26 +53,6 @@ async function finnhubNews(symbol: string): Promise<Item[]> {
         url: String(n.url), source: n.source ?? null, symbol,
         date: n.datetime ? new Date(n.datetime * 1000).toISOString().slice(0, 10) : null,
       }));
-  } catch { return []; }
-}
-
-const decode = (s: string) => s.replace(/<!\[CDATA\[|\]\]>/g, "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/<[^>]+>/g, "").trim();
-
-async function googleNews(query: string): Promise<Item[]> {
-  try {
-    const url = `https://news.google.com/rss/search?q=${encodeURIComponent(query + " when:30d")}&hl=en-US&gl=US&ceid=US:en`;
-    const r = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" } });
-    if (!r.ok) { await r.body?.cancel(); return []; }
-    const xml = await r.text();
-    const items = xml.split("<item>").slice(1, 16);
-    return items.map((it) => {
-      const tag = (t: string) => { const m = it.match(new RegExp(`<${t}[^>]*>([\\s\\S]*?)</${t}>`)); return m ? decode(m[1]) : null; };
-      const date = tag("pubDate");
-      return {
-        title: tag("title") ?? "", summary: null, url: tag("link") ?? "", source: tag("source"), symbol: null,
-        date: date && !Number.isNaN(Date.parse(date)) ? new Date(date).toISOString().slice(0, 10) : null,
-      };
-    }).filter((i) => i.title && i.url);
   } catch { return []; }
 }
 
@@ -127,7 +108,8 @@ Deno.serve(async (req) => {
     const newsSyms = syms.slice(0, 6).map((s) => s.symbol.toUpperCase());
     const [perStock, google] = await Promise.all([
       Promise.all(newsSyms.map(finnhubNews)),
-      googleNews(mode === "theme" ? `${name} stocks` : `${name} stocks industry`),
+      googleNews(`${name} stocks${mode === "theme" ? "" : " industry"} when:30d`).then(items =>
+        items.map(({ time, ...item }): Item => ({ ...item, date: time?.slice(0, 10) ?? null, summary: null, symbol: null }))),
     ]);
     // Merge and de-duplicate by headline; newest first; keep 30.
     const seen = new Set<string>();

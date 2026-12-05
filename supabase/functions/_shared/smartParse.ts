@@ -10,7 +10,7 @@ const day = (v: unknown) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}/.test(
 const arr = (v: unknown): J[] => (Array.isArray(v) ? v : []);
 
 // ---------- Funds (13F) ----------
-/** One quarter of 13F filings: how many funds, how many shares they held together, and that as % of all shares. */
+/** One quarter of 13F filings: reported filer count and aggregate shares. */
 export interface FundQuarter { date: string; funds: number | null; changePct: number | null; shares?: number | null; pctOut?: number | null }
 export interface FundMove { name: string; deltaShares: number | null; deltaValue: number | null; isNew: boolean; soldOut: boolean }
 export interface Owners {
@@ -19,6 +19,7 @@ export interface Owners {
   buyers: FundMove[]; sellers: FundMove[];
   totalBuyers: number | null; totalSellers: number | null;
   instPct: number | null;            // institutions' share of shares outstanding (%)
+  ownershipUnavailable?: "inconsistent" | "missing";
   insiderPct: number | null;
   /** registered funds (mutual funds/ETFs, N-PORT) — overlaps with the 13F number, so not added to it */
   fundsPct?: number | null;
@@ -27,23 +28,54 @@ export interface Owners {
   sharesChangePct?: number | null;
   v?: number;
 }
+export function validOwnershipPercent(value: unknown) {
+  const p = num(value);
+  return p != null && p >= 0 && p <= 100 ? p : null;
+}
+
+/** Existing cached responses used one denominator for every quarter and sometimes inferred the headline ratio. */
+export function fundOwnership(o: Owners | null | undefined, fallback: number | null | undefined = null) {
+  return o ? o.v === 2 ? null : validOwnershipPercent(o.instPct) : validOwnershipPercent(fallback);
+}
+
+export function fundOwnershipIssue(o: Owners) {
+  if (o.ownershipUnavailable === "inconsistent" || (o.instPct != null && o.instPct > 100)) {
+    return "The provider’s reported holdings exceeded 100% of shares outstanding. A reliable ownership percentage is unavailable.";
+  }
+  return "A quarter-matched ownership percentage is unavailable.";
+}
+
+/** Compare adjacent fiscal quarters, with room for calendar-month length differences. */
+export function adjacentFundQuarters(older: string, newer: string) {
+  const days = (Date.parse(newer) - Date.parse(older)) / 86_400_000;
+  return days >= 75 && days <= 105;
+}
+
 export function parseOwners(ownership: J, activity: J, summary?: J): Owners {
   const sharesOut = num(summary?.sharesOutstanding);
-  const quarters = arr(ownership?.data).map((q) => {
-    const shares = num(q.totalShares);
-    return { date: day(q.reportDate)!, funds: num(q.institutions), changePct: num(q.changePercent), shares, pctOut: shares != null && sharesOut ? Math.round((shares / sharesOut) * 10000) / 100 : null };
-  }).filter((q) => q.date).sort((a, b) => a.date.localeCompare(b.date));
+  const rows = arr(ownership?.data).map(q => ({
+    date: day(q.reportDate)!, funds: num(q.institutions), changePct: num(q.changePercent), shares: num(q.totalShares),
+  })).filter(q => q.date);
+  const quarters = [...new Map(rows.map(row => [row.date,row])).values()].sort((a,b) => a.date.localeCompare(b.date));
   const qa = quarters.at(-1), qb = quarters.at(-2);
+  const summaryDate = day(summary?.reportDate);
+  const rawPct = num(summary?.institutional?.percentOutstanding);
+  const summaryAligned = !!summaryDate && (!qa || summaryDate === qa.date);
+  const instPct = summaryAligned ? validOwnershipPercent(rawPct) : null;
+  const activityDate = day(activity?.reportDate);
+  const alignedActivity = !qa || activityDate === qa.date;
   const move = (m: J): FundMove => ({ name: str(m.name) ?? "?", deltaShares: num(m.deltaShares), deltaValue: num(m.deltaValue), isNew: m.isNewPosition === true, soldOut: m.isSoldOut === true });
   return {
     quarters,
-    reportDate: day(activity?.reportDate) ?? quarters.at(-1)?.date ?? null,
-    buyers: arr(activity?.buyers).map(move), sellers: arr(activity?.sellers).map(move),
-    totalBuyers: num(activity?.totalBuyers), totalSellers: num(activity?.totalSellers),
-    instPct: num(summary?.institutional?.percentOutstanding) ?? qa?.pctOut ?? null, insiderPct: num(summary?.insiders?.percentOutstanding),
-    fundsPct: num(summary?.funds?.percentOutstanding), sharesOut,
-    sharesChangePct: qa?.shares != null && qb?.shares ? Math.round((qa.shares / qb.shares - 1) * 10000) / 100 : null,
-    v: 2,
+    reportDate: qa?.date ?? activityDate ?? summaryDate,
+    buyers: alignedActivity ? arr(activity?.buyers).map(move) : [], sellers: alignedActivity ? arr(activity?.sellers).map(move) : [],
+    totalBuyers: alignedActivity ? num(activity?.totalBuyers) : null, totalSellers: alignedActivity ? num(activity?.totalSellers) : null,
+    instPct, ownershipUnavailable: instPct == null ? rawPct != null && rawPct > 100 ? "inconsistent" : "missing" : undefined,
+    insiderPct: summaryAligned ? validOwnershipPercent(summary?.insiders?.percentOutstanding) : null,
+    fundsPct: summaryAligned ? validOwnershipPercent(summary?.funds?.percentOutstanding) : null, sharesOut,
+    sharesChangePct: qa?.shares != null && qb?.shares && adjacentFundQuarters(qb.date,qa.date)
+      ? Math.round((qa.shares / qb.shares - 1) * 10000) / 100 : null,
+    v: 3,
   };
 }
 
@@ -199,7 +231,7 @@ export function parseScreener(v: J): { rows: SponsorRow[]; notFound: string[] } 
   const q = day(v?.vintages?.thirteenFQuarterEnd), si = day(v?.vintages?.shortInterestSettlementDate);
   return {
     rows: arr(v?.data).filter((r) => str(r.ticker)).map((r) => ({
-      symbol: String(r.ticker).toUpperCase(), filer_count: num(r.filerCount), filer_delta: num(r.filerDelta), inst_own_pct: num(r.institutionalOwnershipPercent),
+      symbol: String(r.ticker).toUpperCase(), filer_count: num(r.filerCount), filer_delta: num(r.filerDelta), inst_own_pct: validOwnershipPercent(r.institutionalOwnershipPercent),
       conviction_pct: num(r.convictionSharePercent), active_holder_change_pct: num(r.activeHolderChangePercent), short_pct: num(r.shortInterestPercent),
       days_to_cover: num(r.daysToCover), squeeze_score: num(r.squeezeScore), insider_score: num(r.insiderSentimentScore), net_insider_buy: num(r.netInsiderBuy),
       quarter_end: q, short_date: si,
@@ -239,9 +271,36 @@ export function parseSectorFlows(v: J): { reportDate: string | null; rows: Secto
 }
 
 // ---------- 8-K events (Massive) ----------
-export interface FilingEvent { date: string; category: string; detail: string | null; text: string | null; url: string | null }
-export function parseEvents(v: J): FilingEvent[] {
-  return arr(v?.results).map((r) => ({ date: day(r.filing_date)!, category: str(r.secondary_category) ?? str(r.primary_category) ?? "other", detail: str(r.tertiary_category), text: str(r.supporting_text), url: str(r.filing_url) })).filter((e) => e.date);
+export interface FilingEvent { date: string; category: string; detail: string | null; text: string | null; url: string | null; form?: "8-K" | "6-K"; acceptedAt?: string }
+export function parseEvents(v: J, issuer?: { symbol: string; cik: number | null }): FilingEvent[] {
+  return arr(v?.results).filter(r => !issuer || (issuer.cik != null ? Number(r.cik) === issuer.cik
+    : arr(r.tickers).some(t => typeof t === "string" && t.toUpperCase() === issuer.symbol)))
+    .map((r) => ({ date: day(r.filing_date)!, category: str(r.secondary_category) ?? str(r.primary_category) ?? "other", detail: str(r.tertiary_category), text: str(r.supporting_text), url: str(r.filing_url) })).filter((e) => e.date);
+}
+
+/** Filing rows from the issuer's own EDGAR submissions when structured disclosures are missing. */
+export function submissionEvents(cik: number, recent: unknown, today: string, days = 400, maxRows = 12): FilingEvent[] {
+  const data = recent as Record<string, unknown> | null | undefined;
+  const minimum = new Date(Date.parse(today) - days * 86_400_000).toISOString().slice(0,10);
+  const results: FilingEvent[] = [];
+  for (let i = 0; i < arr(data?.form).length && results.length < maxRows; i++) {
+    const form = arr(data?.form)[i];
+    if (form !== "6-K" && form !== "8-K") continue;
+    const date = day(arr(data?.filingDate)[i]);
+    const accession = str(arr(data?.accessionNumber)[i]);
+    const document = str(arr(data?.primaryDocument)[i]);
+    if (!date || date < minimum || date > today || !accession || !/^\d{10}-\d{2}-\d{6}$/.test(accession)
+      || !document || !/^[\w.-]+\.html?$/i.test(document)) continue;
+    const items = new Set(String(arr(data?.items)[i] ?? "").split(",").map(s => s.trim()));
+    const category = items.has("2.02") ? "earnings_and_performance" : items.has("2.01") ? "acquisition"
+      : items.has("1.01") ? "material_agreements" : items.has("5.02") ? "executive_leadership" : "issuer_filing";
+    const description = str(arr(data?.primaryDocDescription)[i]);
+    const text = description && !/^(?:(?:form\s+)?[68]-k|current report|report of foreign private issuer)$/i.test(description) ? description : null;
+    results.push({ date,form,category,detail:null,text,
+      url:`https://www.sec.gov/Archives/edgar/data/${cik}/${accession.replace(/-/g,"")}/${document}`,
+      acceptedAt:str(arr(data?.acceptanceDateTime)[i]) ?? undefined });
+  }
+  return results;
 }
 
 // ---------- IPOs (Massive) ----------

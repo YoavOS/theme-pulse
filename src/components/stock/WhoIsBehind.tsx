@@ -3,7 +3,8 @@ import { ArrowDownRight, ArrowUpRight, ChevronDown, Eye, Loader2, Minus } from "
 import { supabase } from "@/integrations/supabase/client";
 import { CHART } from "@/components/lens/QuarterlyChart";
 import { BIG_PART, findings, headline, money, shortDate, type Finding, type SmartStock, type Tone } from "@/lib/whoIsBehind";
-import { AnalystBars, DarkLadder, FundBars, InsiderTimeline, Meter, MoveRange, OwnershipRing, ShortArea, SplitBar } from "@/components/stock/WhoVisuals";
+import { AnalystBars, DarkLadder, FundBars, InsiderTimeline, Meter, MoveRange, OwnershipReadings, ShortArea, SplitBar } from "@/components/stock/WhoVisuals";
+import { adjacentFundQuarters, fundOwnership, type FilingEvent } from "../../../supabase/functions/_shared/smartParse";
 
 /**
  * "Who's behind it": funds, insiders, short sellers, options traders, the dark pool, analysts and the
@@ -37,12 +38,46 @@ async function load(symbol: string, parts: readonly string[]): Promise<SmartStoc
 const cache = new Map<string, { at: number; data: SmartStock; full: boolean }>();
 const inflight = new Map<string, Promise<SmartStock>>();
 const listeners = new Map<string, Set<(d: SmartStock) => void>>();
-const publish = (sym: string, d: SmartStock, full: boolean) => { cache.set(sym, { at: Date.now(), data: d, full: full || !!cache.get(sym)?.full }); listeners.get(sym)?.forEach((f) => f(d)); };
+function publish(sym: string, data: SmartStock, full: boolean) {
+  const old = cache.get(sym);
+  const parts = { ...data.parts };
+  for (const part of Object.keys(parts) as (keyof SmartStock["parts"])[]) {
+    const saved = old?.data.parts[part], incoming = parts[part];
+    if (saved && (!incoming || saved.fetchedAt > incoming.fetchedAt)) Object.assign(parts,{ [part]:saved });
+  }
+  const combined = { ...data,parts };
+  cache.set(sym,{ at:Date.now(),data:combined,full:full || !!old?.full });
+  listeners.get(sym)?.forEach(f => f(combined));
+  return combined;
+}
 function fetchShared(sym: string, parts: readonly string[]) {
   const key = `${sym}|${parts.join(",")}`;
   let p = inflight.get(key);
-  if (!p) { p = load(sym, parts).then((d) => { publish(sym, d, parts.length > 0); return d; }).finally(() => inflight.delete(key)); inflight.set(key, p); }
+  if (!p) { p = load(sym, parts).then(d => publish(sym,d,parts === FIRST)).finally(() => inflight.delete(key)); inflight.set(key, p); }
   return p;
+}
+
+/** The chart needs filings even when its smart-money sidebar is closed. */
+export function useChartFilings(symbol: string, enabled: boolean, refreshOwners: boolean) {
+  const [filings, setFilings] = useState<FilingEvent[]>(() => cache.get(symbol)?.data.parts.events?.data ?? []);
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    const update = (data: SmartStock) => { if (live) setFilings(data.parts.events?.data ?? []); };
+    const set = listeners.get(symbol) ?? new Set(); set.add(update); listeners.set(symbol,set);
+    const timer = window.setTimeout(async () => {
+      const existing = cache.get(symbol)?.data ?? await fetchShared(symbol,[]).catch(() => null);
+      if (!live) return;
+      if (existing) update(existing);
+      const parts = [];
+      const filingDate = existing?.parts.events?.fetchedAt;
+      if (!filingDate || Date.now() - Date.parse(filingDate) >= 864e5) parts.push("events");
+      if (refreshOwners && existing?.parts.owners && existing.parts.owners.data.v !== 3) parts.push("owners");
+      if (parts.length) void fetchShared(symbol,parts).catch(() => null);
+    },850);
+    return () => { live = false; window.clearTimeout(timer); set.delete(update); };
+  },[symbol,enabled,refreshOwners]);
+  return filings;
 }
 
 /** The smart-money parts of one stock, shared by every component that asks for the same symbol. */
@@ -63,7 +98,7 @@ export function useSmartStock(symbol: string, auto = true) {
     return () => { live = false; set.delete(on); };
   }, [symbol, auto]);
   const first = () => { setState("more"); fetchShared(symbol, FIRST).catch(() => setState("ready")); };
-  const canFirst = !!data && FIRST.some((p) => !data.parts[p]);
+  const canFirst = !!data && (FIRST.some((p) => !data.parts[p]) || data.parts.owners?.data.v !== 3);
   const more = () => { setState("more"); fetchShared(symbol, LATER).catch(() => setState("ready")); };
   const missingLater = data ? LATER.filter((p) => !data.parts[p]) : [];
   const canMore = missingLater.length > 0 && data?.keys?.tradytics !== false;
@@ -101,14 +136,16 @@ export function WhoStats({ symbol, price, auto = true, compact = false }: { symb
   if (s.state === "error") return <p className="rounded-xl border border-border p-4 text-sm text-muted-foreground">{s.error}</p>;
   const o = p?.owners?.data, ins = p?.insiders?.data, sh = p?.shorts?.data, op = p?.options?.data, an = p?.analysts?.data;
   const q = o?.quarters ?? [], last = q.at(-1), prev = q.at(-2);
-  const fundCh = last?.funds != null && prev?.funds ? (last.funds / prev.funds - 1) * 100 : null;
+  const consecutive = !!last && !!prev && adjacentFundQuarters(prev.date,last.date);
+  const fundCh = consecutive && last?.funds != null && prev?.funds ? (last.funds / prev.funds - 1) * 100 : null;
   const sp = d?.sponsorship;
+  const ownership = fundOwnership(o,sp?.inst_own_pct);
   const lastShort = sh?.history.at(-1);
   const topDark = op?.dark?.levels.slice().sort((a, b) => b.notional - a.notional)[0];
   const unplanned = ins ? ins.trades.filter((t) => t.side === "sell" && !t.plan && Date.parse(t.date) > Date.now() - 90 * 864e5).reduce((a, t) => a + (t.value ?? 0), 0) : 0;
   const cells: { k: string; v: string; sub?: string; t: Tone }[] = [
     { k: "Number of funds", v: last?.funds != null ? last.funds.toLocaleString("en-US") : sp?.filer_count?.toLocaleString("en-US") ?? "—", sub: fundCh != null ? `${fundCh >= 0 ? "+" : ""}${fundCh.toFixed(1)}% vs last quarter` : sp?.filer_delta != null ? `${sp.filer_delta >= 0 ? "+" : ""}${sp.filer_delta} vs last quarter` : undefined, t: "flat" },
-    { k: "Funds' share of the company", v: o?.instPct != null ? `${o.instPct.toFixed(1)}%` : sp?.inst_own_pct != null ? `${Math.round(sp.inst_own_pct)}%` : "—", sub: o?.sharesChangePct != null ? `${o.sharesChangePct >= 0 ? "+" : "−"}${Math.abs(o.sharesChangePct).toFixed(1)}% shares held vs last quarter` : o?.totalBuyers != null ? `${o.totalBuyers.toLocaleString("en-US")} added · ${o.totalSellers?.toLocaleString("en-US") ?? "—"} cut` : undefined, t: o?.sharesChangePct != null ? (o.sharesChangePct >= 1.5 ? "up" : o.sharesChangePct <= -1.5 ? "down" : "flat") : "flat" },
+    { k: "Reported institutional ownership", v: ownership != null ? `${ownership.toFixed(1)}%` : "Unavailable", sub: consecutive && o?.sharesChangePct != null ? `${o.sharesChangePct >= 0 ? "+" : "−"}${Math.abs(o.sharesChangePct).toFixed(1)}% reported shares vs last quarter` : undefined, t: "flat" },
     { k: "Insiders, 90 days", v: ins ? (ins.buyValue90 ? `+${money(ins.buyValue90)}` : ins.sellValue90 ? `−${money(ins.sellValue90)}` : "none") : "—", sub: ins ? (ins.buyers90 ? `${ins.buyers90} bought${ins.sellers90 ? `, ${ins.sellers90} sold` : ""}` : ins.sellValue90 ? (() => { const top = (ins.people90 ?? []).filter((x) => x.side === "sell" && x.pctOfHolding != null).sort((a, b) => b.pctOfHolding! - a.pctOfHolding!)[0]; return top ? `biggest sale ${top.pctOfHolding! < 1 ? "<1" : top.pctOfHolding!.toFixed(0)}% of a holding${top.plannedShare >= 0.5 ? " (planned)" : ""}` : unplanned ? `${money(unplanned)} not pre-planned` : "all pre-planned sales"; })() : "no open-market trades") : undefined, t: tone("insiders") },
     { k: "Short interest", v: sh?.pctFloat != null ? `${sh.pctFloat.toFixed(1)}% of float` : sp?.short_pct != null ? `${sp.short_pct.toFixed(1)}%` : "—", sub: lastShort ? `${lastShort.daysToCover?.toFixed(1) ?? "—"} days to cover${sh?.changePct != null ? ` · ${sh.changePct >= 0 ? "+" : ""}${sh.changePct.toFixed(0)}%` : ""}` : undefined, t: tone("shorts") },
     { k: "Options expect", v: op?.vol?.expectedMovePct != null ? `±${op.vol.expectedMovePct.toFixed(1)}%` : "—", sub: op?.vol ? `${op.vol.expectedMoveExpiry ? `by ${shortDate(op.vol.expectedMoveExpiry).replace(/, \d{4}$/, "")} · ` : ""}IV rank ${op.vol.ivRank != null ? Math.round(op.vol.ivRank) : "—"}` : "not loaded", t: tone("options") },
@@ -154,7 +191,7 @@ export function WhoIsBehind({ symbol, price, onDarkLevels, auto = true, compact 
     const p = data?.parts;
     if (!p) return null;
     switch (a) {
-      case "funds": { const o = p.owners?.data; if (!o) return null; return <div className="space-y-3"><FundBars o={o} />{o.totalBuyers != null && o.totalSellers != null && <SplitBar left={o.totalBuyers} right={o.totalSellers} leftLabel={`${o.totalBuyers.toLocaleString("en-US")} funds added`} rightLabel={`${o.totalSellers.toLocaleString("en-US")} cut or sold`} />}<OwnershipRing inst={o.instPct} insider={o.insiderPct} /></div>; }
+      case "funds": { const o = p.owners?.data; if (!o) return null; return <div className="space-y-3"><FundBars o={o} />{o.totalBuyers != null && o.totalSellers != null && <SplitBar left={o.totalBuyers} right={o.totalSellers} leftLabel={`${o.totalBuyers.toLocaleString("en-US")} funds added`} rightLabel={`${o.totalSellers.toLocaleString("en-US")} cut or sold`} />}<OwnershipReadings owners={o} /></div>; }
       case "insiders": return p.insiders?.data ? <InsiderTimeline i={p.insiders.data} today={today} /> : null;
       case "shorts": return p.shorts?.data ? <ShortArea s={p.shorts.data} /> : null;
       case "options": { const v = p.options?.data?.vol; if (!v) return null; return <div className="space-y-3"><MoveRange v={v} price={price} />{v.ivRank != null && <Meter v={v.ivRank} label="Option prices vs their past year (IV rank)" lowText="cheap" highText="expensive" />}</div>; }

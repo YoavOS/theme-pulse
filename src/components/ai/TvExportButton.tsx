@@ -1,4 +1,5 @@
-import { ClipboardCopy, Download, TrendingUp } from "lucide-react";
+import { BarChart3, ClipboardCopy, Download, TrendingUp } from "lucide-react";
+import { useOpenChartList } from "@/components/rs/ChartListButton";
 import { toast } from "sonner";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { buildTvText, type TvSection } from "@/lib/industryRanking";
@@ -12,6 +13,7 @@ import { useTickersIn } from "@/lib/tvTickers";
 export interface TvOption { label: string; sections: TvSection[] }
 
 export function TvExportButton({ options, fileName, he = false, className = "" }: { options: TvOption[]; fileName: string; he?: boolean; className?: string }) {
+  const openChartList = useOpenChartList();
   const usable = options.map((o) => ({ ...o, built: buildTvText(o.sections) })).filter((o) => o.built.symbols > 0);
   const t = (en: string, h: string) => (he ? h : en);
   const report = (b: ReturnType<typeof buildTvText>) =>
@@ -44,6 +46,7 @@ export function TvExportButton({ options, fileName, he = false, className = "" }
           <div key={o.label}>
             {i > 0 && <DropdownMenuSeparator />}
             <DropdownMenuLabel className="text-[11px] font-medium text-muted-foreground">{o.label} · {report(o.built)}</DropdownMenuLabel>
+            <DropdownMenuItem onSelect={() => openChartList(o.label,o.sections)} className="gap-2 text-[12.5px]"><BarChart3 size={13} /> {t("View in Chart View", "הצגה בתצוגת תרשימים")}</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => download(o)} className="gap-2 text-[12.5px]"><Download size={13} /> {t("Download .txt for Import list", "הורדת קובץ txt לייבוא")}</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => void copy(o)} className="gap-2 text-[12.5px]"><ClipboardCopy size={13} /> {t("Copy to clipboard", "העתקה ללוח")}</DropdownMenuItem>
           </div>
