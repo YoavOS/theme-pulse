@@ -11,6 +11,8 @@ import { fundView } from "@/lib/sponsorship";
 import { getStockBars } from "@/lib/stockBars";
 import { openChart } from "@/lib/chart";
 import { ProChart, type ProLevel, type ProMarker } from "@/components/chart/ProChart";
+import { useFundamentalsLens } from "@/hooks/useFundamentalsLens";
+import { fmtPe, peFromLens } from "@/lib/peHistory";
 import { WhoIsBehind, WhoStats } from "@/components/stock/WhoIsBehind";
 import { CHART } from "@/components/lens/QuarterlyChart";
 import { backedLeaders, signalsBySymbol, type SmartLists } from "@/lib/smartMoney";
@@ -261,6 +263,11 @@ function StockPane({ row, prev, next, onGo }: { row: ViewRow; prev: string | nul
   const [earn, setEarn] = useState<EarnRow[]>([]);
   const [news, setNews] = useState<NewsItem[] | null>(null);
   const [tab, setTab] = useState<"story" | "earnings" | "news">(() => store.raw("cv-tab", "story"));
+  // the company's reports (for P/E), asked for only once the list rests on a stock for a moment
+  const [lensSym, setLensSym] = useState<string | null>(null);
+  useEffect(() => { const h = window.setTimeout(() => setLensSym(row.symbol), 900); return () => window.clearTimeout(h); }, [row.symbol]);
+  const { data: lens, error: lensErr } = useFundamentalsLens(lensSym);
+  const pe = useMemo(() => (lens?.symbol === row.symbol ? peFromLens(lens) : null), [lens, row.symbol]);
   useEffect(() => store.set("cv-tab", tab), [tab]);
   const [dark, setDark] = useState<ProLevel[]>([]);
   const onDark = useCallback((l: { price: number; label: string }[]) => setDark(l.map((x) => ({ ...x, color: "hsl(265 70% 65%)" }))), []);
@@ -326,18 +333,19 @@ function StockPane({ row, prev, next, onGo }: { row: ViewRow; prev: string | nul
             <Link to={`/portfolio?add=${symbol}`} className={`${link} border-primary/40 bg-primary/10 text-primary`}><Briefcase size={12} />Portfolio</Link>
           </div>
         </div>
-        <div className="mt-1.5 grid grid-cols-3 overflow-hidden rounded-lg border border-border bg-card text-[11px] sm:grid-cols-6">
+        <div className="mt-1.5 grid grid-cols-4 overflow-hidden rounded-lg border border-border bg-card text-[11px] sm:grid-cols-7">
           {[
             ["RS rating", String(row.rating ?? "—"), t?.rs?.newHigh ? "RS line at a new high" : t?.rs ? `RS line ${pct(t.rs.fromHigh)} from high` : ""],
             ["Stage", row.stage != null ? String(row.stage) : "—", ""],
             ["vs 21-day EMA", pct(t?.vsEma21), t?.ema21 != null ? t.ema21.toFixed(2) : ""],
             ["From 52-week high", pct(t?.fromHigh), t?.high52 != null ? `high ${t.high52.toFixed(2)}` : ""],
             ["ATR", t?.atrPct != null ? `${t.atrPct.toFixed(1)}%` : "—", ""],
+            ["P/E", pe ? (pe.current != null ? fmtPe(pe.current) : (pe.points.at(-1)?.eps ?? 1) <= 0 ? "loss" : "—") : lensErr ? "—" : "…", pe?.current != null && pe.industry != null ? `industry ${fmtPe(pe.industry)}${pe.peers != null ? ` · peers ${fmtPe(pe.peers)}` : ""}` : pe?.peers != null ? `peers ${fmtPe(pe.peers)}` : ""],
             ["Next report", plan ? new Date(`${plan.date}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }) : row.nextReport ? row.nextReport.slice(5) : "—", plan ? bellText(plan.bell) : ""],
           ].map(([k, v, sub]) => <div key={k} className="border-e border-border px-2.5 py-1.5 last:border-e-0"><p className="text-muted-foreground">{k}</p><p className="font-mono text-[14px]">{v}</p>{sub && <p className="truncate text-[10px] text-muted-foreground">{sub}</p>}</div>)}
         </div>
         <div className="mt-2 flex min-h-0 flex-1 flex-col rounded-lg border border-border bg-card p-1.5">
-          {state === "ready" && bars ? <ProChart symbol={symbol} daily={liveBars ?? bars} spy={spy} markers={markers} levels={dark} className="h-full" />
+          {state === "ready" && bars ? <ProChart symbol={symbol} daily={liveBars ?? bars} spy={spy} markers={markers} levels={dark} pe={pe} className="h-full" />
             : <p className="m-auto flex items-center gap-2 text-sm text-muted-foreground">{state === "none" ? `No daily prices for ${symbol}.` : <><Loader2 size={14} className="animate-spin" />Loading prices…</>}</p>}
         </div>
         <div className="flex items-center gap-3 py-1.5 text-[12px] text-muted-foreground">

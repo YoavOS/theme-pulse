@@ -6,6 +6,7 @@ import {
 import { Eraser, Magnet, Minus, MousePointer2, MoveDiagonal, MoveRight, Ruler, Square, Waves } from "lucide-react";
 import { DrawSettings, DrawToolbar, NO_STATS, dashArray, extRight, isLine, templateFor, type Draw } from "@/components/chart/DrawingSettings";
 import { emaSeries, smaSeries, type Bars } from "@/lib/portfolio/engine";
+import { fmtPe, peSeries, usualPe, type PeData } from "@/lib/peHistory";
 import { anchoredVwap, distToSegment, measure, pointAt, pointIndex, rayEnd, rsLine, toWeekly, weeklyRs, type ChartPoint } from "@/lib/proChart";
 
 /**
@@ -30,7 +31,9 @@ const IND = [
   { key: "s50", label: "50 SMA", color: "#4aa8e8" },
   { key: "s200", label: "200 SMA", color: "#e0558f" },
 ] as const;
-type IndKey = (typeof IND)[number]["key"] | "vol" | "rs";
+type IndKey = (typeof IND)[number]["key"] | "vol" | "rs" | "pe";
+const PE_COLOR = "#e8b04a";
+const PE_REF = { industry: "#e0558f", peers: "#a173e6", usual: "#8a94a6" };
 const RANGES = [["1M", 21], ["3M", 63], ["6M", 126], ["1Y", 252], ["2Y", 504], ["All", 99999]] as const;
 const store = { get<T>(k: string, d: T): T { try { const v = localStorage.getItem(k); return v ? (JSON.parse(v) as T) : d; } catch { return d; } }, set(k: string, v: unknown) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } } };
 const fmtP = (v: number) => (Math.abs(v) >= 1000 ? v.toFixed(0) : Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(2));
@@ -53,12 +56,14 @@ function cssColor(expr: string) {
   return c || "#888";
 }
 
-export function ProChart({ symbol, daily, spy, markers = [], levels = [], className = "" }: {
+export function ProChart({ symbol, daily, spy, markers = [], levels = [], className = "", pe }: {
   symbol: string; daily: Bars; spy?: Bars | null; markers?: ProMarker[]; levels?: ProLevel[]; className?: string;
+  /** Price-to-earnings data: adds a P/E pane (undefined = no P/E button at all; null = still loading or none). */
+  pe?: PeData | null;
 }) {
   // ---- settings ----
   const [interval, setIntervalS] = useState<"D" | "W">(() => store.get("pc-interval", "D"));
-  const [ind, setInd] = useState<Record<IndKey, boolean>>(() => ({ e9: false, e21: true, s50: true, s200: true, vol: true, rs: true, ...store.get("pc-ind", {}) }));
+  const [ind, setInd] = useState<Record<IndKey, boolean>>(() => ({ e9: false, e21: true, s50: true, s200: true, vol: true, rs: true, pe: true, ...store.get("pc-ind", {}) }));
   const [log, setLog] = useState<boolean>(() => store.get("pc-log", false));
   const [magnet, setMagnet] = useState<boolean>(() => store.get("pc-magnet", true));
   const [rangeKey, setRangeKey] = useState<string>(() => store.get("pc-range", "6M"));
@@ -76,6 +81,9 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
     rs: interval === "W" ? weeklyRs(bars, spy ?? null) : rsLine(bars, spy ?? null),
   }), [bars, spy, interval]);
   const hasRs = ind.rs && !!spy && series.rs.some((v) => v != null);
+  const peLine = useMemo(() => (pe ? peSeries(bars.d, bars.c, pe.points) : bars.d.map(() => null)), [pe, bars]);
+  const peUsual = useMemo(() => usualPe(bars.d, peLine), [bars, peLine]);
+  const hasPe = ind.pe && !!pe && peLine.some((v) => v != null);
 
   // ---- drawings ----
   const dkey = `pc-draw-${symbol}`;
@@ -100,6 +108,9 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
   const vol = useRef<ISeriesApi<"Histogram"> | null>(null);
   const lines = useRef<Record<string, ISeriesApi<"Line">>>({});
   const rsSeries = useRef<ISeriesApi<"Line"> | null>(null);
+  const peEl = useRef<HTMLDivElement>(null);
+  const peSer = useRef<ISeriesApi<"Line"> | null>(null);
+  const peRefLines = useRef<IPriceLine[]>([]);
   const avwapSeries = useRef<Map<string, ISeriesApi<"Line">>>(new Map());
   const priceLines = useRef<IPriceLine[]>([]);
   const [tick, setTick] = useState(0); // re-draw the overlay when the chart moves
@@ -139,7 +150,15 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
       rc.priceScale("right").applyOptions({ scaleMargins: { top: 0.12, bottom: 0.08 } });
       c.timeScale().subscribeVisibleLogicalRangeChange((r) => { if (r) rc!.timeScale().setVisibleLogicalRange(r); });
     }
-    return () => { c.remove(); rc?.remove(); chart.current = null; rsChart.current = null; avwapSeries.current.clear(); priceLines.current = []; };
+    // P/E in its own pane too
+    let pc: IChartApi | null = null;
+    if (peEl.current) {
+      pc = createChart(peEl.current, { ...base, timeScale: { ...base.timeScale, visible: false }, crosshair: { mode: CrosshairMode.Normal, vertLine: { visible: true, labelVisible: false }, horzLine: { visible: false } }, handleScroll: false, handleScale: false, localization: { priceFormatter: (v: number) => `${v.toFixed(0)}x` } });
+      peSer.current = pc.addLineSeries({ color: PE_COLOR, lineWidth: 2, priceLineVisible: false, lastValueVisible: true, crosshairMarkerVisible: false });
+      pc.priceScale("right").applyOptions({ scaleMargins: { top: 0.18, bottom: 0.08 } });
+      c.timeScale().subscribeVisibleLogicalRangeChange((r) => { if (r) pc!.timeScale().setVisibleLogicalRange(r); });
+    }
+    return () => { c.remove(); rc?.remove(); pc?.remove(); chart.current = null; rsChart.current = null; peSer.current = null; peRefLines.current = []; avwapSeries.current.clear(); priceLines.current = []; };
   }, [theme]);
 
   // data
@@ -150,9 +169,25 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
     vol.current!.setData(bars.v.map((v, i) => ({ time: t[i], value: v, color: bars.c[i] >= bars.o[i] ? `${theme.up.replace("rgb", "rgba").replace(")", ", 0.28)")}` : `${theme.down.replace("rgb", "rgba").replace(")", ", 0.28)")}` })));
     for (const x of IND) lines.current[x.key].setData(series[x.key].map((v, i) => (v == null ? { time: t[i] } : { time: t[i], value: v })));
     rsSeries.current?.setData(series.rs.map((v, i) => (v == null ? { time: t[i] } : { time: t[i], value: v })));
+    peSer.current?.setData(peLine.map((v, i) => (v == null ? { time: t[i] } : { time: t[i], value: v })));
     const mk = markers.map((m) => ({ i: Math.max(0, pointIndex(bars.d, { t: m.date, p: 0 })), m })).filter((x) => x.i < N).sort((a, b) => a.i - b.i);
     candle.current.setMarkers(mk.map(({ i, m }) => ({ time: t[i], position: "belowBar" as const, color: m.color ?? "#5b8def", shape: "circle" as const, text: m.label })));
-  }, [bars, series, markers, theme, N]);
+  }, [bars, series, peLine, markers, theme, N]);
+  // P/E reference lines: the industry's usual P/E, the peers' median, and the stock's own 3-year median
+  useEffect(() => {
+    const s = peSer.current; if (!s) return;
+    for (const l of peRefLines.current) s.removePriceLine(l);
+    const refs: [number | null | undefined, string, string, LineStyle][] = [
+      [pe?.industry, "industry", PE_REF.industry, LineStyle.Dashed], [pe?.peers, "peers", PE_REF.peers, LineStyle.Dotted], [peUsual, "its usual", PE_REF.usual, LineStyle.Dashed],
+    ];
+    const vals = refs.map(([v]) => v).filter((v): v is number => v != null && v > 0);
+    // keep the reference lines on screen even when the stock trades far from them
+    s.applyOptions({ autoscaleInfoProvider: (orig: () => { priceRange: { minValue: number; maxValue: number } } | null) => {
+      const r = orig(); if (!r || !vals.length) return r;
+      return { ...r, priceRange: { minValue: Math.min(r.priceRange.minValue, ...vals) * 0.95, maxValue: Math.max(r.priceRange.maxValue, ...vals) * 1.05 } };
+    } });
+    peRefLines.current = refs.filter(([v]) => v != null && v > 0).map(([v, title, color, lineStyle]) => s.createPriceLine({ price: v!, color, lineWidth: 1, lineStyle, axisLabelVisible: true, title }));
+  }, [pe, peUsual, hasPe]);
 
   // visible range: a fresh stock, interval or range button starts at the right edge
   const fit = useCallback((key: string) => {
@@ -456,7 +491,7 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
           {RANGES.map(([k]) => <button key={k} onClick={() => { setRangeKey(k); fit(k); }} className={`px-1.5 py-0.5 font-mono ${rangeKey === k ? "bg-primary/20 font-semibold text-primary" : "text-muted-foreground hover:text-foreground"}`}>{k}</button>)}
         </div>
         <div className="flex flex-wrap gap-1">
-          {[...IND, { key: "vol", label: "Volume", color: theme.text }, { key: "rs", label: "RS line", color: "#5b8def" }].map((x) => (
+          {[...IND, { key: "vol", label: "Volume", color: theme.text }, { key: "rs", label: "RS line", color: "#5b8def" }, ...(pe !== undefined ? [{ key: "pe", label: "P/E", color: PE_COLOR }] : [])].map((x) => (
             <button key={x.key} onClick={() => setInd((s) => ({ ...s, [x.key]: !s[x.key as IndKey] }))} aria-pressed={ind[x.key as IndKey]}
               className={`rounded border px-1.5 py-0.5 ${ind[x.key as IndKey] ? "border-border" : "border-transparent text-muted-foreground line-through opacity-60"}`} style={ind[x.key as IndKey] ? { color: x.color } : undefined}>{x.label}</button>
           ))}
@@ -518,6 +553,16 @@ export function ProChart({ symbol, daily, spy, markers = [], levels = [], classN
             <div ref={rsEl} className="absolute inset-0" />
             <span className="pointer-events-none absolute left-2 top-1 z-[2] text-[10.5px] text-muted-foreground">RS line vs SPY</span>
           </div>
+          <div className="relative shrink-0 border-t border-border/60" style={{ height: hasPe ? "19%" : 0, display: hasPe ? undefined : "none" }}>
+            <div ref={peEl} className="absolute inset-0" />
+            <p className="pointer-events-none absolute left-2 top-1 z-[2] flex flex-wrap gap-x-2.5 text-[10.5px] text-muted-foreground">
+              <span title="Price ÷ earnings per share of the last 12 months that were reported by that day">P/E <span style={{ color: PE_COLOR }}>{fmtPe(peLine[li] ?? null)}</span></span>
+              {pe?.industry != null && <span style={{ color: PE_REF.industry }} title={`Damodaran's ${pe.industryName ?? "industry"} P/E, money-making companies only (January data)`}>industry {fmtPe(pe.industry)}</span>}
+              {pe?.peers != null && <span style={{ color: PE_REF.peers }} title={`Median P/E of ${pe.peerGroup ?? "its peers"} in this app`}>peers {fmtPe(pe.peers)}</span>}
+              {peUsual != null && <span style={{ color: PE_REF.usual }} title="The median of this stock's own P/E over the last 3 years">its usual {fmtPe(peUsual)}</span>}
+            </p>
+          </div>
+          {ind.pe && pe && !hasPe && pe.note && <p className="px-2 pt-1 text-[10.5px] text-muted-foreground">P/E: {pe.note}</p>}
           <p className="pt-0.5 text-end text-[9.5px] text-muted-foreground">Chart engine: <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer" className="hover:underline">TradingView Lightweight Charts™</a></p>
         </div>
       </div>
