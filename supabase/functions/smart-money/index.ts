@@ -78,7 +78,7 @@ async function fetchPart(sym: string, part: Part): Promise<unknown | null> {
 }
 
 async function filingHistory(db: SupabaseClient, symbol: string, days: number) {
-  const key = `chart-filing-history:${symbol}:${days}`;
+  const key = `chart-filing-history:v2:${symbol}:${days}`;
   const { data:saved } = await db.from("smart_lists").select("data,fetched_at").eq("key",key).maybeSingle();
   if (saved && Date.now() - Date.parse(saved.fetched_at) < D) return saved.data;
   const cik = await secCik(symbol).catch(() => null);
@@ -87,6 +87,19 @@ async function filingHistory(db: SupabaseClient, symbol: string, days: number) {
   const payload = await ms(`/stocks/filings/8-K/vX/disclosures?${filter}&filing_date.gte=${from}&filing_date.lte=${to}&limit=150&sort=filing_date.desc`,false,4_000);
   let rows = parseEvents(payload,{symbol,cik}).filter(event => event.date >= from && event.date <= to);
   let covered = !!payload;
+  // Massive's 8-K disclosures may start well after the scan's first day: fill the earlier part from the issuer's EDGAR list
+  const oldest = rows.reduce((min, event) => event.date < min ? event.date : min, to);
+  const lateStart = rows.length > 0 && !payload?.next_url && Date.parse(oldest) - Date.parse(from) > 60 * 86_400_000;
+  if (lateStart && cik != null) {
+    const response = await fetch(`https://data.sec.gov/submissions/CIK${String(cik).padStart(10,"0")}.json`,{
+      headers:{"User-Agent":SEC_UA},signal:AbortSignal.timeout(4_000),
+    }).catch(() => null);
+    if (response?.ok) {
+      const data = await response.json().catch(() => null);
+      if (data?.filings?.recent && Number(data.cik) === cik)
+        rows = [...rows,...submissionEvents(cik,data.filings.recent,to,days,100).filter(event => event.date >= from && event.date < oldest)];
+    } else await response?.body?.cancel().catch(() => {});
+  }
   if (!rows.length && cik != null) {
     const response = await fetch(`https://data.sec.gov/submissions/CIK${String(cik).padStart(10,"0")}.json`,{
       headers:{"User-Agent":SEC_UA},signal:AbortSignal.timeout(4_000),
@@ -256,7 +269,7 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   const db = createClient(SB_URL, SB_KEY);
   try {
-    const body = await req.json().catch(() => ({})) as { action?: string; symbol?: string; parts?: string[]; symbols?: string[] };
+    const body = await req.json().catch(() => ({})) as { action?: string; symbol?: string; parts?: string[]; symbols?: string[]; days?: number };
     const action = body.action ?? "lists";
     let result: unknown;
     if (action === "stock") {
@@ -269,7 +282,7 @@ Deno.serve(async (req) => {
     if (action === "chart-filing-history") {
       const symbol = typeof body.symbol === "string" ? body.symbol.toUpperCase() : "";
       if (!symOk(symbol)) return json({ok:false,error:"Invalid ticker"},400);
-      const days = [183,365,730].includes(body.days) ? Number(body.days) : 365;
+      const days = [183,365,730].includes(Number(body.days)) ? Number(body.days) : 365;
       return json(await filingHistory(db,symbol,days));
     }
     if (action === "lists") return json(await lists(db));

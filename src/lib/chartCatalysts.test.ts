@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { catalystAnchors, chartCatalysts, isChartCatalyst } from "./chartCatalysts";
+import type { EarnRow } from "@/lib/portfolio/engine";
 
 describe("candle catalyst notes", () => {
   it("uses the Eastern announcement date and marks releases after an early close", () => {
@@ -53,5 +54,25 @@ describe("candle catalyst notes", () => {
       title:"EPS 2.00 vs 1.90 est.", url:"https://www.sec.gov/filing", timing:"After the close",
     })]);
     expect(events.find(e => e.kind === "Issuer filing")?.source).toBe("SEC 6-K filing");
+  });
+});
+
+describe("catalyst scan results on the chart", () => {
+  const earn = [{ date: "2025-08-05", hour: "amc", quarter: 2, year: 2025, epsActual: 1, epsEstimate: 0.9, revenueActual: 1e9, revenueEstimate: 9e8 }] as EarnRow[];
+  const release = { date: "2025-08-05", category: "earnings_and_performance", detail: null, text: "Company reports second quarter 2025 results", url: "https://www.sec.gov/x.htm", form: "8-K" as const };
+  it("joins a report's figures and its SEC release into one note, even when the release came twice", () => {
+    const events = chartCatalysts([], [release, { ...release }], earn).filter(isChartCatalyst);
+    expect(events).toHaveLength(1);
+    expect(events[0].title).toContain("EPS 1.00 vs 0.90 est.");
+    expect(events[0].url).toBe(release.url);
+  });
+  it("reads foreign issuers' 6-K results releases", () => {
+    const sixK = ["Third Quarter 2026 Results", "Press release: Q3 2026 financial results", "Report on unaudited results for the first half 2026"]
+      .map((text, i) => ({ date: `2026-0${i + 1}-12`, category: "issuer_filing", detail: null, text, url: `https://www.sec.gov/${i}.htm`, form: "6-K" as const }));
+    expect(chartCatalysts([], sixK, []).filter(isChartCatalyst).map((e) => e.kind)).toEqual(["Earnings", "Earnings", "Earnings"]);
+  });
+  it("doesn't take meeting or trial results for earnings", () => {
+    const other = [{ date: "2026-05-01", category: "issuer_filing", detail: null, text: "Results of annual general meeting voting", url: null, form: "6-K" as const }];
+    expect(chartCatalysts([], other, []).filter(isChartCatalyst)).toEqual([]);
   });
 });

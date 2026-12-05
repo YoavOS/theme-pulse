@@ -11,6 +11,7 @@ import { ChartPaneResize, useChartPaneSize } from "@/components/chart/ChartPaneR
 import { DrawSettings, DrawToolbar, NO_STATS, dashArray, extRight, isLine, templateFor, type Draw } from "@/components/chart/DrawingSettings";
 import { emaSeries, smaSeries, type Bars } from "@/lib/portfolio/engine";
 import { anchoredVwap, distToSegment, measure, pointAt, pointIndex, projectedSessions, rayEnd, rsLine, sessionOpen, toWeekly, weeklyRs, type ChartPoint } from "@/lib/proChart";
+import type { EarningsSummary } from "@/lib/earningsSummary";
 import { catalystAnchors, catalystRank, type ChartCatalyst } from "@/lib/chartCatalysts";
 
 /**
@@ -25,7 +26,7 @@ import { catalystAnchors, catalystRank, type ChartCatalyst } from "@/lib/chartCa
  */
 export type Tool = "cursor" | "trend" | "ray" | "hline" | "rect" | "avwap" | "measure";
 export interface ProLevel { price: number; label: string; color: string }
-export interface ProMarker { date: string; label: string; title?: string; color?: string }
+export interface ProMarker { date: string; label: string; title?: string; color?: string; /** shown when hovering the marker */ summary?: EarningsSummary }
 export interface ProEarnings { date: string; timing: string }
 
 const COLORS = ["#5b8def", "#f0a830", "#2fbf71", "#e0558f", "#a173e6"];
@@ -151,6 +152,8 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
   const priceLines = useRef<IPriceLine[]>([]);
   const [tick, setTick] = useState(0); // re-draw the overlay when the chart moves
   const [legendI, setLegendI] = useState<number | null>(null);
+  // the earnings marker under the mouse (the chart engine reports the hovered marker's id)
+  const [markHover, setMarkHover] = useState<{ id: string; x: number; y: number } | null>(null);
   const theme = useMemo(() => ({
     up: cssColor("hsl(var(--up))"), down: cssColor("hsl(var(--down))"), text: cssColor("hsl(var(--muted-foreground))"),
     grid: cssColor("hsl(var(--border) / 0.45)"), border: cssColor("hsl(var(--border))"), fg: cssColor("hsl(var(--foreground))"), bg: cssColor("hsl(var(--card))"),
@@ -176,7 +179,11 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
     vol.current = c.addHistogramSeries({ priceFormat: { type: "volume" }, priceScaleId: "vol", lastValueVisible: false, priceLineVisible: false });
     c.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
     for (const x of IND) lines.current[x.key] = c.addLineSeries({ color: x.color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-    c.subscribeCrosshairMove((p) => setLegendI(p.logical != null && p.point ? Math.round(p.logical) : null));
+    c.subscribeCrosshairMove((p) => {
+      setLegendI(p.logical != null && p.point ? Math.round(p.logical) : null);
+      const id = typeof p.hoveredObjectId === "string" && p.hoveredObjectId.startsWith("mk:") ? p.hoveredObjectId : null;
+      setMarkHover((cur) => (id && p.point ? (cur?.id === id ? cur : { id, x: p.point.x, y: p.point.y }) : null));
+    });
     // RS line in its own pane, kept in step with the main chart
     let rc: IChartApi | null = null;
     if (rsEl.current) {
@@ -218,7 +225,7 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
       ...futureDates.map(date => ({ time:ts(date) }))]);
     const mk = markers.map(m => ({ i:isTwoHour ? bars.d.findIndex(date => date.startsWith(m.date))
       : Math.max(0,pointIndex(bars.d,{t:m.date,p:0})), m })).filter(x => x.i >= 0 && x.i < N).sort((a, b) => a.i - b.i);
-    candle.current.setMarkers(mk.map(({ i, m }) => ({ time: t[i], position: "belowBar" as const, color: m.color ?? "#5b8def", shape: "circle" as const, text: m.label })));
+    candle.current.setMarkers(mk.map(({ i, m }) => ({ time: t[i], position: "belowBar" as const, color: m.color ?? "#5b8def", shape: "circle" as const, text: m.label, id: `mk:${m.date}` })));
   }, [bars,series,markers,theme,N,futureDates,isTwoHour]);
 
   // A fresh stock or interval starts at the right edge with the saved opening range.
@@ -609,6 +616,19 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
         <div className="flex min-w-0 flex-1 flex-col">
           <div ref={paneBox} className="relative min-h-0 flex-1" data-price-plot onContextMenu={onDrawingContextMenu}>
             <div ref={mainEl} className="absolute inset-0" />
+            {markHover && (() => {
+              const m = markers.find((x) => `mk:${x.date}` === markHover.id);
+              if (!m || (!m.summary && !m.title)) return null;
+              const w = 270, left = Math.max(4, Math.min(markHover.x - w / 2, paneW - w - 4)), below = markHover.y < paneH * 0.6;
+              return <div role="tooltip" aria-label="Earnings summary" className="pointer-events-none absolute z-[7] rounded-lg border border-border bg-popover px-3 py-2 text-[11.5px] leading-snug text-popover-foreground shadow-xl"
+                style={{ width: w, left, ...(below ? { top: markHover.y + 14 } : { bottom: paneH - markHover.y + 14 }) }}>
+                <p className="font-semibold">{m.summary?.title ?? m.title}</p>
+                {m.summary && <p className="text-[10.5px] text-muted-foreground">{m.summary.when}</p>}
+                {m.summary?.lines.map((l) => <p key={l.label} className="mt-1"><span className="text-muted-foreground">{l.label}: </span>
+                  <span style={l.tone ? { color: l.tone === "up" ? theme.up : theme.down } : undefined}>{l.value}</span></p>)}
+                {m.summary && !m.summary.lines.length && <p className="mt-1 text-muted-foreground">No figures saved for this report.</p>}
+              </div>;
+            })()}
             {showUpcoming && !hasTimeline && <svg className="pointer-events-none absolute left-0 top-0 z-[4]" aria-label="Scheduled earnings marker" width={paneW} height={paneH}>
               <line x1={scheduledX} x2={scheduledX} y1={0} y2={paneH-20} stroke="#ebba66" opacity={0.6} strokeDasharray="4 4" />
               <circle cx={scheduledX} cy={paneH-13} r={8} fill="#ebba66" />
