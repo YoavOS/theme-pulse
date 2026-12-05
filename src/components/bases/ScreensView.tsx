@@ -228,6 +228,7 @@ export default function ScreensView({ stageRows, baseBy, nameOf, groupOf }: {
             </Tooltip></>}
           sub={<>{screen.blurb} Sorted by 1-month relative strength.</>}
           right={<>
+            <ChartListButton name={screen.title} symbols={symbols} />
             <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Ticker or industry…" className="h-8 w-40 rounded border border-border bg-background px-2 text-xs" />
             <button
               onClick={() => { navigator.clipboard.writeText(symbols.join(",")); toast.success(`${symbols.length} symbols copied.`); }}
@@ -362,3 +363,4 @@ function StockFacts({ r, base, rs1, rs6 }: { r: StockStage; base?: StockBase; rs
     </div>
   );
 }
+import { ChartListButton } from "@/components/rs/ChartListButton";

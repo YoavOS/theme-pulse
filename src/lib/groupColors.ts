@@ -152,3 +152,17 @@ export function groupKeyForIndustry(raw: string | null | undefined, mode: GroupM
   if (mode === "subIndustry") return cls.subIndustry;
   return cls.industry;
 }
+
+/** A symbol that belongs to several curated themes uses the first one in catalog order. */
+export function themeBySymbol(themes: readonly { name: string; symbols: readonly string[] }[]): Map<string, string> {
+  const result = new Map<string, string>();
+  for (const theme of themes) for (const symbol of theme.symbols) {
+    const key = symbol.toUpperCase();
+    if (!result.has(key)) result.set(key, theme.name);
+  }
+  return result;
+}
+
+export function sectionForStock(symbol: string, industry: string | null, mode: GroupMode, themes: ReadonlyMap<string, string>): string {
+  return mode === "theme" ? themes.get(symbol.toUpperCase()) ?? "No theme" : groupKeyForIndustry(industry, mode);
+}

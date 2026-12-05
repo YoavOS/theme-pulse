@@ -13,7 +13,7 @@ describe("I and S of CAN SLIM", () => {
     expect(c.map((x) => x.key)).toEqual(["funds-shares", "buyers", "owned", "float", "shares", "short"]);
     expect(c.find((x) => x.key === "shares")).toMatchObject({ status: "pass" });
     // NVDA: a few more funds, but they held ~2% fewer shares → judged by shares
-    expect(c[0].value).toMatch(/^−2\.1% shares held \(6\d\.\d% of the company\) · funds \+/);
+    expect(c[0].value).toMatch(/^−2\.1% shares held · funds \+/);
     for (const x of c) expect(x.value).not.toMatch(/NaN|undefined|null/);
   });
   it("nothing known → no checks", () => expect(demandSupply(null, [])).toEqual([]));

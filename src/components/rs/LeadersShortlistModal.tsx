@@ -1,3 +1,4 @@
+import { ChartListButton } from "@/components/rs/ChartListButton";
 import { useEffect, useMemo, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -336,6 +337,7 @@ export default function LeadersShortlistModal({ open, onOpenChange, stocks, isOt
                 </select>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <ChartListButton name="Leaders shortlist" symbols={rows.map(row => row.s.symbol)} onOpen={() => onOpenChange(false)} />
                 <Button size="sm" variant="outline" disabled={!rows.length} onClick={() => copy(rows.map((r) => r.s.symbol).join(","), `${rows.length} tickers copied`)}><Copy size={14} className="mr-1" /> Copy</Button>
                 <Button size="sm" variant="outline" disabled={!rows.length} onClick={() => copy(sectionsText(), "Copied as TradingView sections, best industries first")}><ListTree size={14} className="mr-1" /> TradingView sections</Button>
                 <Button size="sm" variant="outline" disabled={!rows.length} onClick={download}><Download size={14} className="mr-1" /> .txt</Button>

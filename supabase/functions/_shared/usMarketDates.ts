@@ -14,8 +14,9 @@ export function prevTradingDay(iso: string) { let d = addDays(iso, -1); while (!
 export function nextTradingDay(iso: string) { let d = addDays(iso, 1); while (!isTradingDay(d)) d = addDays(d, 1); return d; }
 
 /** New York date and minutes after midnight. */
+const NY_DATE_PARTS = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 export function nyNow(now = new Date()) {
-  const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(now).map((x) => [x.type, x.value]));
+  const p = Object.fromEntries(NY_DATE_PARTS.formatToParts(now).map(x => [x.type, x.value]));
   return { date: `${p.year}-${p.month}-${p.day}`, mins: +p.hour * 60 + +p.minute };
 }
 const NYSE_EARLY_CLOSES = new Set(["2026-11-27", "2026-12-24", "2027-11-26"]);

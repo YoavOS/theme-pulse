@@ -1,3 +1,4 @@
+import { ChartListButton } from "@/components/rs/ChartListButton";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -530,6 +531,7 @@ export default function SuperperformanceScanModal({
               <Button size="sm" variant="ghost" onClick={() => reload()} disabled={loading} aria-label="Reload saved scores">
                 <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
               </Button>
+              <ChartListButton name="Superperformance Stocks" symbols={sortedRows.map(row => row.symbol)} onOpen={() => onOpenChange(false)} />
               <Button size="sm" variant="outline" onClick={handleCopy} disabled={sortedRows.length === 0}><Copy size={14} className="mr-1" /> Copy</Button>
               <Button size="sm" variant="outline" onClick={handleDownload} disabled={sortedRows.length === 0}><Download size={14} className="mr-1" /> .txt</Button>
               <Button size="sm" variant="ghost" onClick={handleClear} disabled={rows.length === 0} className="text-loss-medium hover:text-loss-medium" aria-label="Delete all saved scores">

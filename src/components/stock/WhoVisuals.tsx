@@ -1,5 +1,5 @@
 import { CHART } from "@/components/lens/QuarterlyChart";
-import type { Analysts, DarkLevel, Insiders, OptionsView, Owners, Shorts } from "../../../supabase/functions/_shared/smartParse";
+import { adjacentFundQuarters, fundOwnership, fundOwnershipIssue, validOwnershipPercent, type Analysts, type DarkLevel, type Insiders, type OptionsView, type Owners, type Shorts } from "../../../supabase/functions/_shared/smartParse";
 import { money, shortDate } from "@/lib/whoIsBehind";
 
 /**
@@ -15,11 +15,11 @@ const compact = (v: number) => Intl.NumberFormat("en-US", { notation: "compact",
 
 /** Funds holding the stock each quarter: bars on a zoomed scale, with the change over each bar. */
 export function FundBars({ o }: { o: Owners }) {
-  const q = o.quarters.filter((x) => x.funds != null).slice(-8);
+  const recent = o.quarters.slice(-8);
+  const byShares = recent.filter(x => x.shares != null && x.shares >= 0).length >= 2;
+  const q = recent.filter(x => byShares ? x.shares != null && x.shares >= 0 : x.funds != null);
   if (q.length < 2) return null;
-  // the share of the company funds held (when shares outstanding are known), else the number of funds
-  const byPct = q.every((x) => x.pctOut != null);
-  const val = (x: (typeof q)[number]) => (byPct ? x.pctOut! : x.funds!);
+  const val = (x: (typeof q)[number]) => byShares ? x.shares! : x.funds!;
   const W = 300, H = 110, top = 16, bot = 18;
   const vals = q.map(val);
   const lo = Math.min(...vals) * 0.96, hi = Math.max(...vals);
@@ -27,17 +27,17 @@ export function FundBars({ o }: { o: Owners }) {
   const h = (v: number) => 8 + ((v - lo) / Math.max(1e-9, hi - lo)) * (H - top - bot - 8);
   return (
     <div>
-      <p className="mb-0.5 text-[10.5px] text-muted-foreground">{byPct ? "Share of the company funds held, by quarter (bars zoomed in on the change)" : "Number of funds holding it, by quarter"}</p>
+      <p className="mb-0.5 text-[10.5px] text-muted-foreground">{byShares ? "Shares reported by 13F filers, by quarter (zoomed scale)" : "Number of funds reporting holdings, by quarter"}</p>
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="Fund ownership by quarter">
         {q.map((x, i) => {
-          const v = val(x), pv = i ? val(q[i - 1]) : null, ch = pv != null ? (byPct ? v - pv : (v / pv - 1) * 100) : null;
+          const v = val(x), pv = i && adjacentFundQuarters(q[i - 1].date,x.date) ? val(q[i - 1]) : null, ch = pv ? (v / pv - 1) * 100 : null;
           const bh = h(v), bx = 4 + i * bw + bw * 0.18, last = i === q.length - 1;
-          const label = byPct ? `${v.toFixed(1)}%` : compact(v);
+          const label = compact(v);
           return (
             <g key={x.date}>
-              <title>{`${x.date}: ${x.funds?.toLocaleString("en-US")} funds${x.shares != null ? `, ${compact(x.shares)} shares` : ""}${x.pctOut != null ? ` (${x.pctOut.toFixed(1)}% of the company)` : ""}`}</title>
+              <title>{[x.date,x.funds != null ? `${n0(x.funds)} filers` : null,x.shares != null ? `${compact(x.shares)} reported shares` : null].filter(Boolean).join(" · ")}</title>
               <rect x={bx} y={H - bot - bh} width={bw * 0.64} height={bh} rx={2} fill={last ? "hsl(var(--primary))" : "hsl(var(--primary) / 0.45)"} />
-              <text x={bx + bw * 0.32} y={H - bot - bh - 4} fontSize={9} textAnchor="middle" fill={ch == null || last ? FG : ch >= 0 ? POS : NEG} className="font-mono">{ch == null || last ? label : `${ch >= 0 ? "+" : ""}${ch.toFixed(1)}${byPct ? "pt" : "%"}`}</text>
+              <text x={bx + bw * 0.32} y={H - bot - bh - 4} fontSize={9} textAnchor="middle" fill={ch == null || last ? FG : ch >= 0 ? POS : NEG} className="font-mono">{ch == null || last ? label : `${ch >= 0 ? "+" : ""}${ch.toFixed(1)}%`}</text>
               <text x={bx + bw * 0.32} y={H - 5} fontSize={8.5} textAnchor="middle" fill={MUTED}>{`Q${Math.ceil(Number(x.date.slice(5, 7)) / 3)} ${x.date.slice(2, 4)}`}</text>
             </g>
           );
@@ -61,24 +61,15 @@ export function SplitBar({ left, right, leftLabel, rightLabel }: { left: number;
   );
 }
 
-/** Who owns the shares: funds, insiders, everyone else. */
-export function OwnershipRing({ inst, insider }: { inst: number | null; insider: number | null }) {
-  if (inst == null) return null;
-  const a = Math.min(100, Math.max(0, inst)), b = Math.min(100 - a, Math.max(0, insider ?? 0));
-  const R = 26, C = 2 * Math.PI * R;
-  const seg = (from: number, len: number, color: string) => <circle r={R} cx={34} cy={34} fill="none" stroke={color} strokeWidth={9} strokeDasharray={`${(len / 100) * C} ${C}`} strokeDashoffset={-(from / 100) * C} transform="rotate(-90 34 34)" />;
+/** Provider-reported ownership readings may overlap, so display them individually. */
+export function OwnershipReadings({ owners }: { owners: Owners }) {
+  const institution = fundOwnership(owners);
+  const insider = owners.v === 3 ? validOwnershipPercent(owners.insiderPct) : null;
   return (
-    <div className="flex items-center gap-3">
-      <svg viewBox="0 0 68 68" className="h-[68px] w-[68px] shrink-0" role="img" aria-label="Who owns the shares">
-        <circle r={R} cx={34} cy={34} fill="none" stroke={GRID} strokeWidth={9} />
-        {seg(0, a, "hsl(var(--primary))")}{b > 0 && seg(a, b, AMBER)}
-        <text x={34} y={38} fontSize={13} textAnchor="middle" fill={FG} className="font-mono">{Math.round(a)}%</text>
-      </svg>
-      <div className="space-y-0.5 text-[11.5px]">
-        <p><span className="me-1.5 inline-block h-2 w-2 rounded-full bg-primary" />Funds {Math.round(a)}%</p>
-        {insider != null && <p><span className="me-1.5 inline-block h-2 w-2 rounded-full" style={{ background: AMBER }} />Insiders {insider.toFixed(1)}%</p>}
-        <p className="text-muted-foreground"><span className="me-1.5 inline-block h-2 w-2 rounded-full bg-border" />Everyone else {Math.max(0, 100 - a - b).toFixed(0)}%</p>
-      </div>
+    <div className="space-y-1 border-t border-border pt-2 text-[11.5px]">
+      {institution != null ? <p>Reported institutional ownership <b className="font-mono text-primary">{institution.toFixed(1)}%</b></p>
+        : <p className="text-muted-foreground">{fundOwnershipIssue(owners)}</p>}
+      {insider != null && <p>Reported insider ownership <b className="font-mono" style={{ color: AMBER }}>{insider.toFixed(1)}%</b></p>}
     </div>
   );
 }

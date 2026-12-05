@@ -298,7 +298,7 @@ export default function ThemeDistributionModal({
 
         <div className="grid grid-cols-1 gap-4 py-2 lg:grid-cols-[1fr_320px]">
           {/* LEFT: shared concentration panel (Theme / Industry / Sector) */}
-          <GroupConcentrationPanel
+          <GroupConcentrationPanel onOpenChartList={() => onOpenChange(false)}
             items={panelItems}
             mode={groupMode}
             onModeChange={setGroupMode}

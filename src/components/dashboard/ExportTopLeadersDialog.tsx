@@ -1,3 +1,4 @@
+import { ChartListButton } from "@/components/rs/ChartListButton";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ThemeData } from "@/data/themeData";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
@@ -219,6 +220,9 @@ export default function ExportTopLeadersDialog({ open, onOpenChange, themes, tim
             {copied ? <Check size={12} /> : <Copy size={12} />}
             {copied ? "Copied" : "Copy"}
           </button>
+          <ChartListButton name="Dashboard top leaders" symbols={tickers}
+            sections={s.format === "sections" ? breakdown.map(group => ({ name:group.theme,symbols:group.picks.map(pick => pick.sym) })) : undefined}
+            onOpen={() => onOpenChange(false)} />
           <button
             onClick={handleDownload}
             disabled={!tickers.length}

@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Copy, Download } from "lucide-react";
+import { ChartListButton } from "@/components/rs/ChartListButton";
 import { toast } from "sonner";
 import { PieChart, Pie, Cell, Tooltip as RechartsTooltip, ResponsiveContainer, Sector } from "recharts";
 import { colorForGroup, GROUP_MODE_LABEL, groupKeyForIndustry, type GroupMode } from "@/lib/groupColors";
@@ -76,13 +77,14 @@ interface Props {
   maxSlices?: number;
   height?: number;
   emptyLabel?: string;
+  onOpenChartList?: () => void;
 }
 
 export default function GroupConcentrationPanel({
   items, mode, onModeChange,
   availableModes = ["theme", "industry", "subIndustry", "sector"],
   headerExtra, maxSlices = 14, height = 320,
-  emptyLabel = "No stocks match the current filters.",
+  emptyLabel = "No stocks match the current filters.", onOpenChartList,
 }: Props) {
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -252,7 +254,8 @@ export default function GroupConcentrationPanel({
                     </span>
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <ChartListButton name={expandedSlice.name} symbols={expandedSlice.symbols} onOpen={onOpenChartList} />
                   <button
                     onClick={() => copy(expandedSlice.symbols, expandedSlice.name)}
                     className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[10px] text-muted-foreground hover:text-foreground"

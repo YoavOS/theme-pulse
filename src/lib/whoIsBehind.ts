@@ -1,4 +1,4 @@
-import type { Analysts, CallBrief, FilingEvent, Insiders, OptionsView, Owners, Shorts, DarkLevel } from "../../supabase/functions/_shared/smartParse";
+import { adjacentFundQuarters, fundOwnership, type Analysts, type CallBrief, type FilingEvent, type Insiders, type OptionsView, type Owners, type Shorts, type DarkLevel } from "../../supabase/functions/_shared/smartParse";
 
 /**
  * "Who's behind it" — turns the smart-money parts of one stock into a few plain sentences:
@@ -33,30 +33,32 @@ const human = (s: string) => s.replace(/_/g, " ").replace(/\band\b/g, "&");
 function funds(o: Owners | null | undefined, sp: SponsorshipRow | null): Finding | null {
   const q = o?.quarters ?? [];
   const last = q.at(-1), prev = q.at(-2), first = q.length >= 3 ? q[0] : null;
-  if (last?.funds != null && prev?.funds) {
+  if (last?.funds != null && prev?.funds && adjacentFundQuarters(prev.date,last.date)) {
     const cnt = (last.funds / prev.funds - 1) * 100;
-    // what matters most: did funds together hold MORE OF THE COMPANY (shares), not just: are there more funds
     const held = o!.sharesChangePct ?? (last.shares != null && prev.shares ? (last.shares / prev.shares - 1) * 100 : null);
     const heldYr = first?.shares && last.shares != null ? (last.shares / first.shares - 1) * 100 : null;
     const b = o!.totalBuyers, s = o!.totalSellers;
     const basis = held ?? cnt;
     const tone: Tone = basis >= 1.5 && (held != null || b == null || s == null || b >= s) ? "up" : basis <= -1.5 ? "down" : "flat";
-    const own = o!.instPct != null ? `Funds own about ${o!.instPct.toFixed(o!.instPct < 10 ? 1 : 0)}% of the company` : "Funds";
-    const heldTxt = held != null ? `${o!.instPct != null ? "; together they held" : " together held"} ${Math.abs(held).toFixed(1)}% ${held >= 0 ? "more" : "fewer"} shares than the quarter before${heldYr != null ? ` (${Math.abs(heldYr) < 0.5 ? "about the same as" : `${pct(heldYr, 0)} vs`} ${q.length - 1} quarters ago)` : ""}.` : ".";
+    const heldTxt = held != null ? `Funds together held ${Math.abs(held).toFixed(1)}% ${held >= 0 ? "more" : "fewer"} shares than the quarter before${heldYr != null ? ` (${Math.abs(heldYr) < 0.5 ? "about the same as" : `${pct(heldYr, 0)} vs`} ${q.length - 1} quarters ago)` : ""}. ` : "";
     const countTxt = ` The number of funds holding it: ${n0(last.funds)} (${pct(cnt)}).${b != null && s != null && b + s > 0 ? ` ${n0(b)} added shares and ${n0(s)} cut or sold out.` : ""}`;
     const diverge = held != null && Math.sign(held) !== Math.sign(cnt) && Math.abs(held) >= 1 && Math.abs(cnt) >= 1
-      ? ` Note: ${cnt > 0 ? "more funds, but they hold less of it in total — the new holders are small while big ones trimmed" : "fewer funds, but they hold more of it — the remaining holders are adding"}.` : "";
+      ? ` ${cnt > 0 ? "More funds reported positions while aggregate shares fell" : "Fewer funds reported positions while aggregate shares rose"}.` : "";
     return {
       area: "funds", tone, asOf: last.date,
-      short: tone === "up" ? "funds own more of it" : tone === "down" ? "funds own less of it" : "fund ownership steady",
-      text: `${own}${heldTxt}${countTxt}${diverge} (Fund reports arrive up to 45 days after the quarter ends.)`,
+      short: held == null ? (tone === "up" ? "more funds reported positions" : tone === "down" ? "fewer funds reported positions" : "filer count steady")
+        : tone === "up" ? "funds reported more shares" : tone === "down" ? "funds reported fewer shares" : "reported fund shares steady",
+      text: `${heldTxt}${countTxt.trimStart()}${diverge} (Fund reports arrive up to 45 days after the quarter ends.)`,
     };
   }
+  if (last?.funds != null) return { area:"funds", tone:"flat", asOf:last.date, short:"latest reported fund count",
+    text:`${n0(last.funds)} funds reported holding shares for the latest available quarter. Quarter-over-quarter change requires filings from two consecutive quarters.` };
   if (sp?.filer_count != null && sp.filer_delta != null) {
+    const inst = fundOwnership(null,sp.inst_own_pct);
     const ch = sp.filer_count - sp.filer_delta > 0 ? (sp.filer_delta / (sp.filer_count - sp.filer_delta)) * 100 : null;
     const tone: Tone = ch != null && ch > 2 ? "up" : ch != null && ch < -2 ? "down" : "flat";
     return { area: "funds", tone, asOf: sp.quarter_end, short: tone === "up" ? "more funds own it" : tone === "down" ? "fewer funds own it" : "fund count steady",
-      text: `${sp.inst_own_pct != null ? `Funds own about ${Math.round(sp.inst_own_pct)}% of the company. ` : ""}${n0(sp.filer_count)} funds held it on ${shortDate(sp.quarter_end)}, ${sp.filer_delta >= 0 ? "+" : "−"}${n0(Math.abs(sp.filer_delta))} vs the quarter before${ch != null ? ` (${pct(ch)})` : ""}. Open the stock's details for how many shares they hold together.` };
+      text: `${inst != null ? `Reported institutional holdings were about ${Math.round(inst)}% of shares outstanding. ` : ""}${n0(sp.filer_count)} funds held it on ${shortDate(sp.quarter_end)}, ${sp.filer_delta >= 0 ? "+" : "−"}${n0(Math.abs(sp.filer_delta))} vs the quarter before${ch != null ? ` (${pct(ch)})` : ""}. Open the stock's details for how many shares they hold together.` };
   }
   return null;
 }
@@ -172,7 +174,7 @@ function events(e: FilingEvent[] | null | undefined, today: string): Finding | n
   const recent = (e ?? []).filter((x) => x.date >= month && !QUIET.test(x.category));
   if (!recent.length) return null;
   const kinds = [...new Set(recent.map((x) => human(x.detail ?? x.category)))].slice(0, 4);
-  return { area: "events", tone: "flat", asOf: recent[0].date, short: `${recent.length} company filing${recent.length === 1 ? "" : "s"} this month`, text: `Official company announcements (8-K) in the last 30 days: ${kinds.join(", ")}.` };
+  return { area: "events", tone: "flat", asOf: recent[0].date, short: `${recent.length} company filing${recent.length === 1 ? "" : "s"} this month`, text: `Official company filings in the last 30 days: ${kinds.join(", ")}.` };
 }
 
 /** Every finding that has data, most decision-relevant first. */

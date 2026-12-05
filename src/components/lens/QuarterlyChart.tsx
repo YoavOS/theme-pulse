@@ -3,13 +3,40 @@ import { useQuery } from "@tanstack/react-query";
 import EarningsAnalysisPanel from "@/components/earnings/EarningsAnalysisPanel";
 import type { EarningsAnalysisContext } from "@/lib/earningsAnalysis";
 import { chartQuarters, listedQuarterEstimate, quarterBaseline, quarterConsensusOptions, quarterReportTime, quarterSurprise, type QuarterReport } from "@/lib/quarterConsensus";
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import type { StatementPeriod } from '../../../supabase/functions/_shared/financialStatements';
 import { comparisonQuarter, growthAcceleration, isNumber, lossChange, quarterGrowth, signCrossover } from '@/lib/lens/quarterly';
 import { useLensLang } from '@/lib/lens/i18n';
 import { profitBridgeText } from '@/lib/lens/profitBridge';
 import { AutoTerms, Term } from './Term';
 import { ResultsChat } from './ResultsChat';
+
+function QuarterTooltip({ x, y, rtl, children }: { x: number; y: number; rtl: boolean; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const tooltip = ref.current;
+    if (!tooltip) return;
+    const position = () => {
+      const { width, height } = tooltip.getBoundingClientRect();
+      const viewport = document.documentElement;
+      const gap = 8;
+      const left = Math.max(gap, Math.min(x - width / 2, viewport.clientWidth - width - gap));
+      const below = y + 12 + height <= viewport.clientHeight - gap;
+      const top = Math.max(gap, Math.min(below ? y + 12 : y - height - 12, viewport.clientHeight - height - gap));
+      tooltip.style.left = left + 'px';
+      tooltip.style.top = top + 'px';
+    };
+    position();
+    const resize = new ResizeObserver(position);
+    resize.observe(tooltip);
+    window.addEventListener('resize', position);
+    return () => { resize.disconnect(); window.removeEventListener('resize', position); };
+  }, [x, y]);
+  return createPortal(<div ref={ref} role="tooltip" dir={rtl ? 'rtl' : 'ltr'}
+    className="pointer-events-none fixed z-[80] w-max min-w-[150px] rounded-md border border-border bg-popover px-2.5 py-1.5 text-[11.5px] leading-snug text-popover-foreground shadow-lg"
+    style={{ maxWidth: 'min(340px, calc(100vw - 16px))' }}>{children}</div>, document.body);
+}
 
 export const CHART = { positive: 'hsl(var(--up))', negative: 'hsl(var(--down))', growth: 'hsl(var(--warn))', neutral: '#94a3b8' };
 const ESTIMATE_COLOR = 'hsl(var(--foreground))';
@@ -48,7 +75,15 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
   const t = (en: string, hebrew: string) => he ? hebrew : en;
   const [lag, setLag] = useState<1 | 4>(1);
   const [selected, setSelected] = useState<string | null>(initialPeriodId ?? null);
-  const [hover, setHover] = useState<number | null>(null);
+  const [hovered, setHover] = useState<{ index: number; x: number; y: number } | null>(null);
+  const hover = hovered?.index ?? null;
+  const hovering = hovered !== null;
+  useEffect(() => {
+    if (!hovering) return;
+    const dismiss = () => setHover(null);
+    window.addEventListener('scroll', dismiss, true);
+    return () => window.removeEventListener('scroll', dismiss, true);
+  }, [hovering]);
   const [extras, setExtras] = useState<{ line: boolean; boxes: boolean }>(readExtras);
   // one choice for every chart on the page: the others follow through a page event
   const toggleExtra = (k: 'line' | 'boxes') => { const n = { ...extras, [k]: !extras[k] }; try { localStorage.setItem(EXTRAS_KEY, JSON.stringify(n)); } catch { /* private mode */ } window.dispatchEvent(new CustomEvent(EXTRAS_KEY, { detail: n })); };
@@ -93,7 +128,7 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
     const tone: 'faster' | 'slower' | 'same' | null = gap == null ? null : Math.abs(gap) < 0.5 ? 'same' : gap > 0 ? 'faster' : 'slower';
     return {
       adjusted, growth, expected, expectKind, gap, tone,
-      id: quarter.id, end: quarter.end ?? quarter.report?.date ?? '', fiscal: quarter.end != null,
+      id: quarter.id, sourceUrl: quarter.period?.sourceUrl, end: quarter.end ?? quarter.report?.date ?? '', fiscal: quarter.end != null,
       value, filedValue, priorEnd: prior?.end, priorValue, surprise, listed, baseline, forecast, index,
       crossover: signCrossover(filedValue, priorValue),
       rate: index < 0 ? null : quarterGrowth(all, index, read, lag),
@@ -218,6 +253,8 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
   const bar = (value: number | null, position: number, active: boolean, comparison: boolean, accent?: string, forecast = false, width = 22) => {
     if (value === null) return null;
     const color = accent ?? (value < 0 ? CHART.negative : CHART.positive);
+    if (value === 0 && !comparison) return <line x1={position + 2} x2={position + width - 2} y1={y(0)} y2={y(0)}
+      stroke={color} strokeWidth={active ? 4 : 3} strokeLinecap="round" />;
     return <rect x={position} y={Math.min(y(value), y(0))} width={width}
       height={Math.max(1, Math.abs(y(value) - y(0)))} rx="2"
       fill={forecast ? CHART.neutral : comparison ? 'none' : color} fillOpacity={forecast ? 0.25 : 1}
@@ -237,7 +274,7 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
     </div>
     {detail ? <>
       <div className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <bdi className={"font-mono " + (compact ? "text-lg" : "text-2xl")}>{formatAmount(detail.value ?? detail.forecast)}</bdi>
+        <bdi className={"font-mono " + (compact ? "text-lg" : "text-2xl")}>{formatAmount(detail.value)}</bdi>
         {detail.value == null || detail.surprise?.status === "pending" ? null : detail.crossover
           ? <span className="text-sm font-medium" style={{ color: crossoverColor(detail.crossover) }}>
               {detail.crossover === 'up' ? '↑' : '↓'} {crossoverLabel(detail.crossover)}
@@ -247,6 +284,15 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
             : <bdi className="font-mono text-sm" style={{ color: CHART.growth }}>{pct(detail.rate)} {modeTerm}</bdi>}
         <bdi className="text-xs text-muted-foreground">{periodLabel(detail)}</bdi>
       </div>
+      {field === 'revenue' && detail.value == null && <p className="mt-1 text-xs text-muted-foreground">
+        {t('Revenue figure unavailable for this quarter', 'לא זמין נתון הכנסות לרבעון הזה')}
+        {detail.sourceUrl && <> · <a href={detail.sourceUrl} target="_blank" rel="noreferrer" className="underline underline-offset-2">{t('Open filing', 'פתיחת דוח')}</a></>}
+      </p>}
+      {field === 'revenue' && detail.value === 0 && <p className="mt-1 text-xs text-muted-foreground">
+        {detail.priorValue === 0
+          ? t('Zero revenue in both periods. Growth is undefined.', 'ההכנסות אפס בשתי התקופות. שיעור הצמיחה אינו מוגדר.')
+          : t('Zero revenue for this quarter.', 'ההכנסות ברבעון הזה הן אפס.')}
+      </p>}
       {detail.surprise && !detail.listed && <div className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs">
         {detail.tone ? <span className="font-semibold" style={{color:toneColor[detail.tone]}}>
             <bdi>{pct(detail.growth)}</bdi> {t('vs', 'מול')} <bdi>{pct(detail.expected)}</bdi> {t('expected', 'צפוי')} · {toneText[detail.tone]}
@@ -350,7 +396,10 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
         </text>}
         {/* one hover/click area per quarter: covers both bars and the growth dot */}
         {rows.map((row, i) => <rect key={row.id} x={x(i) - (plotRight - plotLeft) / rows.length / 2} y="20" width={(plotRight - plotLeft) / rows.length} height={bandH + 4}
-          fill="transparent" style={{ cursor: 'pointer' }} onPointerEnter={() => setHover(i)} onClick={() => setSelected(row.id)} />)}
+          fill="transparent" style={{ cursor: 'pointer' }} onPointerEnter={event => {
+            const anchor = event.currentTarget.getBoundingClientRect();
+            setHover({ index:i,x:anchor.left + anchor.width / 2,y:event.clientY });
+          }} onClick={() => setSelected(row.id)} />)}
       </svg>
       {extras.boxes && !compact && <div className="grid gap-0.5" role="group" aria-label={t('Growth against expected growth, per quarter', 'צמיחה מול צמיחה צפויה, לפי רבעון')}
         style={{ gridTemplateColumns: `repeat(${rows.length}, minmax(0, 1fr))`, paddingLeft: plotLeft / 540 * 100 + '%', paddingRight: (540 - plotRight) / 540 * 100 + '%' }}>
@@ -364,16 +413,11 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
           </div>;
         })}
       </div>}
-      {hover !== null && rows[hover] && (() => {
-        const row = rows[hover], h = hasCrossovers ? 300 : 278;
-        const dotY = row.lossRate ?? row.rate;
-        const top = (isNumber(dotY) ? ry(dotY) : y(Math.max(row.value ?? 0, row.priorValue ?? 0, 0))) / h * 100;
-        const left = x(hover) / 540 * 100;
-        const below = top < 50; // open below high points so the box isn't cut off at the top of the chart
+      {hovered && rows[hovered.index] && (() => {
+        const row = rows[hovered.index];
         const g = row.crossover ? crossoverLabel(row.crossover) : row.lossRate !== null ? lossDetail(row.lossRate) : pct(row.rate);
         const gColor = row.crossover ? crossoverColor(row.crossover) : row.lossRate !== null ? lossColor : row.rate === null ? undefined : row.rate < 0 ? CHART.negative : CHART.growth;
-        return <div role="tooltip" className="pointer-events-none absolute z-10 w-max min-w-[150px] rounded-md border border-border bg-popover px-2.5 py-1.5 text-[11.5px] leading-snug text-popover-foreground shadow-lg"
-          style={{ left: `${Math.min(Math.max(left, 18), 82)}%`, top: `${top}%`, transform: below ? 'translate(-50%, 10px)' : 'translate(-50%, calc(-100% - 10px))' }} dir={he ? 'rtl' : 'ltr'}>
+        return <QuarterTooltip x={hovered.x} y={hovered.y} rtl={he}>
           <div className="font-semibold"><bdi>{periodLabel(row)}</bdi></div>
           <div className="mt-0.5 flex justify-between gap-3"><span className="text-muted-foreground">{t('This quarter', 'הרבעון הזה')}</span><bdi className="font-mono" style={{ color: row.value !== null && row.value < 0 ? CHART.negative : CHART.positive }}>{formatAmount(row.value)}</bdi></div>
           <div className="flex justify-between gap-3"><span className="text-muted-foreground">{baseLabel}</span><bdi className="font-mono">{formatAmount(row.priorValue)}</bdi></div>
@@ -388,7 +432,7 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
             {baselineOutcome(row) && baselineOutcome(row) + ' · '}
             {t('Median of earlier filed quarters', 'חציון רבעונים קודמים שדווחו')} ({row.baseline.count})
           </div> : row.surprise && <div className="text-muted-foreground">{outcomeLabel[row.surprise.status]}</div>}
-        </div>;
+        </QuarterTooltip>;
       })()}
       </div>
       {!compact && <div className="mb-2 mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -459,8 +503,8 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
 }
 
 
-export function QuarterlyTrends({periods, symbol, currency='USD', primary=false, financial=false, compact=false, report, suppliedReports}:{
-  periods:StatementPeriod[];symbol?:string;currency?:string;primary?:boolean;financial?:boolean;compact?:boolean;report?:QuarterReport;suppliedReports?:QuarterReport[];
+export function QuarterlyTrends({periods, symbol, currency='USD', primary=false, financial=false, compact=false, stacked=false, report, suppliedReports}:{
+  periods:StatementPeriod[];symbol?:string;currency?:string;primary?:boolean;financial?:boolean;compact?:boolean;stacked?:boolean;report?:QuarterReport;suppliedReports?:QuarterReport[];
 }) {
  const he=useLensLang()==='he';
  const [analysis,setAnalysis]=useState<EarningsAnalysisContext|null>(null);
@@ -482,7 +526,7 @@ export function QuarterlyTrends({periods, symbol, currency='USD', primary=false,
    {symbol && !compact && <div className="mb-2 flex justify-end">
      <ResultsChat symbol={symbol} periods={periods} reports={usedReports} he={he} explain={deep} onDeepAnalysis={ctx => setAnalysis({...ctx,symbol})} />
    </div>}
-   <div className={compact ? "grid items-start grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3" : "grid items-start gap-4 md:grid-cols-2 " + (primary ? "xl:grid-cols-4" : "xl:grid-cols-3")}>
+   <div className={stacked ? "grid grid-cols-1 gap-2" : compact ? "grid items-start grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3" : "grid items-start gap-4 md:grid-cols-2 " + (primary ? "xl:grid-cols-4" : "xl:grid-cols-3")}>
      {visible.map(([field,label])=><QuarterlyChart key={field} periods={periods} field={field} label={label}
        currency={currency} reports={currency === 'USD' ? suppliedReports ?? consensus.data : undefined} activeReport={currency === 'USD' ? report : undefined} compact={compact}
        onExplainable={symbol && !compact ? onExplainable : undefined}/>)}

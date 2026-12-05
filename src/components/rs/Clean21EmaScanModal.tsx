@@ -1,3 +1,5 @@
+import { ChartListButton } from "@/components/rs/ChartListButton";
+import { CLEAN_EMA_SCAN_KEY } from "@/lib/chartLists";
 import { useEffect, useMemo, useState } from "react";
 import { Copy, Download, Loader2, Play, Save, PieChart as PieChartIcon, Sparkles } from "lucide-react";
 import { toast } from "sonner";
@@ -49,7 +51,7 @@ interface Props {
   ratingMap?: Map<string, number | null>;
 }
 
-const LS_KEY = "rs-clean-ema-uptrend-v5-peak";
+const LS_KEY = CLEAN_EMA_SCAN_KEY;
 
 const SLICE_COLORS = [
   "hsl(222, 82%, 68%)", "hsl(200, 80%, 55%)", "hsl(280, 65%, 60%)",
@@ -461,7 +463,7 @@ export default function Clean21EmaScanModal({ open, onOpenChange, universe, rati
               <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-foreground">
                 <PieChartIcon size={13} className="text-primary" /> Concentration — Sector · Industry · Theme
               </div>
-              <GroupConcentrationPanel
+              <GroupConcentrationPanel onOpenChartList={() => onOpenChange(false)}
                 items={concentrationItems}
                 mode={groupMode}
                 onModeChange={setGroupMode}
@@ -537,6 +539,7 @@ export default function Clean21EmaScanModal({ open, onOpenChange, universe, rati
           </div>
 
           <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-3">
+            <ChartListButton name="Clean EMA Uptrend" symbols={exportSymbols} onOpen={() => onOpenChange(false)} />
             <button
               onClick={() => copy()}
               disabled={rows.length === 0}

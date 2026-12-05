@@ -3,11 +3,12 @@ import { corsHeaders } from "../_shared/cors.ts";
 import { eq, ms, smartKeys, td } from "../_shared/smartSources.ts";
 import {
   parseAnalysts, parseBrief, parseClusters, parseDarkDaily, parseDarkLevels, parseEvents, parseFlowLeaders, parseFundList, parseGamma,
-  parseFamousFunds, parseInsiders, parseIpos, parseMovers, parseOwners, parseScreener, parseSectorFlows, parseShorts, parseSqueeze, parseUnusual, parseVolatility,
+  parseFamousFunds, parseInsiders, parseIpos, parseMovers, parseOwners, parseScreener, parseSectorFlows, parseShorts, parseSqueeze, parseUnusual, parseVolatility, submissionEvents,
 } from "../_shared/smartParse.ts";
 import { nyNow } from "../_shared/usMarketDates.ts";
 import { lastFinishedSession } from "../_shared/fillLogic.ts";
 import { dueListKeys } from "../_shared/smartSchedule.ts";
+import { SEC_UA, secCik } from "../_shared/secFundamentals.ts";
 
 /**
  * smart-money — who is behind a stock and where big money is going.
@@ -59,8 +60,49 @@ async function fetchPart(sym: string, part: Part): Promise<unknown | null> {
       const [b, i] = await Promise.all([eq(`/stocks/${s}/earnings-briefs?limit=1`), eq(`/stocks/${s}/call-insights?limit=1`)]);
       return b ? parseBrief(b, i) ?? { none: true } : null;
     }
-    case "events": { const e = await ms(`/stocks/filings/8-K/vX/disclosures?ticker=${s}&limit=12&sort=filing_date.desc`); return e ? parseEvents(e) : null; }
+    case "events": {
+      const cik = await secCik(sym).catch(() => null);
+      const filter = cik == null ? `tickers=${s}` : `cik=${String(cik).padStart(10,"0")}`;
+      const response = await ms(`/stocks/filings/8-K/vX/disclosures?${filter}&limit=24&sort=filing_date.desc`);
+      const rows = parseEvents(response,{ symbol:sym,cik });
+      if (rows.length || cik == null) return response ? { v:3, rows } : null;
+      const sec = await fetch(`https://data.sec.gov/submissions/CIK${String(cik).padStart(10,"0")}.json`, {
+        headers: { "User-Agent":SEC_UA }, signal:AbortSignal.timeout(4_000),
+      }).catch(() => null);
+      if (!sec?.ok) { await sec?.body?.cancel().catch(() => {}); return null; }
+      const data = await sec.json().catch(() => null);
+      if (!data?.filings?.recent || Number(data.cik) !== cik) return null;
+      return { v:3, rows:submissionEvents(cik,data.filings.recent,nyNow().date) };
+    }
   }
+}
+
+async function filingHistory(db: SupabaseClient, symbol: string, days: number) {
+  const key = `chart-filing-history:${symbol}:${days}`;
+  const { data:saved } = await db.from("smart_lists").select("data,fetched_at").eq("key",key).maybeSingle();
+  if (saved && Date.now() - Date.parse(saved.fetched_at) < D) return saved.data;
+  const cik = await secCik(symbol).catch(() => null);
+  const filter = cik == null ? `tickers=${encodeURIComponent(symbol)}` : `cik=${String(cik).padStart(10,"0")}`;
+  const to = nyNow().date, from = dayAgo(days - 1);
+  const payload = await ms(`/stocks/filings/8-K/vX/disclosures?${filter}&filing_date.gte=${from}&filing_date.lte=${to}&limit=150&sort=filing_date.desc`,false,4_000);
+  let rows = parseEvents(payload,{symbol,cik}).filter(event => event.date >= from && event.date <= to);
+  let covered = !!payload;
+  if (!rows.length && cik != null) {
+    const response = await fetch(`https://data.sec.gov/submissions/CIK${String(cik).padStart(10,"0")}.json`,{
+      headers:{"User-Agent":SEC_UA},signal:AbortSignal.timeout(4_000),
+    }).catch(() => null);
+    if (response?.ok) {
+      const data = await response.json().catch(() => null);
+      if (data?.filings?.recent && Number(data.cik) === cik) {
+        rows = submissionEvents(cik,data.filings.recent,to,days,100).filter(event => event.date >= from);
+        covered = true;
+      }
+    } else await response?.body?.cancel().catch(() => {});
+  }
+  if (!covered && saved) return { ...saved.data,stale:true };
+  const result = { rows,covered,limited:!!payload?.next_url };
+  if (covered) await db.from("smart_lists").upsert({key,data:result,as_of:to,fetched_at:new Date().toISOString()},{onConflict:"key"});
+  return result;
 }
 
 /** Returns every part that is saved; fetches only the parts in `fetchParts` that are missing or old. */
@@ -69,7 +111,9 @@ async function stock(db: SupabaseClient, sym: string, fetchParts: Part[]) {
   const { data: cached } = await db.from("smart_stocks").select("part, data, fetched_at").eq("symbol", sym);
   const have = new Map(((cached ?? []) as { part: Part; data: unknown; fetched_at: string }[]).map((r) => [r.part, r]));
   // parts saved before % owned / % of holding were added are fetched again once
-  const outdated = (p: Part, d: unknown) => (p === "owners" || p === "insiders") && (d as { v?: number } | null)?.v !== 2;
+  const outdated = (p: Part, d: unknown) => p === "owners" ? (d as { v?: number } | null)?.v !== 3
+    : p === "events" ? (d as { v?: number } | null)?.v !== 3
+    : p === "insiders" && (d as { v?: number } | null)?.v !== 2;
   const due = fetchParts.filter((p) => { const c = have.get(p); return !c || Date.now() - Date.parse(c.fetched_at) > TTL[p] || outdated(p, c.data); });
   const fresh = await Promise.all(due.map(async (p) => [p, await fetchPart(sym, p).catch(() => null)] as const));
   const now = new Date().toISOString();
@@ -78,8 +122,14 @@ async function stock(db: SupabaseClient, sym: string, fetchParts: Part[]) {
   const out: Record<string, { data: unknown; fetchedAt: string; stale?: boolean } | null> = {};
   for (const p of want) {
     const f = fresh.find(([q]) => q === p)?.[1];
-    if (f != null) out[p] = { data: f, fetchedAt: now };
-    else if (have.get(p)) out[p] = { data: have.get(p)!.data, fetchedAt: have.get(p)!.fetched_at, stale: due.includes(p) };
+    const existing = have.get(p);
+    const data = f ?? existing?.data;
+    const validatedEvents = data as { v?: number; rows?: unknown[] } | null;
+    if (data != null && (p !== "events" || validatedEvents?.v === 3 ||
+      (validatedEvents?.v === 2 && validatedEvents.rows?.length))) {
+      out[p] = { data: p === "events" ? (data as { rows: unknown }).rows : data,
+        fetchedAt:f != null ? now : existing!.fetched_at, stale:f == null && due.includes(p) };
+    }
     else out[p] = null;
   }
   const [{ data: sp }, { data: si }] = await Promise.all([
@@ -215,6 +265,12 @@ Deno.serve(async (req) => {
       // an empty list = only what is saved (no requests), e.g. while walking a list in the chart view
       const want = (Array.isArray(body.parts) ? body.parts.filter((p) => (PARTS as string[]).includes(p)) : PARTS) as Part[];
       return json(await stock(db, sym, want));
+    }
+    if (action === "chart-filing-history") {
+      const symbol = typeof body.symbol === "string" ? body.symbol.toUpperCase() : "";
+      if (!symOk(symbol)) return json({ok:false,error:"Invalid ticker"},400);
+      const days = [183,365,730].includes(body.days) ? Number(body.days) : 365;
+      return json(await filingHistory(db,symbol,days));
     }
     if (action === "lists") return json(await lists(db));
     if (action === "refresh-lists") result = await refreshLists(db);

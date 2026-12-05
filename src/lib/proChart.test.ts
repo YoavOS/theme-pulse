@@ -1,7 +1,13 @@
+import { regularTwoHour } from "../../supabase/functions/_shared/chartTwoHour";
 import { describe, expect, it } from "vitest";
-import { anchoredVwap, distToSegment, indexOfDate, measure, niceTicks, pointAt, pointIndex, rayEnd, rsLine, toWeekly } from "./proChart";
+import { anchoredVwap, distToSegment, indexOfDate, measure, niceTicks, pointAt, pointIndex, projectedSessions, rayEnd, rsLine, toWeekly } from "./proChart";
 const b = { d: ["2026-11-02", "2026-11-03", "2026-11-04", "2026-11-09", "2026-11-10"], o: [10, 11, 12, 13, 14], h: [11, 12, 13, 14, 15], l: [9, 10, 11, 12, 13], c: [11, 12, 13, 14, 15], v: [100, 100, 200, 100, 300] };
 describe("chart helpers", () => {
+  it("projects upcoming earnings onto trading sessions in daily and weekly views", () => {
+    expect(projectedSessions("2026-12-23","2026-12-28",false)).toEqual(["2026-12-24","2026-12-28"]);
+    expect(projectedSessions("2026-12-23","2026-12-28",true)).toEqual(["2026-12-28"]);
+    expect(projectedSessions("2026-12-23","2026-12-24",true)).toEqual([]);
+  });
   it("weekly bars are dated by the week's first day", () => {
     const w = toWeekly(b);
     expect(w.d).toEqual(["2026-11-02", "2026-11-09"]);
@@ -29,5 +35,28 @@ describe("chart helpers", () => {
     expect(niceTicks(101, 149, 5)).toEqual([110, 120, 130, 140]);
     expect(measure({ i: 1, p: 100 }, { i: 11, p: 110 })).toEqual({ diff: 10, pct: 10, bars: 10 });
     expect(rsLine(b, { ...b, c: [11, 11, 11, 11, 11] })[4]).toBeCloseTo((15 / 11) / (11 / 11) * 100, 6);
+  });
+});
+
+describe("two-hour market session candles", () => {
+  const sample = (t: string,p: number) => ({ t:Date.parse(t),o:p,h:p+3,l:p-2,c:p+1,v:5 });
+  it("anchors to the NY open, keeps the short end bar, and excludes extended hours and duplicate data", () => {
+    const bars = regularTwoHour([
+      sample("2026-12-04T14:00:00Z",50),
+      sample("2026-12-04T14:30:00Z",100), sample("2026-12-04T15:00:00Z",110),
+      sample("2026-12-04T15:00:00Z",110), sample("2026-12-04T16:00:00Z",95),
+      sample("2026-12-04T16:30:00Z",93), sample("2026-12-04T20:30:00Z",92),
+      sample("2026-12-04T21:00:00Z",51),
+    ]);
+    expect(bars.d).toEqual(["2026-12-04T14:30:00.000Z","2026-12-04T16:30:00.000Z","2026-12-04T20:30:00.000Z"]);
+    expect([bars.o[0],bars.h[0],bars.l[0],bars.c[0],bars.v[0]]).toEqual([100,113,93,96,15]);
+  });
+  it("handles daylight saving, early closing and weekends", () => {
+    const bars = regularTwoHour([
+      sample("2026-10-30T13:30:00Z",100),sample("2026-11-02T14:30:00Z",105),
+      sample("2026-11-27T17:30:00Z",111),sample("2026-11-27T18:00:00Z",117),
+      sample("2026-11-28T14:30:00Z",120),
+    ]);
+    expect(bars.d).toEqual(["2026-10-30T13:30:00.000Z","2026-11-02T14:30:00.000Z","2026-11-27T16:30:00.000Z"]);
   });
 });

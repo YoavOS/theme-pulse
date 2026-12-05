@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Copy, Download } from "lucide-react";
+import { ChartListButton } from "@/components/rs/ChartListButton";
 import { toast } from "sonner";
 import { STAGE_COLORS, type StockStage } from "@/lib/stageAnalysis";
 import { tvSectionsText } from "@/lib/tvSections";
@@ -89,6 +90,8 @@ export default function StageExportBar({ rows, rsOf, groupOf, mode, groupLabel, 
     <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card/60 px-3 py-2.5">
       <span className="mr-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Export to TradingView</span>
       {([1, 2, 3, 4] as const).map((k) => <Btn key={k} k={k} />)}
+      <ChartListButton name={`Stage Analysis · ${scopeLabel}`} sections={([1,2,3,4] as const).map(stage =>
+        ({name:STAGE_LABEL[stage],symbols:of(stage).map(row => row.symbol)}))} />
       <Btn k="all" />
       <span className="ml-auto inline-flex rounded-md border border-border bg-muted/20 p-0.5 text-[11px]" title="How S1–S4 lists are laid out (All stages always has one section per stage)">
         {([["lines", "One per line"], ["groups", `Sections by ${groupLabel.toLowerCase()}`]] as [Fmt, string][]).map(([v, l]) => (
