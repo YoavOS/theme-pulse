@@ -160,7 +160,7 @@ async function equiblesData(symbol: string, path: "guidance" | "analyst-estimate
 }
 
 async function news(symbol: string, from = day(Date.now() - 10 * 86400_000), to = day(Date.now()), limit = 12) {
-  if (!FINNHUB_KEY) return { items: [], note: "no_finnhub_key" };
+  if (!FINNHUB_KEY) return { items: [], note: "no_finnhub_key", raw: 0, oldest: null };
   const r = await fetch(`https://finnhub.io/api/v1/company-news?symbol=${encodeURIComponent(symbol)}&from=${from}&to=${to}&token=${FINNHUB_KEY}`,
     {signal:AbortSignal.timeout(7_000)}).catch(() => null);
   if (!r || !r.ok) { await r?.body?.cancel(); return null; }
@@ -169,11 +169,12 @@ async function news(symbol: string, from = day(Date.now() - 10 * 86400_000), to 
   const items = arr.filter((n) => n?.headline && n?.url).sort((a, b) => (b.datetime ?? 0) - (a.datetime ?? 0))
     .filter((n) => { const k = String(n.headline).toLowerCase().slice(0, 80); if (seen.has(k)) return false; seen.add(k); return true; })
     .slice(0, limit).map((n) => ({ headline: String(n.headline).slice(0, 300), summary: n.summary ? String(n.summary).slice(0, 400) : null, source: n.source ?? null, url: String(n.url), time: num(n.datetime), related: n.related ?? null }));
-  return { items };
+  const times = arr.map((n) => num(n?.datetime)).filter((t): t is number => t != null);
+  return { items, raw: arr.length, oldest: times.length ? Math.min(...times) : null };
 }
 
 async function chartNews(sb: ReturnType<typeof createClient>, symbol: string, company: string, days: number) {
-  const kind = `chart-news-v3:${days}`;
+  const kind = `chart-news-v4:${days}`;
   const {data:saved} = await sb.from("portfolio_cache").select("data,fetched_at").eq("symbol",symbol).eq("kind",kind).maybeSingle();
   if (saved && Date.now() - Date.parse(saved.fetched_at) < 12 * 3600_000) return saved.data;
   const end = Date.parse(nyNow().date), start = end - (days - 1) * 86400_000;
@@ -185,10 +186,24 @@ async function chartNews(sb: ReturnType<typeof createClient>, symbol: string, co
   await pool(ranges,3,async ({from,to}) => {
     const before = day(Date.parse(to)+86400_000);
     const [primary,rss] = await Promise.all([
-      (async () => FINNHUB_KEY && await paceApi("finnhub",false,2_000) ? news(symbol,from,to,1000) : null)(),
+      (async () => {
+        if (!FINNHUB_KEY || !await paceApi("finnhub",false,2_000)) return null;
+        // Finnhub returns only the newest few hundred articles of a range: for busy stocks, ask again for the part before the oldest one
+        const first = await news(symbol,from,to,1000);
+        if (!first) return null;
+        const all = [...first.items];
+        let oldest: number | null = first.oldest ?? null, raw: number = first.raw ?? 0;
+        for (let i = 0; i < 6 && raw >= 150 && oldest && day(oldest * 1000) > from; i++) {
+          if (!await paceApi("finnhub",false,2_000)) break;
+          const more = await news(symbol,from,day(oldest * 1000),1000);
+          if (!more || !more.raw || (more.oldest ?? Infinity) >= oldest) break;
+          all.push(...more.items); oldest = more.oldest ?? null; raw = more.raw ?? 0;
+        }
+        return { items:all };
+      })(),
       name.length >= 4 ? googleNews(`"${name}" (results OR contract OR partnership OR acquisition OR launch OR guidance OR FDA OR approval OR upgrade OR downgrade OR offering OR lawsuit OR PDUFA) after:${from} before:${before}`) : [],
     ]);
-    if (primary && !primary.note) checked++;
+    if (primary) checked++;
     // busy stocks have hundreds of articles a month: keep the ones that can be a catalyst or name a coming date
     const items = (primary?.items ?? []).filter(item => {
       if (!item.time || (item.related && !String(item.related).toUpperCase().split(/[,\s]+/).includes(symbol))) return false;
