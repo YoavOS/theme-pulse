@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, RefreshCw } from "lucide-react";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { openStockSheet } from "@/lib/chart";
+import { StageStocksTable } from "@/components/dashboard/StageStocksTable";
 import { STAGE_COLORS, STAGE_NAMES } from "@/lib/stageAnalysis";
 import { PERFORMANCE_STAGES, type PerformanceStage, type StagePerformance } from "../../../supabase/functions/_shared/stagePerformance";
 
@@ -126,37 +127,18 @@ export default function StagePerformanceStrip() {
       </p>
 
       <Sheet open={activeStage !== null} onOpenChange={open => { if (!open) setActiveStage(null); }}>
-        <SheetContent className="flex w-full flex-col p-4 sm:max-w-md">
+        <SheetContent className="flex w-full flex-col p-4 sm:max-w-2xl">
           <SheetHeader className="pr-8">
             <SheetTitle>{group ? STAGE_NAMES[group.stage] : "Stage performance"}</SheetTitle>
             <SheetDescription>{data && group ? `${data.session} · Regular session · ${group.priced} of ${group.stocks.length} stocks priced` : "Regular session stock returns"}</SheetDescription>
           </SheetHeader>
           <div className="min-h-0 flex-1 overflow-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="sticky top-0 bg-background text-muted-foreground">
-                <tr><th className="px-2 py-2 font-medium">Stock</th><th className="px-2 py-2 text-right font-medium">Day return</th></tr>
-              </thead>
-              <tbody>
-                {group?.stocks.map(stock => (
-                  <tr key={stock.symbol} className="border-t border-border/60 hover:bg-muted/40">
-                    <td className="px-2 py-2">
-                      <button type="button" className="block max-w-full text-left hover:text-primary" onClick={() => {
-                        setActiveStage(null);
-                        openStockSheet({ symbol: stock.symbol, source: "Stage performance", facts: [
-                          { label: "Regular session", value: stock.change === null ? "No price" : percent(stock.change), tone: stock.change },
-                        ] });
-                      }}>
-                        <strong>{stock.symbol}</strong>
-                        {stock.name && <span className="ml-2 text-muted-foreground">{stock.name}</span>}
-                      </button>
-                    </td>
-                    <td className={`whitespace-nowrap px-2 py-2 text-right font-mono ${tone(stock.change)}`}>
-                      {stock.change === null ? "No price" : percent(stock.change)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <StageStocksTable stocks={group?.stocks ?? []} onOpen={stock => {
+              setActiveStage(null);
+              openStockSheet({ symbol: stock.symbol, source: "Stage performance", facts: [
+                { label: "Regular session", value: stock.change === null ? "No price" : percent(stock.change), tone: stock.change },
+              ] });
+            }} />
           </div>
         </SheetContent>
       </Sheet>

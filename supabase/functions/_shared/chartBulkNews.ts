@@ -9,6 +9,9 @@ const NEWS_URL = "https://api.massive.com/v2/reference/news";
 const JOB_SYMBOL = "*";
 const JOB_KIND = "chart-massive-job-v1";
 const NEWS_PREFIX = "chart-massive-news-v1:";
+const STOCK_KIND = "chart-massive-stock-v1";
+/** Bump when the headline rules (newsCatalyst) change what gets indexed: the next run rescans the whole window. */
+const INDEX_VERSION = 2;
 const iso = (time: number) => new Date(time).toISOString();
 const windowStart = (now: number) => iso(Date.parse(iso(now).slice(0, 10)) - (DAYS - 1) * DAY);
 
@@ -19,6 +22,8 @@ type Job = {
   status: "running" | "complete" | "paused"; from: string; to: string; coveredFrom: string; through: string;
   cursor: string | null; pages: number; articles: number; matches: number;
   failures: number; message: string | null; leaseId?: string; leaseUntil?: number;
+  /** headline rules the index was built with, and the first day it really covers */
+  version?: number; indexFrom?: string;
 };
 type CacheRow = { symbol: string; kind: string; data: { items: BulkItem[] } };
 type MassiveArticle = {
@@ -33,7 +38,10 @@ function publicStatus(job?: Job) {
   const duration = Date.parse(to) - Date.parse(from);
   const percent = status === "complete" ? 100
     : Math.min(99, Math.max(0, Math.floor(100 * (Date.parse(through) - Date.parse(from)) / (duration || 1))));
-  return { status, from, to, through, pages, articles, matches, message, percent, hasIndex:pages > 0 || from > job.coveredFrom };
+  const full = job.version === INDEX_VERSION && !!job.indexFrom && Date.parse(job.indexFrom) <= Date.parse(windowStart(Date.now())) + 7 * DAY;
+  return { status, from, to, through, pages, articles, matches, message, percent, hasIndex:pages > 0 || from > job.coveredFrom,
+    /** false when the saved index covers only part of the six months, or was built with older headline rules */
+    fullWindow:status === "complete" && full, indexFrom:job.indexFrom ?? null };
 }
 
 async function readJob(db: SupabaseClient) {
@@ -48,9 +56,12 @@ function nextJob(previous: Job | undefined, now: number): Job {
     return { ...previous, status:"running", failures:0, message:null, leaseId:undefined, leaseUntil:undefined };
   }
   const coveredFrom = windowStart(now);
-  const from = previous?.status === "complete"
-    ? iso(Math.max(Date.parse(coveredFrom), Date.parse(previous.to) - DAY)) : coveredFrom;
-  return { status:"running", from, coveredFrom, to:iso(now), through:from, cursor:null, pages:0, articles:0, matches:0, failures:0, message:null };
+  // only add the latest days when the saved index already covers the six months with today's rules
+  const upToDate = previous?.status === "complete" && previous.version === INDEX_VERSION && !!previous.indexFrom
+    && Date.parse(previous.indexFrom) <= Date.parse(coveredFrom) + 7 * DAY;
+  const from = upToDate ? iso(Math.max(Date.parse(coveredFrom), Date.parse(previous!.to) - DAY)) : coveredFrom;
+  return { status:"running", from, coveredFrom, to:iso(now), through:from, cursor:null, pages:0, articles:0, matches:0, failures:0, message:null,
+    version:INDEX_VERSION, indexFrom:upToDate ? previous!.indexFrom : coveredFrom };
 }
 
 function cursorFor(nextUrl?: string) {
@@ -107,7 +118,7 @@ function weekKind(time: number) {
   return NEWS_PREFIX + iso(time - daysSinceMonday * DAY).slice(0, 10);
 }
 
-function collectRows(page: MassiveArticle[], job: Job) {
+function collectRows(page: MassiveArticle[], job: Pick<Job, "from" | "to" | "through">) {
   const rows = new Map<string, CacheRow>();
   let matches = 0;
   let through = job.through;
@@ -213,7 +224,57 @@ async function work(db: SupabaseClient, key: string) {
   return publicStatus(job);
 }
 
+// ---------------- one stock's six months, on demand (the stock being viewed) ----------------
+type StockJob = { status: "running" | "complete"; from: string; to: string; through: string; cursor: string | null;
+  pages: number; articles: number; matches: number; version: number; message: string | null };
+const stockStatus = (j?: StockJob | null) => !j ? { status:"idle" as const } : { status:j.status, from:j.from, to:j.to, pages:j.pages,
+  articles:j.articles, matches:j.matches, message:j.message, percent:j.status === "complete" ? 100
+    : Math.min(99, Math.max(0, Math.floor(100 * (Date.parse(j.through) - Date.parse(j.from)) / ((Date.parse(j.to) - Date.parse(j.from)) || 1)))) };
+async function stockBackfill(db: SupabaseClient, key: string | undefined, symbol: string, step: boolean) {
+  const { data:saved } = await db.from("portfolio_cache").select("data").eq("symbol",symbol).eq("kind",STOCK_KIND).maybeSingle();
+  let job = saved?.data as StockJob | undefined;
+  if (!step) return stockStatus(job);
+  if (!key) return { ...stockStatus(job), error:"Add a Massive API key (MASSIVE_API_KEY) to back-fill news." };
+  const now = Date.now();
+  // a finished run in the last 12 hours with today's rules: nothing to do
+  if (job?.status === "complete" && job.version === INDEX_VERSION && now - Date.parse(job.to) < 12 * 3600_000) return stockStatus(job);
+  if (!job || job.status === "complete" || job.version !== INDEX_VERSION) {
+    const from = windowStart(now);
+    job = { status:"running", from, to:iso(now), through:from, cursor:null, pages:0, articles:0, matches:0, version:INDEX_VERSION, message:null };
+  }
+  const started = Date.now();
+  try {
+    for (let request = 0; request < 3 && Date.now() - started < 30_000; request++) {
+      // the on-screen allowance: the person is waiting for this one
+      if (!(await takeApi("massive", false))) { job.message = "Waiting for the Massive allowance (5 calls a minute)."; break; }
+      const url = new URL(NEWS_URL);
+      url.search = (job.cursor ? new URLSearchParams({ cursor:job.cursor }) : new URLSearchParams({
+        ticker:symbol, "published_utc.gte":job.from, "published_utc.lt":job.to, sort:"published_utc", order:"asc", limit:"1000",
+      })).toString();
+      const page = await requestNewsPage(url,key);
+      const cursor = cursorFor(page.next_url);
+      const results = page.results ?? [];
+      const batch = collectRows(results,job);
+      await saveRows(db,batch.rows);
+      job.pages++; job.articles += results.length; job.matches += batch.matches; job.message = null;
+      job.through = cursor ? batch.through : job.to;
+      job.cursor = cursor;
+      if (!cursor) { job.status = "complete"; break; }
+    }
+  } catch (error) {
+    const m = error instanceof Error ? error.message : "";
+    job.message = m === "429" ? "Massive rate limit reached. Try again in a minute."
+      : m === "401" || m === "403" ? "Massive rejected the key or news access." : "A page failed. Press again to continue.";
+  }
+  await db.from("portfolio_cache").upsert({ symbol, kind:STOCK_KIND, data:job, fetched_at:iso(Date.now()) },{ onConflict:"symbol,kind" });
+  return stockStatus(job);
+}
+
 export async function chartBulkNews(db: SupabaseClient, action: string, symbol?: string) {
+  if (action === "chart-bulk-news-stock" || action === "chart-bulk-news-stock-status") {
+    if (!symbol || !/^[A-Z][A-Z0-9./-]{0,14}$/.test(symbol)) throw new Error("Valid ticker required.");
+    return stockBackfill(db, Deno.env.get("MASSIVE_API_KEY")?.trim(), symbol, action === "chart-bulk-news-stock");
+  }
   if (action === "chart-bulk-news-symbol") {
     if (!symbol || !/^[A-Z][A-Z0-9./-]{0,14}$/.test(symbol)) throw new Error("Valid ticker required.");
     const from = Date.parse(windowStart(Date.now()));
@@ -226,6 +287,12 @@ export async function chartBulkNews(db: SupabaseClient, action: string, symbol?:
   }
   const saved = await readJob(db);
   if (action === "chart-bulk-news-status") return publicStatus(saved?.job);
+  if (action === "chart-bulk-news-pause") {
+    if (saved?.job.status !== "running") return publicStatus(saved?.job);
+    const job: Job = { ...saved.job, status:"paused", message:"Paused. Press Resume to continue from the saved page.", leaseId:undefined, leaseUntil:undefined };
+    await db.from("portfolio_cache").update({ data:job, fetched_at:iso(Date.now()) }).eq("symbol",JOB_SYMBOL).eq("kind",JOB_KIND);
+    return publicStatus(job);
+  }
   const key = Deno.env.get("MASSIVE_API_KEY")?.trim();
   if (!key) return { ...publicStatus(saved?.job), error:"Add a Massive API key to scan market-wide news." };
   if (action === "chart-bulk-news-tick") return work(db,key);

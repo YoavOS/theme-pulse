@@ -109,7 +109,7 @@ export async function cachedTradyticsCalendar(sb: any, from: string, to: string,
   if (!hasTradytics()) return [];
   const {data:windows} = await sb.from("portfolio_cache").select("kind").eq("symbol","@TRADYTICS").like("kind","calendar:%")
     .order("fetched_at",{ascending:false}).limit(24);
-  const selected = (windows ?? []).flatMap(({kind}:{kind:string}) => {
+  const selected = ((windows ?? []) as {kind:string}[]).flatMap(({kind}): {kind:string;extra:number;covered:number}[] => {
     const [,start,end] = kind.split(":");
     if (kind === exclude || start > to || end < from) return [];
     const covered = Date.parse(end < to ? end : to) - Date.parse(start > from ? start : from) + 86400_000;

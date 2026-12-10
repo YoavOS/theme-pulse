@@ -5,10 +5,11 @@ const DAY = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", y
 const when = (e: FutureEvent) => (e.end ? `${DAY.format(new Date(e.date))} – ${DAY.format(new Date(e.end))}` : `${e.exact ? "" : "about "}${DAY.format(new Date(e.date))}`);
 
 /** Upcoming company events for the Earnings panel: date, what, the sentence it came from and its source. */
-export function UpcomingList({ events, loading }: { events: FutureEvent[]; loading: boolean }) {
+export function UpcomingList({ events, loading, note }: { events: FutureEvent[]; loading: boolean; note?: string | null }) {
   return (
     <section className="space-y-1.5">
       <h3 className="flex items-center gap-2 text-sm font-semibold">Upcoming events {loading && <Loader2 size={12} className="animate-spin text-muted-foreground" />}</h3>
+      {note && <p role="status" className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-200/90">{note}</p>}
       {events.length === 0 ? <p className="text-xs text-muted-foreground">{loading ? "Searching the company's announcements…" : "No dated events found besides the next earnings."}</p>
         : <ul className="space-y-1.5">{events.map((e, i) => (
           <li key={i} className="rounded-md border border-border/70 px-2 py-1.5">

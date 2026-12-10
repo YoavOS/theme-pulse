@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ExternalLink, Loader2, RefreshCw } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
@@ -34,6 +34,23 @@ export function NewsFeedView({ onBack }: { onBack: () => void }) {
   const [type, setType] = useState<NewsType | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const items = feed.data?.items ?? [];
+  // the list shows at once; ratings arrive in rounds of up to 40 stories
+  const unrated = items.filter((i) => !i.sentiment).length;
+  const rating = useRef(false);
+  const [ratingNow, setRatingNow] = useState(false);
+  useEffect(() => {
+    if (!unrated || rating.current) return;
+    rating.current = true; setRatingNow(true);
+    void (async () => {
+      try {
+        for (let round = 0; round < 4; round++) {
+          const { data } = await supabase.functions.invoke("movers-catalysts", { body: { action: "news-feed-rate" } });
+          if (data?.feed) qc.setQueryData(["brief-news-feed"], data.feed);
+          if (!data?.left) break;
+        }
+      } catch { /* the next refresh tries again */ } finally { rating.current = false; setRatingNow(false); }
+    })();
+  }, [feed.data?.at]); // eslint-disable-line react-hooks/exhaustive-deps
   const counts = useMemo(() => {
     const c: Record<NewsSentiment, number> = { bullish: 0, bearish: 0, mixed: 0, neutral: 0 };
     for (const i of items) if (i.sentiment) c[i.sentiment]++;
@@ -57,6 +74,7 @@ export function NewsFeedView({ onBack }: { onBack: () => void }) {
         <button onClick={onBack} className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-[11.5px] text-muted-foreground hover:text-foreground"><ArrowLeft size={11} /> Brief</button>
         <h3 className="text-[13px] font-semibold">Market news</h3>
         {feed.data?.at && <span className="text-[10.5px] text-muted-foreground">{etTime(feed.data.at)} ET</span>}
+        {ratingNow && unrated > 0 && <span className="inline-flex items-center gap-1 text-[10.5px] text-muted-foreground"><Loader2 size={10} className="animate-spin" />rating {unrated}</span>}
         <button onClick={refresh} disabled={feed.isFetching || refreshing} aria-label="Refresh news" title="Refresh"
           className="ms-auto grid size-6 place-items-center rounded-md border border-border text-muted-foreground hover:text-foreground disabled:opacity-50">
           {feed.isFetching || refreshing ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}

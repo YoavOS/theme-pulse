@@ -97,7 +97,7 @@ export async function yahooQuarterlyComparisons(symbol: string, end: string) {
     const results = data?.timeseries?.result;
     if (!Array.isArray(results)) return null;
     function pair(field: string) {
-      const series = results.find(entry => entry?.meta?.type?.[0] === field);
+      const series = results.find((entry: any) => entry?.meta?.type?.[0] === field);
       const rows = series?.[field];
       if (!Array.isArray(rows)) return null;
       const present = rows.filter(row => row?.periodType === "3M" && row.asOfDate === end);

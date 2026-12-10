@@ -15,14 +15,14 @@ import { consensusAmounts, type ConsensusAmounts } from "../_shared/earningsCons
 //   news     — Finnhub company news, last 10 days, newest first (cached 30 min)
 // Small by design (≤ 40 symbols, 4 at a time) so the local backend never stops it for CPU time.
 // deno-lint-ignore-file no-explicit-any
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
+import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 import { cachedEarnings, issuerCalendarActuals, rememberEarnings, verifiedEarningsSession, type ReportedQuarter } from "../_shared/earningsFacts.ts";
 import { reportFiling } from "../_shared/earningsCatalysts.ts";
 import { secCik } from "../_shared/secFundamentals.ts";
 import { corsHeaders } from "../_shared/cors.ts";
 import { paceApi, takeApi } from "../_shared/apiBudget.ts";
 import { googleNews } from "../_shared/googleNews.ts";
-import { extractJson, llmFetch } from "../_shared/llm.ts";
+import { extractJson, groundingStatus, llmFetch } from "../_shared/llm.ts";
 import { catalystMentions, newsCatalyst } from "../_shared/chartNewsSignals.ts";
 import { futureEvents, futureHint, type FutureEvent, type FutureKind } from "../_shared/futureEvents.ts";
 
@@ -69,7 +69,7 @@ async function earnings(symbol: string, from = day(Date.now() - 800 * 86400_000)
 type EarnRow = NonNullable<Awaited<ReturnType<typeof earnings>>>["rows"][number];
 type TrackedRow = EarnRow & {periodEnd?:string|null; source?:string; epsSource?:string; revenueSource?:string; priorEstimate?: { eps:number|null; revenue:number|null } };
 
-async function chartEarningsReport(sb: ReturnType<typeof createClient>, symbol: string, date: string) {
+async function chartEarningsReport(sb: SupabaseClient, symbol: string, date: string) {
   const kind = "chart-earnings-report-v4:" + date;
   const { data:saved } = await sb.from("portfolio_cache").select("data,fetched_at").eq("symbol",symbol).eq("kind",kind).maybeSingle();
   const complete = ["eps","revenue"].every(metric => saved?.data?.row?.[metric + "Estimate"] != null ||
@@ -107,12 +107,15 @@ async function chartEarningsReport(sb: ReturnType<typeof createClient>, symbol: 
   const missing = row.epsEstimate == null || row.revenueEstimate == null;
   const historical = stored.data?.find(entry => entry.kind === "quarterly-consensus")?.data;
   const [fiscal, snapshot] = await Promise.all([
-    row.epsEstimate == null && end && (!Array.isArray(historical) || !historical.some(entry => entry.end === end)) && await paceApi("finnhub",false,1000)
+    row.epsEstimate == null && end && (!Array.isArray(historical) || !historical.some(entry => sameQuarterEnd(entry.end,end))) && await paceApi("finnhub",false,1000)
       ? earningsQuarterHistory(symbol) : historical,
     missing && end ? preReportEstimates(sb,symbol,date,end) : [],
   ]);
+  // keep the quarterly EPS history fetched here, so the next hover (and other quarters) don't ask again
+  if (Array.isArray(fiscal) && fiscal !== historical && fiscal.length)
+    await sb.from("portfolio_cache").upsert({symbol,kind:"quarterly-consensus",data:fiscal,fetched_at:new Date().toISOString()},{onConflict:"symbol,kind"});
   if (row.epsEstimate == null && Array.isArray(fiscal)) {
-    const matches = fiscal.filter(entry => (end && entry.end === end) || (!end && row.year != null && row.quarter != null && entry.year === row.year && entry.quarter === row.quarter));
+    const matches = fiscal.filter(entry => (end && sameQuarterEnd(entry.end,end)) || (!end && row.year != null && row.quarter != null && entry.year === row.year && entry.quarter === row.quarter));
     if (matches.length === 1) {
       const [entry] = matches;
       row.epsActual = entry.actual;
@@ -134,9 +137,13 @@ async function chartEarningsReport(sb: ReturnType<typeof createClient>, symbol: 
   return result;
 }
 
+/** Finnhub dates a quarter by the month's last day; the SEC by the company's own last day (e.g. Sept 27): within ~10 days is the same quarter. */
+const sameQuarterEnd = (a: string | null | undefined, b: string | null | undefined) =>
+  !!a && !!b && Math.abs(Date.parse(a) - Date.parse(b)) <= 10 * 86400_000;
+
 function retainEstimates(rows: EarnRow[], previous: TrackedRow[]) {
   const byDate = new Map(previous.map(row => [row.date,row]));
-  return rows.map(row => {
+  const kept: TrackedRow[] = rows.map(row => {
     const prior = byDate.get(row.date);
     const fiscalMatch = prior && (prior.quarter == null || row.quarter == null || prior.quarter === row.quarter) &&
       (prior.year == null || row.year == null || prior.year === row.year);
@@ -147,6 +154,12 @@ function retainEstimates(rows: EarnRow[], previous: TrackedRow[]) {
     };
     return { ...row, priorEstimate };
   });
+  // the free calendar only lists about a month back: keep the past reports it no longer returns (with their
+  // estimates and actuals), so the chart's older E markers keep their numbers
+  const have = new Set(kept.map(row => row.date));
+  const today = day(Date.now()), oldest = day(Date.now() - 800 * 86400_000);
+  const older = previous.filter(row => !have.has(row.date) && row.date < today && row.date >= oldest);
+  return [...kept,...older].sort((a,b) => a.date.localeCompare(b.date));
 }
 
 function applyVerifiedEarnings(symbol: string, rows: TrackedRow[], shared: Map<string, ReportedQuarter>) {
@@ -227,7 +240,7 @@ async function equiblesData(symbol: string, path: "guidance" | "analyst-estimate
   return await response.json().catch(() => null);
 }
 
-async function preReportEstimates(sb: ReturnType<typeof createClient>, symbol: string, date: string, end: string): Promise<ForwardEstimate[]> {
+async function preReportEstimates(sb: SupabaseClient, symbol: string, date: string, end: string): Promise<ForwardEstimate[]> {
   const kind = "equibles-pre-report:" + date;
   const {data:cached,error} = await sb.from("portfolio_cache").select("data,fetched_at")
     .eq("symbol",symbol).eq("kind",kind).maybeSingle();
@@ -263,7 +276,7 @@ async function news(symbol: string, from = day(Date.now() - 10 * 86400_000), to 
   return { items, raw: arr.length, oldest: times.length ? Math.min(...times) : null };
 }
 
-async function chartNews(sb: ReturnType<typeof createClient>, symbol: string, company: string, days: number) {
+async function chartNews(sb: SupabaseClient, symbol: string, company: string, days: number) {
   const recent = days === 5;
   const kind = `chart-news-v8:${days}`;
   const {data:saved} = await sb.from("portfolio_cache").select("data,fetched_at").eq("symbol",symbol).eq("kind",kind).maybeSingle();
@@ -280,7 +293,7 @@ async function chartNews(sb: ReturnType<typeof createClient>, symbol: string, co
   const isRelevant = (item: {headline: string; summary?: string | null}) =>
     about(item.headline) && !!(newsCatalyst(item.headline) || appearanceHint.test(item.headline) ||
       futureHint.test(`${item.headline} ${item.summary ?? ""}`));
-  const results: NonNullable<Awaited<ReturnType<typeof news>>>["items"] = [];
+  const results: { headline: string; summary: string | null; source: string | null; url: string; time: number | null; related: string | null }[] = [];
   const incomplete: { from: string; to: string; reason: string }[] = [];
   await pool(ranges,3,async ({from,to}) => {
     if (cached?.to === day(end) && age < 12 * 3600_000 && Array.isArray(cached.incomplete) &&
@@ -362,7 +375,7 @@ type SectorDay = { date: string; stock: number | null; group: string | null; pee
 /** For days a stock moved a lot without company news: did its industry peers or the whole market move the same way,
  *  and what was the story that day (the Movers page's saved market drivers, else dated news headlines)?
  *  Evidence is the saved daily closes of the stock's peers (same sub-industry, else industry), SPY and QQQ. */
-async function chartSectorDays(sb: ReturnType<typeof createClient>, symbol: string, dates: string[]) {
+async function chartSectorDays(sb: SupabaseClient, symbol: string, dates: string[]) {
   const kind = "sector-days-v4";
   const { data:saved } = await sb.from("portfolio_cache").select("data").eq("symbol",symbol).eq("kind",kind).maybeSingle();
   const have: Record<string, SectorDay> = (saved?.data as {days?: Record<string, SectorDay>} | undefined)?.days ?? {};
@@ -421,7 +434,7 @@ async function chartSectorDays(sb: ReturnType<typeof createClient>, symbol: stri
       group ? googleNews(`"${group}" stocks after:${date} before:${next}`) : Promise.resolve([]),
       googleNews(`(stocks OR "stock market" OR "Wall Street") (Dow OR "S&P 500" OR Nasdaq) after:${date} before:${day(Date.parse(date) + 86400_000)}`),
     ]);
-    const headlines = [...pick(groupNews,groupRe).map(h => ({...h,about:"group"})), ...pick(marketNews,marketRe).map(h => ({...h,about:"market"}))];
+    const headlines = [...pick(groupNews,groupRe).map(h => ({...h,about:"group" as const})), ...pick(marketNews,marketRe).map(h => ({...h,about:"market" as const}))];
     have[date] = { date, stock, group, peers:median, peerCount:pm.length, sameWay, spy:move("SPY"), qqq:move("QQQ"),
       driver:hit ? { title:String(hit.title), summary:String(hit.summary ?? ""), url:hit.sources?.[0]?.url ?? null } : null, headlines };
   });
@@ -432,7 +445,7 @@ async function chartSectorDays(sb: ReturnType<typeof createClient>, symbol: stri
 const UPCOMING_KINDS: FutureKind[] = ["FDA decision","FDA meeting","Trial data","Earnings","Shareholder vote","Investor day","Deal closing","Lock-up expiry","Other"];
 /** Upcoming dated events for one company from a web search (free AI with Google Search), each with the sentence
  *  and page it came from. Saved for 3 days; a failed search keeps the last saved list. */
-async function chartUpcoming(sb: ReturnType<typeof createClient>, symbol: string, company: string) {
+async function chartUpcoming(sb: SupabaseClient, symbol: string, company: string) {
   const kind = "upcoming-events-v1";
   const {data:saved} = await sb.from("portfolio_cache").select("data,fetched_at").eq("symbol",symbol).eq("kind",kind).maybeSingle();
   const today = nyNow().date;
@@ -456,12 +469,14 @@ async function chartUpcoming(sb: ReturnType<typeof createClient>, symbol: string
   ].join("\n");
   const r = await llmFetch({ model:"google/gemini-3-flash-preview", temperature:0.1, response_format:{type:"json_object"},
     messages:[{role:"system",content:system},{role:"user",content:`Company: ${company || symbol} (ticker ${symbol}). Today is ${today}.`}] },
-    { task:"grounded", label:"chart-upcoming", skipLocal:true, budgetMs:30_000 }).catch(() => null);
+    { task:"grounded", label:"chart-upcoming", skipLocal:true, budgetMs:30_000, searchOnly:true }).catch(() => null);
   const body = r?.ok ? await r.json().catch(() => null) : null;
   if (!body || body.provider !== "gemini+search") {
-    const result = { events:fromHeadlines, at:new Date().toISOString(), searched:false };
+    // say why: the free daily web-search allowance is used up (until it resets), or the search failed
+    const until = (await groundingStatus()).until;
+    const result = { events:fromHeadlines, at:new Date().toISOString(), searched:false, search:until ? "unavailable" : "failed", searchUntil:until };
     if (fromHeadlines.length || !saved) await sb.from("portfolio_cache").upsert({ symbol,kind,data:result,fetched_at:result.at },{onConflict:"symbol,kind"});
-    return fromHeadlines.length || !saved ? result : { ...fresh(savedData!), stale:true };
+    return fromHeadlines.length || !saved ? result : { ...fresh(savedData!), stale:true, search:result.search, searchUntil:until };
   }
   const web = ((body.sources ?? []) as {url?: string; title?: string}[]).filter(x => x.url);
   const limit = day(Date.now() + 550 * 86400_000);
@@ -493,7 +508,8 @@ Deno.serve(async (req) => {
       const db = createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
       return json({ series:await getChartTwoHour(db,symbol) });
     }
-    if (["chart-bulk-news-status", "chart-bulk-news-start", "chart-bulk-news-tick", "chart-bulk-news-symbol"].includes(body?.action)) {
+    if (["chart-bulk-news-status", "chart-bulk-news-start", "chart-bulk-news-tick", "chart-bulk-news-symbol", "chart-bulk-news-pause",
+      "chart-bulk-news-stock", "chart-bulk-news-stock-status"].includes(body?.action)) {
       const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
       return json(await chartBulkNews(db, body.action, typeof body.symbol === "string" ? body.symbol.toUpperCase() : undefined));
     }

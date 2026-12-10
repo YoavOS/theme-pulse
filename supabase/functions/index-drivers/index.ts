@@ -690,7 +690,8 @@ async function fetchQuotes(symbols: string[], session: string): Promise<Map<stri
   return out;
 }
 
-async function sessionQuotes(symbols: string[], session: string, previous: string, db: ReturnType<typeof createClient>) {
+// deno-lint-ignore no-explicit-any
+async function sessionQuotes(symbols: string[], session: string, previous: string, db: any) {
   const { data, error } = await db.rpc("massive_session_subset", { session_dates:[session, previous], ticker_symbols:symbols });
   const current = !error && data?.find((row: { session_date:string }) => row.session_date === session)?.bars;
   const prior = !error && data?.find((row: { session_date:string }) => row.session_date === previous)?.bars;
@@ -741,9 +742,13 @@ Deno.serve(async (req) => {
 
     const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
     let members = weights.map(([symbol]) => symbol);
+    const memberName = new Map<string, string | null>(weights.map(([symbol, name]) => [symbol, name]));
     if (indexParam === "SPY") {
-      const { data } = await db.from("market_universe").select("symbol").eq("idx", "500").limit(600);
-      if (data && data.length >= 490) members = data.map(row => row.symbol);
+      const { data } = await db.from("market_universe").select("symbol,name").eq("idx", "500").limit(600);
+      if (data && data.length >= 490) {
+        members = data.map(row => row.symbol);
+        for (const row of data) if (row.name) memberName.set(row.symbol, row.name);
+      }
     }
     const symbols = [...new Set([indexSymbol, ...members, ...weights.map(([symbol]) => symbol)])];
     const ny = nyNow();
@@ -814,7 +819,9 @@ Deno.serve(async (req) => {
       rows,
       top5ContributionPct,
       top10ContributionPct,
-      breadth: { advancers, decliners, total: moves.length, known: moves.filter(move => move !== null).length, session, reference, cachedQuotes },
+      // every member's move, so the dashboard can list the gainers and losers behind the counts
+      breadth: { members: members.map((symbol, i) => [symbol, memberName.get(symbol) ?? null, moves[i] == null ? null : Math.round(moves[i]! * 100) / 100]),
+        advancers, decliners, total: moves.length, known: moves.filter(move => move !== null).length, session, reference, cachedQuotes },
       lastUpdated: new Date().toISOString(),
     });
   } catch (e) {

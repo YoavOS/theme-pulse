@@ -58,6 +58,44 @@ const slowGemini = new Map<string, number>();
 const SLOW_SKIP_MS = 30 * 60_000;
 // Google Search grounding refused for quota — skipped for an hour (free keys may have none).
 let groundingBlockedUntil = 0;
+// …and shared with every function and worker through one saved row, so a used-up daily quota is known everywhere
+// until it resets (midnight Pacific), instead of each worker spending a failed call to find out.
+let sharedReadAt = 0;
+const QUOTA_ROW = "portfolio_cache?symbol=eq.%40LLM&kind=eq.grounding-quota";
+async function sharedBlock(): Promise<number> {
+  if (Date.now() - sharedReadAt < 60_000) return groundingBlockedUntil;
+  sharedReadAt = Date.now();
+  const url = Deno.env.get("SUPABASE_URL"), key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!url || !key) return groundingBlockedUntil;
+  try {
+    const r = await fetch(`${url}/rest/v1/${QUOTA_ROW}&select=data`, { headers: { apikey: key, Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(3_000) });
+    const rows = r.ok ? await r.json() : [];
+    const until = Number(rows?.[0]?.data?.until);
+    if (Number.isFinite(until) && until > groundingBlockedUntil) groundingBlockedUntil = until;
+  } catch { /* keep what this worker knows */ }
+  return groundingBlockedUntil;
+}
+/** Midnight Pacific after `now`: when Gemini's daily quotas reset. */
+export function nextPacificMidnight(now = Date.now()) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit" })
+    .formatToParts(new Date(now)).map((x) => [x.type, x.value]));
+  const sinceMidnight = (Number(p.hour) * 3600 + Number(p.minute) * 60 + Number(p.second)) * 1000;
+  return now - sinceMidnight + 86_400_000;
+}
+async function blockGrounding(message: string) {
+  // the daily allowance: until it resets; a per-minute limit: a couple of minutes
+  const daily = /per ?day|perday|daily|requests_per_day/i.test(message) || !/per ?minute|perminute/i.test(message);
+  groundingBlockedUntil = daily ? nextPacificMidnight() : Date.now() + 2 * 60_000;
+  const url = Deno.env.get("SUPABASE_URL"), key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!url || !key || !daily) return;
+  await fetch(`${url}/rest/v1/portfolio_cache?on_conflict=symbol,kind`, {
+    method: "POST", headers: { apikey: key, Authorization: `Bearer ${key}`, "Content-Type": "application/json", Prefer: "resolution=merge-duplicates,return=minimal" },
+    body: JSON.stringify({ symbol: "@LLM", kind: "grounding-quota", data: { until: groundingBlockedUntil, at: Date.now() }, fetched_at: new Date().toISOString() }),
+    signal: AbortSignal.timeout(3_000),
+  }).catch(() => {});
+}
+/** Is Google Search grounding known to be out of quota right now (and until when)? */
+export async function groundingStatus() { const until = await sharedBlock(); return { available: until <= Date.now(), until: until > Date.now() ? until : null }; }
 const usable = (m: string) => !deadGemini.has(m) && !((slowGemini.get(m) ?? 0) > Date.now());
 const isTimeout = (e: ProviderError) => e.status === 0 && /abort|timed? ?out/i.test(e.message);
 // Providers that rate-limited us recently: provider → retry-after timestamp.
@@ -177,7 +215,7 @@ async function callGeminiGrounded(body: Body, deadline: number): Promise<{ json:
       if (last.status === 404) { deadGemini.add(model); continue; }
       if (isTimeout(last)) { slowGemini.set(model, Date.now() + SLOW_SKIP_MS); continue; }
       // Search quota is shared across models: once refused, stop trying it for a while.
-      if (last.status === 429 && /quota/i.test(last.message)) { groundingBlockedUntil = Date.now() + 60 * 60_000; throw last; }
+      if (last.status === 429 && /quota/i.test(last.message)) { await blockGrounding(last.message); throw last; }
       if (last.status === 429 || last.status >= 500) continue;
       throw last;
     }
@@ -267,7 +305,9 @@ const CHAINS: Record<Exclude<LlmTask, "grounded">, Provider[]> = {
  * Resolves to a Response with an OpenAI-shaped JSON body; when every provider
  * fails it resolves to a non-OK Response (429 if they were all rate-limited).
  */
-export async function llmFetch(body: Body, opts: { task: LlmTask; label?: string; skipLocal?: boolean; budgetMs?: number } = { task: "long" }): Promise<Response> {
+export async function llmFetch(body: Body, opts: { task: LlmTask; label?: string; skipLocal?: boolean; budgetMs?: number;
+  /** grounded only: answer 429 with search:"unavailable" instead of falling back to a model without search */
+  searchOnly?: boolean } = { task: "long" }): Promise<Response> {
   const attempts: string[] = [];
   const deadline = Date.now() + Math.min(opts.budgetMs ?? TOTAL_BUDGET_MS, TOTAL_BUDGET_MS);
   let limited = 0, failed = 0;
@@ -276,10 +316,15 @@ export async function llmFetch(body: Body, opts: { task: LlmTask; label?: string
     const msg = json?.choices?.[0]?.message;
     if (wantsJson && msg && typeof msg.content === "string") msg.content = extractJson(msg.content);
     if (attempts.length) console.log(`[llm${opts.label ? ":" + opts.label : ""}] served by ${provider}/${model} after: ${attempts.join(" | ")}`);
-    return new Response(JSON.stringify({ ...json, provider, model }), { status: 200, headers: { "Content-Type": "application/json" } });
+    const search = opts.task !== "grounded" ? undefined : provider === "gemini+search" ? "used" : groundingBlockedUntil > Date.now() ? "unavailable" : "failed";
+    return new Response(JSON.stringify({ ...json, provider, model, ...(search ? { search, searchUntil: search === "unavailable" ? groundingBlockedUntil : null } : {}) }),
+      { status: 200, headers: { "Content-Type": "application/json" } });
   };
+  const noSearch = () => new Response(JSON.stringify({ error: { message: "Web search unavailable" }, search: groundingBlockedUntil > Date.now() ? "unavailable" : "failed",
+    searchUntil: groundingBlockedUntil > Date.now() ? groundingBlockedUntil : null }), { status: 429, headers: { "Content-Type": "application/json" } });
 
-  if (opts.task === "grounded" && !body.tools && groundingBlockedUntil > Date.now()) attempts.push("gemini+search skipped (quota)");
+  if (opts.task === "grounded") await sharedBlock();
+  if (opts.task === "grounded" && !body.tools && groundingBlockedUntil > Date.now()) { attempts.push("gemini+search skipped (quota)"); if (opts.searchOnly) return noSearch(); }
   else if (opts.task === "grounded" && !body.tools) {
     try {
       const r = await callGeminiGrounded(body, deadline);
@@ -289,6 +334,7 @@ export async function llmFetch(body: Body, opts: { task: LlmTask; label?: string
       attempts.push(`gemini+search ${pe.status || ""} ${pe.message.slice(0, 120)}`);
       // Search grounding shares Gemini's quota: a 429 here means plain Gemini is limited too.
       if (pe.status === 429) { limited++; if (groundingBlockedUntil <= Date.now()) cooling.set("gemini", Date.now() + 20_000); } else if (!/not set/.test(pe.message)) failed++;
+      if (opts.searchOnly) return noSearch();
     }
   }
 

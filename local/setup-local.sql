@@ -234,3 +234,13 @@ DO $$ BEGIN
     ALTER TABLE public.trade_positions ALTER COLUMN user_id DROP NOT NULL;
   END IF;
 END $$;
+
+-- Drain the manually started six-month catalyst job. Idle minutes use no provider calls.
+SELECT cron.schedule('local-bulk-catalyst-news', '* * * * *', $j$
+  SELECT public.local_call('portfolio-live','{"action":"chart-bulk-news-tick"}'::jsonb)
+  WHERE EXISTS (
+    SELECT 1 FROM public.portfolio_cache
+    WHERE symbol = '*' AND kind = 'chart-massive-job-v1' AND data->>'status' = 'running'
+      AND COALESCE((data->>'leaseUntil')::bigint, 0) <= EXTRACT(EPOCH FROM now()) * 1000
+  )
+$j$);
