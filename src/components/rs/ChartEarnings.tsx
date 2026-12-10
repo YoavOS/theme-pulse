@@ -26,6 +26,7 @@ export default function ChartEarnings({ symbol, bars = null }: { symbol: string;
         <Maximize2 size={12} /> Expand charts
       </button>
     </div>
+    {lens.data && consensus.isError && <p className="text-xs text-muted-foreground">Analyst estimates couldn’t load. <button type="button" onClick={() => void consensus.refetch()} className="text-primary hover:underline">Retry</button></p>}
     {!expanded && charts}
     {expanded && <Dialog open onOpenChange={setExpanded}><DialogContent className="max-h-[90vh] max-w-6xl overflow-y-auto">
       <DialogHeader><DialogTitle>{symbol} quarterly results</DialogTitle></DialogHeader>{charts}

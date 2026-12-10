@@ -21,6 +21,22 @@ export function sessionMoves(q: Record<string, unknown>): Partial<Record<Session
   return out;
 }
 
+/** Regular return is measured from the prior close. Post return is from today's close. */
+export function afterHoursContext(regularMove: number | null | undefined, postMove: number) {
+  const regular = num(regularMove), post = num(postMove);
+  if (regular == null || post == null || regular <= -100 || post <= -100) return null;
+  const net = regular + post * (1 + regular / 100);
+  const opposing = regular * post < 0;
+  let label: string | null = null;
+  if (Math.abs(regular) >= 3 && post !== 0) {
+    label = !opposing ? post > 0 ? "Extends gain" : "Extends loss"
+      : Math.abs(net) < 0.1 ? "Back near flat"
+      : Math.sign(net) === Math.sign(post) ? net > 0 ? "Reversed up" : "Reversed down"
+      : post > 0 ? "Partial rebound" : "Rally fades";
+  }
+  return { regular,post,net,label,opposing,offsetPct:opposing ? Math.min(100,Math.abs((net - regular) / regular) * 100) : null };
+}
+
 
 export type Bar = { d: string; c: number };
 export interface ReportDay { date: string; hour: "BMO" | "AMC" | "DMH" | null }

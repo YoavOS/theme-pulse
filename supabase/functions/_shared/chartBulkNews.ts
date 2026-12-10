@@ -1,3 +1,4 @@
+import { appearanceHint } from "./issuerAppearances.ts";
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 import { takeApi } from "./apiBudget.ts";
 import { newsCatalyst } from "./chartNewsSignals.ts";
@@ -67,6 +68,26 @@ async function fetchPage(key: string, job: Job): Promise<MassivePage> {
   url.search = (job.cursor ? new URLSearchParams({ cursor:job.cursor }) : new URLSearchParams({
     "published_utc.gte":job.from, "published_utc.lt":job.to, sort:"published_utc", order:"asc", limit:"1000",
   })).toString();
+  return requestNewsPage(url,key);
+}
+
+export async function recentMassiveNews(symbol: string, from: string, to: string) {
+  const key = Deno.env.get("MASSIVE_API_KEY")?.trim();
+  if (!key || !await takeApi("massive",true)) return null;
+  const url = new URL(NEWS_URL);
+  url.search = new URLSearchParams({
+    ticker:symbol, "published_utc.gte":from, "published_utc.lt":to, sort:"published_utc", order:"desc", limit:"100",
+  }).toString();
+  const page = await requestNewsPage(url,key).catch(() => null);
+  return page?.results?.flatMap(article => {
+    const time = Date.parse(article.published_utc ?? "") / 1000;
+    if (!article.title || !article.article_url || !Number.isFinite(time)) return [];
+    return [{ headline:article.title, summary:article.description ?? null, source:article.publisher?.name ?? null,
+      url:article.article_url, time, related:symbol }];
+  }) ?? null;
+}
+
+async function requestNewsPage(url: URL, key: string): Promise<MassivePage> {
   const response = await fetch(url, {
     headers: { Authorization:"Bearer " + key, Accept:"application/json" },
     redirect:"error", signal:AbortSignal.timeout(12_000),
@@ -97,7 +118,7 @@ function collectRows(page: MassiveArticle[], job: Job) {
     if (time > Date.parse(through)) through = iso(time);
     const headline = typeof article.title === "string" ? article.title.trim().slice(0, 300) : "";
     const url = article.article_url ?? "";
-    if (!article.id || !/^https?:\/\//i.test(url) || !newsCatalyst(headline)) continue;
+    if (!article.id || !/^https?:\/\//i.test(url) || (!newsCatalyst(headline) && !appearanceHint.test(headline))) continue;
     const symbols = [...new Set((Array.isArray(article.tickers) ? article.tickers : [])
       .filter(symbol => typeof symbol === "string" && /^[A-Z][A-Z0-9./-]{0,14}$/.test(symbol)))];
     if (!symbols.length) continue;

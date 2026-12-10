@@ -15,34 +15,9 @@ import { useCuratedThemes } from "@/hooks/useCuratedThemes";
 import type { RsStock } from "@/hooks/useRsAlpha";
 import type { FundamentalsData } from "@/hooks/useFundamentals";
 
-type EmaLength = 9 | 21 | 50 | 200;
-type EmaTimeframe = "daily" | "weekly";
-type GainStart = "firstAbove" | "previousClose";
-type SortKey = "gain" | "rating" | "fundamentals" | "emaDistance";
+import { emaDistancePct, runCleanEmaScan, sortEmaRows, type Clean21EmaRow, type EmaLength, type EmaTimeframe, type GainStart, type EmaScanSort, type EmaScanSettings } from "@/lib/cleanEmaScan";
 
-interface Clean21EmaRow {
-  symbol: string;
-  gainPct: number;
-  latestClose: number | null;
-  startClose: number | null;
-  ema21: number | null;
-  emaValue?: number | null;
-  emaLength?: EmaLength;
-  timeframe?: EmaTimeframe;
-  daysWithoutBelow?: number;
-  periodsWithoutBelow?: number;
-  source: "cache" | "yahoo" | "none";
-}
-
-interface SavedScan {
-  at: number;
-  emaLength: EmaLength;
-  timeframe: EmaTimeframe;
-  minGainPct: number;
-  minPeriod: number;
-  gainStart?: GainStart;
-  rows: Clean21EmaRow[];
-}
+type SavedScan = Omit<EmaScanSettings, "gainStart"> & { at:number; gainStart?:GainStart; rows:Clean21EmaRow[] };
 
 interface Props {
   open: boolean;
@@ -74,12 +49,6 @@ function writeSaved(scan: SavedScan) {
   try { localStorage.setItem(LS_KEY, JSON.stringify(scan)); } catch { /* ignore quota */ }
 }
 
-function emaDistancePct(row: Clean21EmaRow): number | null {
-  const ema = row.emaValue ?? row.ema21;
-  if (!ema || !row.latestClose) return null;
-  return ((row.latestClose - ema) / ema) * 100;
-}
-
 function fundamentalScoreColor(score: number | null): string {
   if (score === null || score === undefined) return "text-muted-foreground";
   if (score >= 70) return "text-primary";
@@ -100,7 +69,7 @@ export default function Clean21EmaScanModal({ open, onOpenChange, universe, rati
   const [running, setRunning] = useState(false);
   const [processed, setProcessed] = useState(0);
   const [total, setTotal] = useState(0);
-  const [sortKey, setSortKey] = useState<SortKey>("gain");
+  const [sortKey, setSortKey] = useState<EmaScanSort>("gain");
   const [activeSliceIdx, setActiveSliceIdx] = useState<number | null>(null);
   const [expandedSector, setExpandedSector] = useState<string | null>(null);
   const [fundMap, setFundMap] = useState<Record<string, FundamentalsData>>({});
@@ -160,26 +129,14 @@ export default function Clean21EmaScanModal({ open, onOpenChange, universe, rati
     setProcessed(0);
     setTotal(symbols.length);
     setRunning(true);
-    const next: Clean21EmaRow[] = [];
     try {
-      const CHUNK = emaLength >= 200 || timeframe === "weekly" ? 125 : 250;
-      for (let i = 0; i < symbols.length; i += CHUNK) {
-        const slice = symbols.slice(i, i + CHUNK);
-        const { data, error } = await supabase.functions.invoke("clean-21-ema-scan", {
-          body: { symbols: slice, minGainPct: gain, minPeriod: period, emaLength, timeframe, gainStart },
-        });
-        if (error) throw new Error(error.message);
-        if ((data as { error?: string } | null)?.error) throw new Error((data as { error: string }).error);
-        const qualifying = ((data as { rows?: Clean21EmaRow[] } | null)?.rows ?? [])
-          .filter((row) => Number.isFinite(row.gainPct));
-        next.push(...qualifying);
-        next.sort((a, b) => b.gainPct - a.gainPct);
-        setRows([...next]);
-        setProcessed(Math.min(symbols.length, i + slice.length));
-        if ((data as { partial?: boolean } | null)?.partial) {
-          toast.warning("A scan chunk timed out; saved all completed matches. Run again to warm the remaining symbols.");
-        }
-      }
+      const { rows:next } = await runCleanEmaScan(symbols,{ minGainPct:gain, minPeriod:period, emaLength, timeframe, gainStart }, {
+        onProgress:(matches,processed,partial) => {
+          setRows(matches);
+          setProcessed(processed);
+          if (partial) toast.warning("A scan chunk timed out; saved all completed matches. Run again to warm the remaining symbols.");
+        },
+      });
       const saved: SavedScan = { at: Date.now(), emaLength, timeframe, gainStart, minGainPct: gain, minPeriod: period, rows: next };
       writeSaved(saved);
       setSavedAt(saved.at);
@@ -232,31 +189,8 @@ export default function Clean21EmaScanModal({ open, onOpenChange, universe, rati
   const hasFundamentals = Object.keys(fundMap).length > 0;
 
   // ── Sorting ──────────────────────────────────────────────────────
-  const sortedRows = useMemo(() => {
-    const arr = [...rows];
-    switch (sortKey) {
-      case "gain":
-        arr.sort((a, b) => b.gainPct - a.gainPct);
-        break;
-      case "rating":
-        arr.sort((a, b) => (ratingMap?.get(b.symbol) ?? -1) - (ratingMap?.get(a.symbol) ?? -1));
-        break;
-      case "fundamentals":
-        arr.sort((a, b) => (fundMap[b.symbol]?.fundamental_score ?? -1) - (fundMap[a.symbol]?.fundamental_score ?? -1));
-        break;
-      case "emaDistance": {
-        arr.sort((a, b) => {
-          const av = emaDistancePct(a);
-          const bv = emaDistancePct(b);
-          const aa = av === null ? Infinity : Math.abs(av);
-          const bb = bv === null ? Infinity : Math.abs(bv);
-          return aa - bb;
-        });
-        break;
-      }
-    }
-    return arr;
-  }, [rows, sortKey, ratingMap, fundMap]);
+  const sortedRows = useMemo(() => sortEmaRows(rows,sortKey,symbol => sortKey === "rating"
+    ? ratingMap?.get(symbol) : fundMap[symbol]?.fundamental_score), [rows,sortKey,ratingMap,fundMap]);
 
   // ── Sector distribution ─────────────────────────────────────────
   interface SliceDatum {
@@ -309,6 +243,14 @@ export default function Clean21EmaScanModal({ open, onOpenChange, universe, rati
 
   // ── Exports ─────────────────────────────────────────────────────
   const exportSymbols = sortedRows.map((r) => r.symbol);
+  const lastScan = useMemo(() => readSaved(),[savedAt]);
+  const emaRecipe = lastScan && !running && lastScan.at === savedAt && lastScan.rows.length === rows.length ? {
+    settings:{ emaLength:lastScan.emaLength, timeframe:lastScan.timeframe ?? "daily", minGainPct:lastScan.minGainPct,
+      minPeriod:lastScan.minPeriod ?? 60, gainStart:lastScan.gainStart ?? "firstAbove" },
+    sort:sortKey,
+    scores:sortKey === "fundamentals" ? Object.fromEntries(Object.entries(fundMap).flatMap(([symbol, row]) =>
+      row.fundamental_score == null ? [] : [[symbol,row.fundamental_score]])) : undefined,
+  } : undefined;
 
   const copy = async (syms?: string[]) => {
     const list = syms ?? exportSymbols;
@@ -485,7 +427,7 @@ export default function Clean21EmaScanModal({ open, onOpenChange, universe, rati
                 <div className="text-[10px] text-muted-foreground">Sorted by {sortKey === "gain" ? "peak gain across the clean EMA run" : sortKey === "rating" ? "RS Rating" : sortKey === "fundamentals" ? "Fundamentals score" : "distance to EMA (closest first)"}.</div>
               </div>
               <div className="flex items-center gap-2">
-                <Select value={sortKey} onValueChange={(v) => setSortKey(v as SortKey)}>
+                <Select value={sortKey} onValueChange={(v) => setSortKey(v as EmaScanSort)}>
                   <SelectTrigger className="h-8 w-[180px] text-xs">
                     <SelectValue />
                   </SelectTrigger>
@@ -539,7 +481,7 @@ export default function Clean21EmaScanModal({ open, onOpenChange, universe, rati
           </div>
 
           <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-3">
-            <ChartListButton name="Clean EMA Uptrend" symbols={exportSymbols} onOpen={() => onOpenChange(false)} />
+            <ChartListButton name="Clean EMA Uptrend" symbols={exportSymbols} ema={emaRecipe} onOpen={() => onOpenChange(false)} />
             <button
               onClick={() => copy()}
               disabled={rows.length === 0}

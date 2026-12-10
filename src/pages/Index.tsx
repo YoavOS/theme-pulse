@@ -1,6 +1,7 @@
 import { useState, useMemo, useCallback, useRef, useEffect, Suspense } from "react";
 import { lazyPage } from "@/lib/lazyPage";
 import IndexBreadthStrip from "@/components/dashboard/IndexBreadthStrip";
+import StagePerformanceStrip from "@/components/dashboard/StagePerformanceStrip";
 import { ThemeData } from "@/data/themeData";
 import { useLiveThemeData } from "@/hooks/useLiveThemeData";
 import ThemeDrilldownModal from "@/components/ThemeDrilldownModal";
@@ -87,7 +88,7 @@ export default function Index() {
   const [briefDocked, setBriefDocked] = useState<boolean>(() => { try { return localStorage.getItem("dashboard_brief_open_v1") !== "0"; } catch { return true; } });
   useEffect(() => { try { localStorage.setItem("dashboard_brief_open_v1", briefDocked ? "1" : "0"); } catch { /* ignore */ } }, [briefDocked]);
   const [briefSheet, setBriefSheet] = useState(false);
-  const briefData = useBriefData(true, { news: isWide ? briefDocked : briefSheet });
+  const briefData = useBriefData(true, { news: false }); // the News section was removed from the brief: no AI news digest
   const toggleBrief = () => (isWide ? setBriefDocked((v) => !v) : setBriefSheet((v) => !v));
   const [searchParams, setSearchParams] = useSearchParams();
   useEffect(() => {
@@ -889,6 +890,7 @@ export default function Index() {
 
         <SmartMoneyToday />
 
+        <StagePerformanceStrip />
         <IndexBreadthStrip timeframe={activeTimeframe} />
       </main>
       {moversView && <Suspense fallback={null}><MoversCatalysts onClose={() => setMoversView(false)} /></Suspense>}

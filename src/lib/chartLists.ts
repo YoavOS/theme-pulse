@@ -1,5 +1,8 @@
+import type { EmaScanSettings, EmaScanSort } from "./cleanEmaScan";
+
+export type ChartListRecipe = { settings: EmaScanSettings; sort: EmaScanSort; scores?: Record<string, number> };
 export type ChartListSection = { name: string; symbols: string[] };
-export type ChartList = { id: string; name: string; sections: ChartListSection[]; updatedAt: number };
+export type ChartList = { id: string; name: string; sections: ChartListSection[]; updatedAt: number; ema?: ChartListRecipe };
 export type ChartListBuilder = "custom" | "ema" | "import" | "superperformance" | "leaders" | "industry" | "sectors" | "themes";
 export const CHART_LIST_BUILDERS: { id: ChartListBuilder; label: string; description: string }[] = [
   { id:"custom", label:"Create custom list", description:"Use the full RS Alpha Custom List filters and profiles." },
@@ -14,11 +17,15 @@ export const CHART_LIST_BUILDERS: { id: ChartListBuilder; label: string; descrip
 export const CLEAN_EMA_SCAN_KEY = "rs-clean-ema-uptrend-v5-peak";
 export function lastCleanEmaList() {
   try {
-    const scan = JSON.parse(localStorage.getItem(CLEAN_EMA_SCAN_KEY) ?? "null") as {
-      emaLength:number; timeframe:string; rows:{symbol:string;gainPct:number}[];
-    } | null;
+    const scan = JSON.parse(localStorage.getItem(CLEAN_EMA_SCAN_KEY) ?? "null") as (EmaScanSettings & {
+      rows:{symbol:string;gainPct:number}[];
+    }) | null;
     if (!scan || !Array.isArray(scan.rows) || !scan.rows.length) return null;
-    return { name:`Last Clean ${scan.emaLength} EMA Uptrend`,symbols:[...scan.rows].sort((a,b) => b.gainPct-a.gainPct).map(row => row.symbol) };
+    const { emaLength, timeframe, minGainPct, minPeriod, gainStart } = scan;
+    const ema: ChartListRecipe | undefined = Number.isFinite(minGainPct) && Number.isFinite(minPeriod)
+      ? { settings:{ emaLength, timeframe:timeframe ?? "daily", minGainPct, minPeriod, gainStart:gainStart ?? "firstAbove" }, sort:"gain" }
+      : undefined;
+    return { name:`Last Clean ${emaLength} EMA Uptrend`, symbols:[...scan.rows].sort((a,b) => b.gainPct-a.gainPct).map(row => row.symbol), ema };
   } catch { return null; }
 }
 
@@ -62,13 +69,21 @@ export function normalizeChartSections(sections: ChartListSection[]) {
   });
 }
 
-export function publishChartList(name: string, sections: ChartListSection[]) {
+export function publishChartList(name: string, sections: ChartListSection[], ema?: ChartListRecipe) {
   const normalized = normalizeChartSections(sections);
   if (!normalized.length) return false;
   const title = name.trim().slice(0,100) || "Custom list";
   const id = title.toLowerCase();
-  save({ active:id, lists:[{ id,name:title,sections:normalized,updatedAt:Date.now() },...chartListSnapshot().lists.filter(list => list.id !== id)] });
+  save({ active:id, lists:[{ id,name:title,sections:normalized,updatedAt:Date.now(),ema },...chartListSnapshot().lists.filter(list => list.id !== id)] });
   return true;
+}
+
+export function refreshChartList(id: string, sections: ChartListSection[]) {
+  const current = chartListSnapshot();
+  if (!current.lists.some(list => list.id === id)) return;
+  const normalized = normalizeChartSections(sections);
+  save({ ...current, lists:current.lists.map(list => list.id === id
+    ? { ...list, sections:normalized, updatedAt:Date.now() } : list) });
 }
 
 export function selectChartList(id: string) {

@@ -124,10 +124,11 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
     const growth = adjusted != null ? growthPct(adjusted, priorActual) : growthPct(value, priorValue);
     const expectBase = adjusted != null ? priorActual : value == null ? priorActual ?? priorValue : priorValue;
     const expected = growthPct(expectValue, expectBase);
-    const gap = growth != null && expected != null ? growth - expected : null;
+    const matchedBasis = field !== 'dilutedEPS' || expectKind !== 'analyst' || (surprise?.actual != null && surprise.estimate != null);
+    const gap = matchedBasis && growth != null && expected != null ? growth - expected : null;
     const tone: 'faster' | 'slower' | 'same' | null = gap == null ? null : Math.abs(gap) < 0.5 ? 'same' : gap > 0 ? 'faster' : 'slower';
     return {
-      adjusted, growth, expected, expectKind, gap, tone,
+      adjusted, growth, expected:matchedBasis ? expected : null, expectKind, gap, tone,
       id: quarter.id, sourceUrl: quarter.period?.sourceUrl, end: quarter.end ?? quarter.report?.date ?? '', fiscal: quarter.end != null,
       value, filedValue, priorEnd: prior?.end, priorValue, surprise, listed, baseline, forecast, index,
       crossover: signCrossover(filedValue, priorValue),

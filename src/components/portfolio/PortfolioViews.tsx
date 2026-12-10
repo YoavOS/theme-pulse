@@ -456,7 +456,7 @@ export function PositionSheet({ symbol, p, onClose, onEdit, onSell, onDelete, on
             </div>
             )}
 
-            {bars ? <StockChart bars={bars} height={380}
+            {bars ? <StockChart bars={bars} eventSubject={{symbol,company:c?.company}} height={380}
                 levels={[
                   ...(h.stop != null ? [{ price: h.stop, label: `stop ${px(h.stop)}`, color: CHART.negative }] : []),
                   ...(h.target != null ? [{ price: h.target, label: `tgt ${px(h.target)}`, color: CHART.positive }] : []),

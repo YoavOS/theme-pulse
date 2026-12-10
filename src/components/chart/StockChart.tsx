@@ -1,4 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { CatalystPriceTarget } from "@/components/chart/CatalystReportHover";
+import { useQuery } from "@tanstack/react-query";
+import { appearanceCatalyst, chartIssuerAppearances, readCatalystHistory, scanCatalystHistory } from "@/lib/chartCatalystHistory";
+import { catalystAnchors, catalystLabel, groupCatalystPositions } from "@/lib/chartCatalysts";
+import { nyNow } from "../../../supabase/functions/_shared/usMarketDates";
 import { Minus, Plus, RotateCcw } from "lucide-react";
 
 /** How far past the last candle you can pull the chart: up to all but MIN_REAL of the visible slots can be empty. */
@@ -21,17 +26,44 @@ export const MA = [
 export type Range = "3M" | "6M" | "1Y" | "2Y";
 const RANGE_BARS: Record<Range, number> = { "3M": 63, "6M": 126, "1Y": 252, "2Y": 504 };
 
-export interface Level { price: number; label: string; color: string; dash?: string }
+export interface Level { price: number; label: string; color: string; dash?: string; lineOpacity?: number }
 export interface Marker { date: string; kind: "buy" | "earnings" | "sell"; title?: string }
 
-export function StockChart({ bars, levels = [], markers = [], height = 360, range: rangeProp, onRange, note, mini = false }: {
+export function StockChart({ bars, levels = [], markers = [], height = 360, range: rangeProp, onRange, note, mini = false, eventSubject }: {
   bars: Bars; levels?: Level[]; markers?: Marker[]; height?: number; range?: Range; onRange?: (r: Range) => void; note?: string | null;
   /** compact preview: just the candles and averages — no controls or hints */
   mini?: boolean;
+  eventSubject?: { symbol: string; company?: string | null };
 }) {
   const [rangeState, setRangeState] = useState<Range>("6M");
   const range = rangeProp ?? rangeState;
   const setRange = onRange ?? setRangeState;
+  const eventSymbol = mini ? undefined : eventSubject?.symbol;
+  const [eventsOpen,setEventsOpen] = useState(false);
+  const [eventDays,setEventDays] = useState<string[]>([]);
+  const [eventSearch,setEventSearch] = useState("");
+  useEffect(() => { setEventDays([]); setEventSearch(""); },[eventSymbol]);
+  const eventHistory = useQuery({
+    queryKey:["stock-chart-events",eventSymbol],
+    enabled:!!eventSymbol && eventsOpen,
+    staleTime:15 * 60_000,
+    queryFn:async () => {
+      const saved = readCatalystHistory(eventSymbol!);
+      if (saved?.to === nyNow().date && !saved.stale && !saved.filingsLimited && saved.checked === saved.total) return saved;
+      return scanCatalystHistory(eventSymbol!,eventSubject?.company ?? null,183).catch(error => {
+        if (saved) return {...saved,stale:true};
+        throw error;
+      });
+    },
+  });
+  const history = eventHistory.data;
+  const events = useMemo(() => {
+    if (!history || !eventSymbol) return [];
+    const appearances = chartIssuerAppearances(history.news ?? [],history.appearances ?? [],eventSymbol,eventSubject?.company);
+    return [...history.events,...appearances.map(appearanceCatalyst)].sort((a,b) => b.date.localeCompare(a.date));
+  },[history,eventSymbol,eventSubject?.company]);
+  const anchors = useMemo(() => catalystAnchors(events,bars.d,bars.d),[events,bars.d]);
+  const eventIndex = useMemo(() => new Map(anchors.flatMap(anchor => anchor.events.map(event => [event,anchor.index] as const))),[anchors]);
   const [hover, setHover] = useState<number | null>(null);
   const [cursorY, setCursorY] = useState<number | null>(null); // mouse height in chart units — the crosshair follows it
   const all = useMemo(() => ({ e9: emaSeries(bars.c, 9), e21: emaSeries(bars.c, 21), s200: smaSeries(bars.c, 200) }), [bars]);
@@ -96,6 +128,10 @@ export function StockChart({ bars, levels = [], markers = [], height = 360, rang
     if (frame.current) return;
     frame.current = requestAnimationFrame(() => { frame.current = 0; const p = pending.current; if (p) { setHover(p.i); setCursorY(p.y); } });
   };
+  const search = eventSearch.trim().toLowerCase();
+  const listedEvents = eventsOpen ? events.filter(event =>
+    (!eventDays.length || eventDays.includes(event.date)) &&
+    (!search || [event.date,event.kind,event.title,event.detail].some(value => value?.toLowerCase().includes(search)))) : [];
   if (!data.length) return <p className="py-10 text-center text-sm text-muted-foreground">No daily prices.</p>;
 
   const W = 900, H = height, padL = 6, padR = 64, padT = 8, volH = Math.round(H * 0.16), padB = 18;
@@ -130,9 +166,9 @@ export function StockChart({ bars, levels = [], markers = [], height = 360, rang
   const hov = hover != null && hover < data.length ? hover : null;
   const hi_ = hov ?? data.length - 1, hb = data[hi_];
   const chg = hb.prev ? (hb.c / hb.prev - 1) * 100 : null;
-  const tag = (v: number, color: string, text: string, key: string, dash?: string, line = true) => v < lo || v > hi ? null : (
+  const tag = (v: number, color: string, text: string, key: string, dash?: string, line = true, lineOpacity = 0.75) => v < lo || v > hi ? null : (
     <g key={key}>
-      {line && <line x1={padL} x2={W - padR} y1={y(v)} y2={y(v)} stroke={color} strokeWidth={1} strokeDasharray={dash} opacity={0.75} />}
+      {line && <line x1={padL} x2={W - padR} y1={y(v)} y2={y(v)} stroke={color} strokeWidth={1} strokeDasharray={dash} opacity={lineOpacity} />}
       <rect x={W - padR + 2} y={y(v) - 8} width={padR - 4} height={16} rx={3} fill={color} opacity={0.2} />
       <text x={W - padR + 5} y={y(v) + 4} fontSize={10} fill={color} className="font-mono">{text}</text>
     </g>
@@ -147,6 +183,11 @@ export function StockChart({ bars, levels = [], markers = [], height = 360, rang
         <span className="font-mono text-muted-foreground">Vol {Intl.NumberFormat("en-US", { notation: "compact" }).format(hb.v)}</span>
         {MA.map((m) => <span key={m.key} className="font-mono" style={{ color: m.color }}>{m.label} {hb[m.key] != null ? fmt(hb[m.key] as number) : "—"}</span>)}
         {!mini && <>
+        {eventSymbol && <button type="button" aria-pressed={eventsOpen} onClick={() => {
+          setEventsOpen(!eventsOpen); setEventDays([]); setEventSearch("");
+        }} className="rounded border border-border px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground aria-pressed:text-primary">
+          Events{history ? " · " + events.length : ""}
+        </button>}
         <div className="ms-auto flex items-center gap-1" role="group" aria-label="Zoom">
           <button type="button" onClick={() => zoom(1 / 1.4)} disabled={view.count <= 15} title="Zoom in (or scroll on the chart)" className="rounded border border-border p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-30"><Plus size={13} /></button>
           <button type="button" onClick={() => zoom(1.4)} disabled={view.count >= N} title="Zoom out" className="rounded border border-border p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-30"><Minus size={13} /></button>
@@ -214,7 +255,26 @@ export function StockChart({ bars, levels = [], markers = [], height = 360, rang
             );
           })}
           {MA.map((m) => <path key={m.key} d={path(m.key)} fill="none" stroke={m.color} strokeWidth={m.key === "s200" ? 1.6 : 1.3} opacity={0.95} />)}
-          {levels.map((l, k) => tag(l.price, l.color, l.label, `l${k}`, l.dash ?? "4 3"))}
+          {levels.map((l, k) => tag(l.price, l.color, l.label, `l${k}`, l.dash ?? "4 3", true, l.lineOpacity))}
+          {groupCatalystPositions(anchors.flatMap(anchor => {
+            const local = idx.get(bars.d[anchor.index]);
+            return local === undefined ? [] : [{...anchor,x:x(local)}];
+          }),13).map(({indices,x:center,events: onDayEvents}) => {
+            const first = onDayEvents[0];
+            const hasWebcast = onDayEvents.some(event => event.kind === "Webcast / presentation");
+            const aria = onDayEvents.map(event => event.date + " · " + event.title).join(" | ");
+            function openNearby() {
+              setEventsOpen(true); setEventSearch(""); setEventDays(onDayEvents.map(event => event.date));
+            }
+            return <g key={indices[0]} role="button" tabIndex={0} aria-label={aria} className="cursor-pointer"
+              onPointerDown={event => event.stopPropagation()} onClick={openNearby}
+              onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openNearby(); } }}>
+              <title>{aria}</title>
+              <circle cx={center} cy={padT + 7} r={hasWebcast ? 6 : 4} fill={hasWebcast ? "#61d2c8" : first.color} stroke="hsl(var(--background))" />
+              {hasWebcast && <text x={center} y={padT + 9.8} fontSize={7.5} textAnchor="middle"
+                fontWeight="700" fill="hsl(var(--background))" pointerEvents="none">W</text>}
+            </g>;
+          })}
           {markers.map((m, k) => {
             const i = idx.get(m.date); if (i == null) return null;
             if (m.kind === "earnings") return <g key={`m${k}`}><title>{m.title ?? `Earnings ${m.date}`}</title><circle cx={x(i)} cy={H - padB - volH - 8} r={6} fill={CHART.growth} opacity={0.25} /><text x={x(i)} y={H - padB - volH - 5} fontSize={8} textAnchor="middle" fill={CHART.growth}>E</text></g>;
@@ -232,6 +292,34 @@ export function StockChart({ bars, levels = [], markers = [], height = 360, rang
           {hov == null && tag(data[data.length - 1].c, data[data.length - 1].c >= (data[data.length - 1].prev ?? 0) ? CHART.positive : CHART.negative, fmt(data[data.length - 1].c), "last", undefined, false)}
         </svg>
       </div>
+      {eventsOpen && eventSymbol && <section aria-label="Stock chart events" className="mt-2 max-h-60 overflow-auto rounded-md border border-border p-2 text-xs">
+        <div className="flex items-center gap-2 pb-2">
+          <input aria-label="Search stock chart events" placeholder="Search events" value={eventSearch} onChange={event => setEventSearch(event.target.value)}
+            className="min-w-0 grow rounded border border-border bg-background px-2 py-1" />
+          {!!eventDays.length && <button type="button" onClick={() => setEventDays([])} className="text-primary hover:underline">All events</button>}
+        </div>
+        {eventHistory.isFetching && !history ? <p className="text-muted-foreground">Loading company events…</p> : null}
+        {eventHistory.isError && !history ? <p className="text-muted-foreground">Event sources are unavailable. <button type="button" onClick={() => void eventHistory.refetch()} className="text-primary hover:underline">Retry</button></p> : null}
+        {history && (history.stale || history.filingsLimited || history.checked < history.total) && <p className="pb-1 text-muted-foreground">Partial source coverage</p>}
+        {history && !listedEvents.length && <p className="text-muted-foreground">No events match this view.</p>}
+        {listedEvents.map(event => {
+          const index = eventIndex.get(event);
+          return <article key={event.date + "|" + event.title} className="space-y-1 border-t border-border py-2">
+            <p><b style={{color:event.color}}>{catalystLabel(event)}</b><span className="ml-2 text-muted-foreground">{event.date}</span></p>
+            <p className="break-words font-medium">{event.title}</p>
+            <CatalystPriceTarget event={event} />
+            {event.detail && event.detail !== event.title && <p className="text-muted-foreground">{event.detail}</p>}
+            <div className="flex flex-wrap gap-x-3">
+              {event.url && <a href={event.url} target="_blank" rel="noreferrer" className="text-primary hover:underline">{event.source}</a>}
+              {event.related?.filter(report => report.url && report.url !== event.url).map(report => (
+                <a key={report.url} href={report.url} target="_blank" rel="noreferrer" className="text-primary hover:underline">{report.title}</a>
+              ))}
+              {index !== undefined && <button type="button" onClick={() => setView(old => clampView(index + Math.floor(old.count / 2),old.count))}
+                className="text-primary hover:underline">Show candle</button>}
+            </div>
+          </article>;
+        })}
+      </section>}
       {!mini && <p className="mt-1 text-[10.5px] text-muted-foreground">Scroll on the chart to zoom · drag to move in time (also past today) · Auto off: drag up/down to move prices, drag the price axis to stretch · double-click to reset.{note ? ` ${note}` : ""}</p>}
     </div>
   );

@@ -8,6 +8,7 @@ import { nyNow } from "../../supabase/functions/_shared/usMarketDates";
 
 export type QuarterReport = {
   date: string;
+  fiscalEnd?: string;
   hour?: string | null;
   fiscalOnly?: boolean;
   periodEnd?: string | null;
@@ -53,8 +54,8 @@ export function quarterConsensusOptions(symbol: string, activeReport?: string) {
       ]);
       const reportRows = history.data?.earnings?.[symbol]?.rows;
       const fiscal = history.data?.quarterlyConsensus?.[symbol];
-      const epsHistory: QuarterReport[] = Array.isArray(fiscal) ? fiscal.map(({year,quarter,estimate,actual}) => ({
-        date:"fiscal-" + year + "-" + quarter, year, quarter, fiscalOnly:true,
+      const epsHistory: QuarterReport[] = Array.isArray(fiscal) ? fiscal.map(({year,quarter,estimate,actual,end}) => ({
+        date:"fiscal-" + year + "-" + quarter, year, quarter, fiscalEnd:end, fiscalOnly:true,
         consensus:{source:"Finnhub quarterly EPS history",eps:{estimate,actual},revenue:{estimate:null,actual:null}},
       })) : [];
       const forward = history.data?.forwardEstimates?.[symbol];
@@ -125,11 +126,11 @@ export function chartQuarters(periods: StatementPeriod[], reports: QuarterReport
   const anchors = quarters.filter(q => q.end && sequence(q.report) != null);
   for (const report of reports.filter(row => row.fiscalOnly)) {
     const fiscalIndex = sequence(report);
-    if (fiscalIndex == null || !anchors.length) continue;
-    const matches = quarters.filter(q => q.end && anchors.every(anchor => {
+    if (fiscalIndex == null || (!report.fiscalEnd && !anchors.length)) continue;
+    const matches = quarters.filter(q => q.end && (report.fiscalEnd ? q.end === report.fiscalEnd : anchors.every(anchor => {
       const delta = fiscalIndex - sequence(anchor.report)!;
       return Math.abs(delta) <= 8 && Math.abs(days(q.end!,anchor.end!) - delta*91.3) <= (delta === 0 ? 0 : 17);
-    }));
+    })));
     if (matches.length !== 1) continue;
     const q = matches[0];
     if (q.report) q.report = mergeSameReport(q.report,report);
@@ -142,17 +143,28 @@ export function chartQuarters(periods: StatementPeriod[], reports: QuarterReport
       : q.end <= active.date && (!q.period?.filed || q.period.filed <= active.date)));
   }
   const today = nyNow().date;
-  const current = active ? scope.get(active.date) : [...scope.values()].filter(q => days(q.date,today) >= -1 && days(q.date,today) <= 14)
+  const estimates = reports.flatMap(row => row.forecast ? [row.forecast] : [])
+    .filter(estimate => estimate.observedOn <= today).sort((a,b) => b.observedOn.localeCompare(a.observedOn));
+  const current = active ? scope.get(active.date) : [...scope.values()].filter(q => !hasActual(q) && days(q.date,today) >= -1 && days(q.date,today) <= 120)
     .sort((a,b) => a.date.localeCompare(b.date))[0];
   if (current && !quarters.some(q => q.report?.date === current.date)) {
     const verifiedEnd = (current.verified?.reportDate === current.date && current.verified.end) || current.periodEnd || null;
     const latest = quarters.at(-1)?.end;
-    if (!latest || (verifiedEnd && verifiedEnd > latest) || (!verifiedEnd && days(current.date, latest) >= 0)) {
+    const hasForecast = current.consensus?.eps.estimate != null || current.consensus?.revenue.estimate != null ||
+      estimates.some(estimate => (!latest || days(estimate.end,latest) >= 63 && days(estimate.end,latest) <= 122) &&
+        days(current.date,estimate.end) >= 0 && days(current.date,estimate.end) <= 100);
+    if ((active || hasForecast) && (!latest || (verifiedEnd && verifiedEnd > latest) || (!verifiedEnd && days(current.date, latest) >= 0))) {
       quarters.push({id:"report-" + current.date,end:verifiedEnd,period:null,report:current});
     }
   }
-  const estimates = reports.flatMap(row => row.forecast ? [row.forecast] : [])
-    .sort((a,b) => b.observedOn.localeCompare(a.observedOn));
+  if (!active && !current) {
+    const lastEnd = quarters.at(-1)?.end;
+    if (lastEnd) {
+      const next = estimates.filter(estimate => days(estimate.end,lastEnd) >= 63 && days(estimate.end,lastEnd) <= 122 && days(today,estimate.end) <= 100);
+      if (next.length && new Set(next.map(estimate => estimate.end)).size === 1)
+        quarters.push({id:"forecast-" + next[0].end,end:next[0].end,period:null,forecasts:next});
+    }
+  }
   const guidance = reports.flatMap(row => row.guidance ?? []).sort((a,b) => b.observedOn.localeCompare(a.observedOn));
   for (const quarter of quarters) {
     const report = quarter.report;

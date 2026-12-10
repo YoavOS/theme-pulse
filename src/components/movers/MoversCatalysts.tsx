@@ -13,7 +13,7 @@ import { STAGE_FILTER_OPTIONS } from "@/lib/stageAnalysis";
 import { EarningsCompanyLogo } from "@/components/earnings/EarningsCompanyLogo";
 import { supabase } from "@/integrations/supabase/client";
 import {
-  allSessions, catalystParts, shownMove, type Shown, DEFAULT_PREFS, DEFAULT_RS_FILTERS, filterRows, movers, moversCatalystImpact, moversDriverBrief, moversRipple, moversStockNews, moversStockNewsBrief, readPrefs, savePrefs, surprise, useMovers,
+  allSessions, catalystParts, sessionRows, type Shown, DEFAULT_PREFS, DEFAULT_RS_FILTERS, filterRows, movers, moversCatalystImpact, moversDriverBrief, moversRipple, moversStockNews, moversStockNewsBrief, readPrefs, savePrefs, surprise, useMovers,
   type CatType, type Driver, type MoverRow, type MoverSession, type Prefs, type Ripple, type Source,
 } from "@/lib/moversCatalysts";
 
@@ -50,7 +50,7 @@ function sectionize(rows: Row[], by: Sections, live: Tab, strongFirst: boolean):
       : order(a.key) - order(b.key) || b.rows.length - a.rows.length || Math.abs(avgOf(b.rows)) - Math.abs(avgOf(a.rows)));
 }
 const avgOf = (rows: MoverRow[]) => rows.reduce((a, r) => a + r.chg, 0) / (rows.length || 1);
-const GRID = { dense: "grid-cols-[minmax(96px,128px)_104px_92px_74px_1fr]", full: "grid-cols-[minmax(130px,170px)_118px_92px_1fr]" };
+const GRID = { dense: "grid-cols-[minmax(96px,128px)_104px_92px_108px_1fr]", full: "grid-cols-[minmax(130px,170px)_118px_112px_1fr]" };
 const dayLabel = (iso: string) => new Date(iso + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 const etTime = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/New_York" }) + " ET";
 const pct = (v: number | null | undefined, d = 2) => v == null ? "—" : `${v >= 0 ? "+" : ""}${v.toFixed(d)}%`;
@@ -65,14 +65,8 @@ function useRows(tab: Tab, prefs: Prefs, sortDesc = true) {
   return useMemo(() => {
     const d = res?.day;
     if (!d) return [] as Row[];
-    const today = d.date === res?.today;
-    const base: Row[] = tab === "all" ? allSessions(d) : (d.sessions[tab] ?? []).map((r) => ({ ...r, session: tab }));
-    // the move as it is now (live prices every few seconds), then the filters and the sort
-    const withLive = base.map((r) => {
-      const shown = shownMove(r, r.session ?? "regular", today ? live[r.symbol] : undefined);
-      // RS is the 1–99 rating; lists saved before it was a rating show none until the next refresh
-      return { ...r, chg: shown.chg, sentiment: shown.chg >= 0 ? "Bullish" as const : "Bearish" as const, shown, rs: r.rs != null && (r.rs < 1 || r.rs > 99) ? null : r.rs };
-    });
+    const withLive = sessionRows(d,tab,d.date === res?.today ? live : undefined)
+      .map(r => ({...r,rs:r.rs != null && (r.rs < 1 || r.rs > 99) ? null : r.rs}));
     return filterRows(withLive, prefs).sort((a, b) => (sortDesc ? b.chg - a.chg : a.chg - b.chg));
   }, [res, live, tab, prefs, sortDesc]);
 }
@@ -82,9 +76,23 @@ function MoveLabel({ s, align = "end" }: { s?: Shown; align?: "end" | "start" })
   return (
     <div className={`flex items-center gap-1 whitespace-nowrap text-[9.5px] leading-none ${align === "end" ? "justify-end" : ""}`}>
       {s.live && <span className="relative flex size-1.5"><span className="absolute inline-flex size-full animate-ping rounded-full bg-[hsl(142_62%_55%)] opacity-60" /><span className="relative inline-flex size-1.5 rounded-full bg-[hsl(142_62%_55%)]" /></span>}
-      {s.multi ? <span className="font-semibold text-[hsl(43_96%_60%)]" title={`${s.label}; the two sessions together: ${s.multi}`}>{s.multi}</span> : <span className="text-muted-foreground">{s.label}</span>}
+      {s.multi && !s.postContext ? <span className="font-semibold text-[hsl(43_96%_60%)]" title={`${s.label}; the two sessions together: ${s.multi}`}>{s.multi}</span> : <span className="text-muted-foreground">{s.label}</span>}
     </div>
   );
+}
+
+function DayMove({ context }: { context: Shown["postContext"] }) {
+  return context && <div className="whitespace-nowrap text-[10px] tabular-nums text-muted-foreground" title="Regular session · prior close to today's close">Day <b style={{color:context.regular >= 0 ? UP : DOWN}}>{pct(context.regular)}</b></div>;
+}
+
+function PriceContext({ row }: { row: Row }) {
+  const context = row.shown?.postContext;
+  const tone = context?.label && context.opposing ? "hsl(43 90% 65%)" : row.chg > 0 ? UP : row.chg < 0 ? DOWN : "hsl(var(--muted-foreground))";
+  const label = context?.label ?? (row.chg > 0 ? "Up" : row.chg < 0 ? "Down" : "Flat");
+  return <div className="text-center" title={context ? "Net compares the after-hours price with the previous trading day's close." : undefined}>
+    <span className="inline-block whitespace-nowrap rounded px-1.5 py-px text-[11px]" style={{color:tone,background:`color-mix(in srgb, ${tone} 12%, transparent)`}}>{label}</span>
+    {context && <div className="text-[10px] tabular-nums text-muted-foreground">Net <b style={{color:context.net >= 0 ? UP : DOWN}}>{pct(context.net)}</b></div>}
+  </div>;
 }
 
 function TypeChip({ t }: { t?: CatType | null }) {
@@ -152,7 +160,7 @@ export function MoversCompact({ onExpand }: { onExpand: () => void }) {
           {top.map((r) => (
             <button key={r.symbol} onClick={onExpand} className="grid w-full grid-cols-[48px_64px_1fr] gap-1.5 py-1.5 text-start text-[12px] hover:bg-accent/40">
               <b className="truncate">{r.symbol}</b>
-              <span><MoveLabel s={r.shown} align="start" /><b className="tabular-nums" style={{ color: r.chg >= 0 ? UP : DOWN }}>{pct(r.chg, 1)}</b></span>
+              <div><MoveLabel s={r.shown} align="start" /><b className="tabular-nums" style={{ color: r.chg >= 0 ? UP : DOWN }}>{pct(r.chg, 1)}</b><DayMove context={r.shown?.postContext ?? null} /></div>
               <span className="leading-snug text-foreground/90"><Catalyst r={r} clamp /></span>
             </button>
           ))}
@@ -189,7 +197,7 @@ export default function MoversWorkspace({ onClose }: { onClose: () => void }) {
   const mixedSessions = new Set(rows.map((r) => r.session ?? tab)).size > 1;
   const [pane, setPane] = useState<Pane | null>(null);
   const selected = pane?.kind === "stock"
-    ? rows.find(r => r.symbol === pane.symbol) ?? (catalyst ? null : allSessionsRow(st.res?.day, pane.symbol))
+    ? rows.find(r => r.symbol === pane.symbol) ?? (!catalyst && st.res?.day ? sessionRows(st.res.day,"all",st.res.day.date === st.res.today ? st.live : undefined).find(r => r.symbol === pane.symbol) : null)
     : null;
   const pickCatalyst = (type: CatType | null) => {
     const next = catalyst === type ? null : type;
@@ -311,7 +319,7 @@ export default function MoversWorkspace({ onClose }: { onClose: () => void }) {
             % Chg <span className="flex flex-col text-[8px] leading-[8px]"><span style={!sortDesc ? { color: BLUE } : undefined}>▲</span><span style={sortDesc ? { color: BLUE } : undefined}>▼</span></span>{prefs.dense ? "" : " · RVOL"}
           </button>
           {prefs.dense && <span className="text-end">10d · RVOL</span>}
-          <span className="text-center" title="Direction of the stock move. Report sentiment is in News.">Price sentiment</span>
+          <span className="text-center" title="Session direction and return since the prior close. Report sentiment is in News.">Price context</span>
           <span className="flex items-center justify-between gap-3"><span className="uppercase tracking-wide">Catalyst</span>
             <span className="truncate font-semibold">{st.writing ? "Writing catalysts… · " : ""}{isToday && st.liveAt ? <span title={`Moves refreshed every 5 seconds; last at ${new Date(st.liveAt).toLocaleTimeString()}`}><span className="text-[hsl(142_62%_55%)]">●</span> moves live · </span> : null}{day?.updatedAt ? `list updated ${etTime(day.updatedAt)}` : ""}</span></span>
         </div>
@@ -350,7 +358,6 @@ export default function MoversWorkspace({ onClose }: { onClose: () => void }) {
   );
 }
 const allRows = (d?: { sessions: Record<MoverSession, MoverRow[]> } | null) => d ? allSessions(d as never) : [];
-const allSessionsRow = (d: Parameters<typeof allRows>[0], s: string) => allRows(d).find((r) => r.symbol === s) ?? null;
 
 function TableRow({ r, sel, dense, onPick }: { r: Row; sel: boolean; dense: boolean; onPick: () => void }) {
   const up = r.chg >= 0;
@@ -367,9 +374,9 @@ function TableRow({ r, sel, dense, onPick }: { r: Row; sel: boolean; dense: bool
           {r.session && SESSION_TAG[r.session] && <span className="rounded bg-white/5 px-1 text-[9px] font-semibold text-muted-foreground">{SESSION_TAG[r.session]}</span>}
           {r.inRs && <span className="size-1.5 shrink-0 rounded-full bg-[hsl(222_82%_64%)]" title="In your RS list" />}
         </div>
-        <span className="text-end"><MoveLabel s={r.shown} /><span className="text-[13.5px] font-semibold tabular-nums" style={{ color: up ? UP : DOWN }}>{pct(r.chg)}</span></span>
+        <div className="text-end"><MoveLabel s={r.shown} /><span className="text-[13.5px] font-semibold tabular-nums" style={{ color: up ? UP : DOWN }}>{pct(r.chg)}</span><DayMove context={r.shown?.postContext ?? null} /></div>
         <span className="flex items-center justify-end gap-1.5"><Spark v={r.spark} up={up} />{r.rvol != null && r.rvol >= 0.1 && <span className="w-7 text-end text-[10.5px] text-muted-foreground" title="Volume vs. its 20-day average">{r.rvol.toFixed(1)}x</span>}</span>
-        <span className="flex justify-center"><span className="rounded px-2 py-px text-[11.5px]" style={{ color: up ? UP : DOWN, background: `color-mix(in srgb, ${up ? UP : DOWN} 12%, transparent)` }}>{r.sentiment}</span></span>
+        <PriceContext row={r} />
         <div className={`min-w-0 text-[13px] leading-[1.45] text-foreground/90 ${sel ? "" : "truncate"}`}><Catalyst r={r} /></div>
       </div>
     );
@@ -387,9 +394,10 @@ function TableRow({ r, sel, dense, onPick }: { r: Row; sel: boolean; dense: bool
       </div>
       <div className="text-end">
         <MoveLabel s={r.shown} /><div className="text-[15px] font-semibold tabular-nums" style={{ color: up ? UP : DOWN }}>{pct(r.chg)}</div>
+        <DayMove context={r.shown?.postContext ?? null} />
         <div className="mt-0.5 flex items-center justify-end gap-1.5"><Spark v={r.spark} up={up} />{r.rvol != null && r.rvol >= 0.1 && <span className="text-[11px] text-muted-foreground" title="Volume vs. its 20-day average">{r.rvol.toFixed(1)}x</span>}</div>
       </div>
-      <span className="flex justify-center pt-0.5"><span className="rounded-md px-3 py-1 text-[12.5px]" style={{ color: up ? UP : DOWN, background: `color-mix(in srgb, ${up ? UP : DOWN} 12%, transparent)` }}>{r.sentiment}</span></span>
+      <PriceContext row={r} />
       <div className="text-[14px] leading-[1.55] text-foreground/90">
         <Catalyst r={r} />
         <div className="mt-1 text-[11.5px] text-muted-foreground">{[r.industry, r.inRs ? "in your RS list ✓" : null].filter(Boolean).join(" · ")}{r.type && r.type !== "NO NEWS" || r.earnings ? <span style={sel ? { color: BLUE, fontWeight: 600 } : undefined}> · Ripple ›</span> : null}</div>
@@ -412,6 +420,7 @@ function NoNewsRow({ rows, sel, onPick }: { rows: Row[]; sel: string | null; onP
         {rows.map((r) => (
           <button key={r.symbol} onClick={() => onPick(r.symbol)} className={`rounded-md border px-2 py-0.5 text-[12px] ${sel === r.symbol ? "border-[hsl(222_82%_64%)]" : "border-white/10 hover:border-white/25"}`} title={r.catalyst ?? undefined}>
             <b>{r.symbol}</b> <b className="tabular-nums" style={{ color: r.chg >= 0 ? UP : DOWN }}>{pct(r.chg, 1)}</b>
+            {r.shown?.postContext?.opposing && <span className="text-muted-foreground"> · Net {pct(r.shown.postContext.net,1)}</span>}
           </button>
         ))}
       </div>
@@ -593,6 +602,7 @@ const rippleCache = new Map<string, Ripple>();
 function StockPane({ r, date, drivers }: { r: Row; date: string; drivers: Driver[] }) {
   const [tab, setTab] = useState<"ripple" | "news" | "numbers">("ripple");
   const up = r.chg >= 0;
+  const context = r.shown?.postContext;
   return (
     <>
       <div className="flex items-center gap-2.5 border-b border-border px-3.5 py-3">
@@ -600,6 +610,16 @@ function StockPane({ r, date, drivers }: { r: Row; date: string; drivers: Driver
         <div className="min-w-0"><div className="flex items-center gap-2 text-[15px] font-semibold">{r.symbol} <span style={{ color: up ? UP : DOWN }}>{pct(r.chg)}</span> <TypeChip t={r.type} /></div>
           <div className="truncate text-[11.5px] text-muted-foreground">{[r.name, r.industry, r.earnings ? `reported ${r.earnings.date}${r.earnings.time ? ` ${r.earnings.time}` : ""}` : null].filter(Boolean).join(" · ")}</div></div>
       </div>
+      {r.session === "post" && <div className="space-y-1 border-b border-border px-3.5 py-2 text-xs">
+        {context ? <>
+          <div className="flex flex-wrap gap-x-3 gap-y-1 tabular-nums text-muted-foreground">
+            <span>Regular <b style={{color:context.regular >= 0 ? UP : DOWN}}>{pct(context.regular)}</b></span>
+            <span>After hours <b style={{color:context.post >= 0 ? UP : DOWN}}>{pct(context.post)}</b></span>
+            <span>Vs prior close <b style={{color:context.net >= 0 ? UP : DOWN}}>{pct(context.net)}</b></span>
+          </div>
+          {context.label && <p>{context.label}{context.offsetPct != null && context.offsetPct < 100 && ` · ${Math.round(context.offsetPct)}% of the regular-session ${context.regular < 0 ? "loss recovered" : "gain given back"}`}</p>}
+        </> : <p className="text-muted-foreground">Regular-session move unavailable for this quote.</p>}
+      </div>}
       <div className="border-b border-border px-3.5 pt-2"><PaneTabs<"ripple" | "news" | "numbers"> tabs={[["ripple", "Ripple"], ["news", "News"], ["numbers", "Numbers"]]} on={tab} set={setTab} /></div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {tab === "ripple" && <RippleView r={r} />}

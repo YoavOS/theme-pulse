@@ -1,4 +1,4 @@
-import { regularTwoHour } from "../../supabase/functions/_shared/chartTwoHour";
+import { regularTwoHour } from "../../supabase/functions/_shared/twoHourCandles";
 import { describe, expect, it } from "vitest";
 import { anchoredVwap, distToSegment, indexOfDate, measure, niceTicks, pointAt, pointIndex, projectedSessions, rayEnd, rsLine, toWeekly } from "./proChart";
 const b = { d: ["2026-11-02", "2026-11-03", "2026-11-04", "2026-11-09", "2026-11-10"], o: [10, 11, 12, 13, 14], h: [11, 12, 13, 14, 15], l: [9, 10, 11, 12, 13], c: [11, 12, 13, 14, 15], v: [100, 100, 200, 100, 300] };

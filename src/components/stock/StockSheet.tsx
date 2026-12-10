@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { BarChart3, Briefcase, ExternalLink, GraduationCap, Loader2, Trophy } from "lucide-react";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { supabase } from "@/integrations/supabase/client";
-import { openChart } from "@/lib/chart";
+import { CURRENT_PRICE_LINE_OPACITY, openChart } from "@/lib/chart";
 import { CHART } from "@/components/lens/QuarterlyChart";
 import { AutoTerms } from "@/components/lens/Term";
 import { StockChart, type Range } from "@/components/chart/StockChart";
@@ -91,7 +91,7 @@ export function StockSheetHost({ req, onClose }: { req: StockSheetRequest; onClo
   const today = new Date().toISOString().slice(0, 10);
   const markers = earn.filter((e) => e.date <= today && hasReportedEarnings(e)).map((e) => ({ date: e.date, kind: "earnings" as const, title: `Earnings ${e.date}` }));
   const levels = [
-    ...(quote?.price != null && bars && bars.d[bars.d.length - 1] < today ? [{ price: quote.price, label: "quote " + quote.price.toFixed(2), color: "hsl(var(--foreground))", dash: "2 3" }] : []),
+    ...(quote?.price != null && bars && bars.d[bars.d.length - 1] < today ? [{ price: quote.price, label: "quote " + quote.price.toFixed(2), color: "hsl(var(--foreground))", dash: "2 3", lineOpacity: CURRENT_PRICE_LINE_OPACITY }] : []),
     ...dark.map((l) => ({ price: l.price, label: l.label, color: "hsl(265 70% 65%)", dash: "6 4" })),
   ];
   const link = "inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:text-primary";
@@ -150,7 +150,7 @@ export function StockSheetHost({ req, onClose }: { req: StockSheetRequest; onClo
             )}
 
             {state === "ready" && bars
-              ? <PanelBoundary key={symbol}><StockChart bars={bars} height={380} markers={markers} levels={levels} range={range} onRange={setRange}
+              ? <PanelBoundary key={symbol}><StockChart bars={bars} eventSubject={{symbol,company:ctx?.company ?? quote?.name}} height={380} markers={markers} levels={levels} range={range} onRange={setRange}
                   note={plan ? `Next report ${dayLabel(plan.date)}, ${bellText(plan.bell)}.` : bars.c.length < 200 ? `Only ${bars.c.length} days of history — the 200 SMA needs 200.` : null} /></PanelBoundary>
               : state === "none" ? <p className="py-16 text-center text-sm text-muted-foreground">No daily prices found for {symbol}.</p>
               : <p className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground"><Loader2 size={15} className="animate-spin" />{state === "downloading" ? "Downloading 5 years of daily prices (first time only)…" : "Loading…"}</p>}

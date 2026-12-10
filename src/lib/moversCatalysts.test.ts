@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { allSessions, catalystParts } from "./moversCatalysts";
-import { sessionMoves } from "../../supabase/functions/_shared/moversLogic";
+import { allSessions, catalystParts, sessionRows } from "./moversCatalysts";
+import { afterHoursContext, sessionMoves } from "../../supabase/functions/_shared/moversLogic";
 describe("movers & catalysts", () => {
   it("colors the marked figures", () => {
     expect(catalystParts("EPS of {+$0.24} and outlook to {-$22 billion}.")).toEqual([
@@ -30,4 +30,22 @@ describe("the move as it is now", () => {
     expect(shownMove(row, "pre", { pre: 3.1, regular: null, post: null, state: "pre", price: 134, prevClose: 130, rvol: null }).multi).toBe("+34% in 2 days");
   });
   it("keeps the saved move without a live quote", () => expect(shownMove({ ...row, hist: [] }, "regular").chg).toBe(10));
+  it("shows an archived after-hours rebound in the context of the matching regular session", () => {
+    const day = {date:"2026-12-07",updatedAt:null,sessions:{pre:[],regular:[{...row,chg:-35.77}],post:[{...row,chg:5.16}]}};
+    const [post] = sessionRows(day,"post");
+    expect(post.chg).toBe(5.16);
+    expect(post.shown.postContext).toMatchObject({regular:-35.77,label:"Partial rebound"});
+    expect(post.shown.postContext?.net).toBeCloseTo(-32.46,2);
+    expect(post.shown.postContext?.offsetPct).toBeCloseTo(9.27,2);
+    expect(sessionRows(day,"regular")[0].shown.postContext).toBeNull();
+    expect(shownMove({...row,regularChg:-35.77},"post",{pre:null,regular:-10,post:12,state:"post",price:null,prevClose:null,rvol:null})
+      .postContext?.label).toBe("Reversed up");
+  });
+  it("distinguishes a fading rally, a full reversal and missing context", () => {
+    expect(afterHoursContext(25,-5)?.label).toBe("Rally fades");
+    expect(afterHoursContext(25,-25)?.label).toBe("Reversed down");
+    expect(afterHoursContext(25,-20)?.label).toBe("Back near flat");
+    expect(afterHoursContext(-25,-5)?.label).toBe("Extends loss");
+    expect(afterHoursContext(null,5)).toBeNull();
+  });
 });

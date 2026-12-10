@@ -158,10 +158,11 @@ type FilingEvidence = {
   reported: ReportedQuarter | null;
   releaseDate?: string | null;
   performance?: Evidence[];
+  reportHighlights?: Evidence[];
   issuerLinks: IssuerLink[];
 };
 
-export async function reportFiling(cik: number | null, report: string, reaction: string | null, recoverActuals = false, expectedQuarter?: string) {
+export async function reportFiling(cik: number | null, report: string, reaction: string | null, recoverActuals = false, expectedQuarter?: string, includeHighlights = false) {
   if (!cik) return null;
   const submissions = await secGet("https://data.sec.gov/submissions/CIK" + String(cik).padStart(10, "0") + ".json");
   const issuer = await submissions?.json();
@@ -233,7 +234,10 @@ export async function reportFiling(cik: number | null, report: string, reaction:
         revenueComparison: native?.revenue ?? (quarter?.revenue == null ? releaseSalesComparison(headline) : undefined),
       };
     }
-    if (doc.reported && (releaseDate === report || (expectedQuarter && releaseDate))) doc.performance = releaseEvidence(release, {url,published}, true);
+    if (doc.reported && (releaseDate === report || (expectedQuarter && releaseDate))) {
+      doc.performance = releaseEvidence(release, {url,published}, true);
+      if (includeHighlights) doc.reportHighlights = releaseEvidence(release,{url,published});
+    }
     if (expectedQuarter) {
       if (doc.reported?.reportDate) return doc;
       continue;

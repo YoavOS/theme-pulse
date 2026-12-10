@@ -594,7 +594,7 @@ export default function RsAlpha() {
   return (
     <div className="flex min-h-screen">
     {chartView && <ChartView stocks={stocks} overallRs={overallRsForExport} nhDays={nhDaysMap} highLowStocks={hlStocks} highLowRange={hlRange}
-      onOpenBuilder={openChartBuilder} onExit={() => setChartViewOn(false)} />}
+      onOpenBuilder={openChartBuilder} onRefreshUniverse={reloadUniverse} onExit={() => setChartViewOn(false)} />}
     <div className="min-w-0 flex-1">
       <header className="z-30 border-b border-border bg-background/80 backdrop-blur-md md:sticky md:top-0">
         <div className="container flex flex-wrap items-center justify-between gap-y-2 py-3">
