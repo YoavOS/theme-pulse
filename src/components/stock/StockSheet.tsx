@@ -6,7 +6,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { CURRENT_PRICE_LINE_OPACITY, openChart } from "@/lib/chart";
 import { CHART } from "@/components/lens/QuarterlyChart";
 import { AutoTerms } from "@/components/lens/Term";
-import { StockChart, type Range } from "@/components/chart/StockChart";
+import { type Range } from "@/components/chart/StockChart";
+import { StockChartPane } from "@/components/rs/ChartView";
 import { getStockBars } from "@/lib/stockBars";
 import type { StockSheetRequest } from "@/lib/chart";
 import { priceSource } from "@/lib/portfolio/engine";
@@ -149,11 +150,10 @@ export function StockSheetHost({ req, onClose }: { req: StockSheetRequest; onClo
             </div>
             )}
 
-            {state === "ready" && bars
-              ? <PanelBoundary key={symbol}><StockChart bars={bars} eventSubject={{symbol,company:ctx?.company ?? quote?.name}} height={380} markers={markers} levels={levels} range={range} onRange={setRange}
-                  note={plan ? `Next report ${dayLabel(plan.date)}, ${bellText(plan.bell)}.` : bars.c.length < 200 ? `Only ${bars.c.length} days of history — the 200 SMA needs 200.` : null} /></PanelBoundary>
-              : state === "none" ? <p className="py-16 text-center text-sm text-muted-foreground">No daily prices found for {symbol}.</p>
-              : <p className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground"><Loader2 size={15} className="animate-spin" />{state === "downloading" ? "Downloading 5 years of daily prices (first time only)…" : "Loading…"}</p>}
+            {/* the same chart as RS Alpha's chart view: candles, RS line, catalyst notes, earnings, upcoming events */}
+            {state === "none" ? <p className="py-16 text-center text-sm text-muted-foreground">No daily prices found for {symbol}.</p>
+              : state === "downloading" ? <p className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground"><Loader2 size={15} className="animate-spin" />Downloading 5 years of daily prices (first time only)…</p>
+              : <PanelBoundary key={symbol}><div className="flex h-[560px] rounded-xl border border-border bg-background/40"><StockChartPane symbol={symbol} company={ctx?.company ?? quote?.name ?? null} industry={ctx?.industry ?? null} /></div></PanelBoundary>}
 
             <PanelBoundary key={`who-${symbol}`}><WhoIsBehind symbol={symbol} price={price} onDarkLevels={onDark} /></PanelBoundary>
             <PanelBoundary key={`tl-${symbol}`}><StockTimeline symbol={symbol} reports={reports} bars={bars} /></PanelBoundary>
