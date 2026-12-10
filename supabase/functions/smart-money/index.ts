@@ -1,14 +1,18 @@
+import { eventReleaseExhibit, extractIssuerAppearances, releaseWebcastLink } from "../_shared/issuerAppearances.ts";
+import { htmlToText } from "../_shared/filingText.ts";
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 import { corsHeaders } from "../_shared/cors.ts";
 import { eq, ms, smartKeys, td } from "../_shared/smartSources.ts";
 import {
   parseAnalysts, parseBrief, parseClusters, parseDarkDaily, parseDarkLevels, parseEvents, parseFlowLeaders, parseFundList, parseGamma,
-  parseFamousFunds, parseInsiders, parseIpos, parseMovers, parseOwners, parseScreener, parseSectorFlows, parseShorts, parseSqueeze, parseUnusual, parseVolatility, submissionEvents, type FilingEvent,
+  parseFamousFunds, parseInsiders, parseIpos, parseMovers, parseOwners, parseScreener, parseSectorFlows, parseShorts, parseSqueeze, parseUnusual, parseVolatility, filingIdentity, submissionEvents, type FilingEvent,
 } from "../_shared/smartParse.ts";
 import { nyNow } from "../_shared/usMarketDates.ts";
 import { lastFinishedSession } from "../_shared/fillLogic.ts";
 import { dueListKeys } from "../_shared/smartSchedule.ts";
 import { SEC_UA, secCik } from "../_shared/secFundamentals.ts";
+import { earningsReleaseExhibit } from "../_shared/earningsRelease.ts";
+import { newsCatalyst } from "../_shared/chartNewsSignals.ts";
 
 /**
  * smart-money — who is behind a stock and where big money is going.
@@ -79,65 +83,99 @@ async function fetchPart(sym: string, part: Part): Promise<unknown | null> {
 
 /** 6-K reports carry no description in EDGAR's list: read the start of the document for its headline
  *  ("Nu Holdings Ltd. Reports Second Quarter 2026 Financial Results"), so results releases can be found. */
-async function describeForeignFilings(rows: FilingEvent[]) {
-  const todo = rows.filter(row => row.form === "6-K" && !row.text && row.url).slice(0,30);
+async function describeIssuerFilings(rows: FilingEvent[], documents: Map<string, string>) {
+  const dated = [...rows].sort((a,b) => b.date.localeCompare(a.date));
+  const recentReports = new Set([
+    ...dated.filter(row => row.url && (row.category === "earnings_and_performance" || row.form === "6-K")).slice(0,4),
+    ...dated.filter(row => row.url && row.publicUpdate && row.category !== "earnings_and_performance").slice(0,2),
+  ]);
+  const todo = rows.filter(row => row.url && (recentReports.has(row) || (!row.text && (row.form === "6-K" || row.category === "earnings_and_performance")))).slice(0,30);
   const named: Record<string,string> = { nbsp:" ", amp:"&", quot:'"', apos:"'", lt:"<", gt:">", mdash:"—", ndash:"–", rsquo:"’", lsquo:"‘", rdquo:"”", ldquo:"“", atilde:"ã", eacute:"é", aacute:"á", ccedil:"ç", otilde:"õ", iacute:"í", oacute:"ó", uacute:"ú" };
   const decode = (t: string) => t.replace(/&#(\d+);/g,(_,n) => { const c = Number(n); return c > 31 && c < 0x10ffff ? String.fromCodePoint(c) : " "; })
-    .replace(/&#x([0-9a-f]+);/gi,(_,n) => String.fromCodePoint(parseInt(n,16))).replace(/&([a-z]+);/gi,(m,n) => named[n.toLowerCase()] ?? " ");
-  const lead = /\b(?:reports?|announces?|launch(?:es)?|completes?|enters?|receives?|appoints?|declares?|prices?)\b/i;
+    .replace(/&#x([0-9a-f]+);/gi,(_,n) => { const c = parseInt(n,16); return c > 31 && c <= 0x10ffff ? String.fromCodePoint(c) : " "; })
+    .replace(/&([a-z]+);/gi,(_,n) => named[n.toLowerCase()] ?? " ");
+  const lead = /\b(?:reports?|announc(?:e[sd]?|ing)|issued?|launch(?:es)?|completes?|enters?|receives?|appoints?|declares?|prices?)\b/i;
   const topic = /\b(?:results|acquisition|agreement|approv\w*|offering|dividend|guidance|outlook|license|merger|partnership)\b/i;
+  const read = async (url: string, maxLength = 60_000) => {
+    if (!/^https:\/\/www\.sec\.gov\/Archives\/edgar\/data\/\d+\/\d{18}\/[\w.-]+\.html?$/i.test(url)) return "";
+    const response = await fetch(url,{headers:{"User-Agent":SEC_UA},signal:AbortSignal.timeout(4_000),redirect:"error"}).catch(() => null);
+    if (response?.ok) return (await response.text().catch(() => "")).slice(0,maxLength);
+    await response?.body?.cancel().catch(() => {});
+    return "";
+  };
+  const describe = (html: string) => {
+    const text = decode(html.replace(/<(?:script|style)[\s\S]*?<\/(?:script|style)>/gi," ")
+      .replace(/<\/(?:p|div|h[1-6]|tr)>|<br\b[^>]*>/gi,"\n").replace(/<[^>]+>/g," "))
+      .replace(/^.{0,5000}?(?:Form 40-F|Form 20-F)[^.]{0,200}\./is,"").split(/\bSIGNATURES?\b/i)[0];
+    const lines = text.split(/\n|(?<=[.!?])\s+(?=[A-Z])/).map(x => x.replace(/\s+/g," ").trim())
+      .filter(x => x.length >= 14 && x.length <= 260 && !/assurance|auditor|forward-looking|may differ|resolution/i.test(x));
+    return lines.find(x => newsCatalyst(x)?.label === "Earnings")
+      ?? lines.find(x => /\b(?:(?:q[1-4]|(?:first|second|third|fourth) quarter|half.year|full.year)\b.{0,32}\b(?:financial )?results|financial results for the (?:quarter|half|year))\b/i.test(x) && !/\b(?:will|to report|trial|meeting|notice)\b/i.test(x))
+      ?? lines.find(x => newsCatalyst(x) != null)
+      ?? lines.find(x => lead.test(x) && topic.test(x))
+      ?? text.replace(/\s+/g," ").split(/(?<=[.!?])\s+/).find(x => x.length <= 260 && lead.test(x) && topic.test(x)
+        && !/assurance|auditor|forward-looking|may differ|resolution/i.test(x));
+  };
   for (let i = 0; i < todo.length; i += 3) await Promise.all(todo.slice(i,i + 3).map(async row => {
-    const response = await fetch(row.url!,{headers:{"User-Agent":SEC_UA},signal:AbortSignal.timeout(5_000)}).catch(() => null);
-    if (!response?.ok) { await response?.body?.cancel().catch(() => {}); return; }
-    const html = (await response.text().catch(() => "")).slice(0,60_000);
-    const text = decode(html.replace(/<(?:script|style)[\s\S]*?<\/(?:script|style)>/gi," ").replace(/<[^>]+>/g," ")).replace(/\s+/g," ")
-      .replace(/^[\s\S]{0,5000}?(?:Form 40-F|Form 20-F)[^.]{0,200}\./i,"").replace(/SIGNATURES?[\s\S]*$/i,"");
-    // the release's own headline: a short sentence with "reports/announces…" and what it is about
-    const sentences = text.split(/(?<=[.!?])\s+|\s{2,}/).map(x => x.trim()).filter(x => x.length >= 20 && x.length <= 260 && /^[A-Z“"]/.test(x));
-    const pick = sentences.find(x => lead.test(x) && topic.test(x) && !/assurance|auditor|forward-looking|may differ|resolution/i.test(x));
-    if (pick) row.text = pick.slice(0,220);
+    const url = documents.get(filingIdentity(row.url) ?? "") ?? row.url!;
+    const html = await read(url);
+    const pick = describe(html);
+    const scanAppearances = recentReports.has(row);
+    const exhibit = (!pick || scanAppearances) && (earningsReleaseExhibit(html) || (scanAppearances && eventReleaseExhibit(html)));
+    const exhibitUrl = exhibit ? new URL(exhibit,url).href : null;
+    const release = exhibitUrl ? await read(exhibitUrl,scanAppearances ? 420_000 : 60_000) : "";
+    const headline = pick || (release ? describe(release) : undefined);
+    if (headline) row.text = headline.slice(0,220);
+    if (scanAppearances) {
+      const source = { url:exhibitUrl && release ? exhibitUrl : url,source:"SEC-filed issuer release" };
+      const events = extractIssuerAppearances(htmlToText(release || html),source,row.date);
+      if (events.length) {
+        if (events.length === 1) events[0].webcastUrl = releaseWebcastLink(release || html);
+        row.appearances = events;
+      }
+    }
   }));
   return rows;
 }
 
 async function filingHistory(db: SupabaseClient, symbol: string, days: number) {
-  const key = `chart-filing-history:v4:${symbol}:${days}`;
+  const key = `chart-filing-history:v11:${symbol}:${days}`;
   const { data:saved } = await db.from("smart_lists").select("data,fetched_at").eq("key",key).maybeSingle();
-  if (saved && Date.now() - Date.parse(saved.fetched_at) < D) return saved.data;
+  const to = nyNow().date, from = new Date(Date.parse(to) - (days - 1) * D).toISOString().slice(0,10);
+  if (saved?.data?.to === to && Date.now() - Date.parse(saved.fetched_at) < (saved.data.limited ? H : D)) return saved.data;
   const cik = await secCik(symbol).catch(() => null);
   const filter = cik == null ? `tickers=${encodeURIComponent(symbol)}` : `cik=${String(cik).padStart(10,"0")}`;
-  const to = nyNow().date, from = dayAgo(days - 1);
   const payload = await ms(`/stocks/filings/8-K/vX/disclosures?${filter}&filing_date.gte=${from}&filing_date.lte=${to}&limit=150&sort=filing_date.desc`,false,4_000);
   let rows = parseEvents(payload,{symbol,cik}).filter(event => event.date >= from && event.date <= to);
   let covered = !!payload;
-  // Massive's 8-K disclosures may start well after the scan's first day: fill the earlier part from the issuer's EDGAR list
-  const oldest = rows.reduce((min, event) => event.date < min ? event.date : min, to);
-  const lateStart = rows.length > 0 && !payload?.next_url && Date.parse(oldest) - Date.parse(from) > 60 * 86_400_000;
-  if (lateStart && cik != null) {
-    const response = await fetch(`https://data.sec.gov/submissions/CIK${String(cik).padStart(10,"0")}.json`,{
-      headers:{"User-Agent":SEC_UA},signal:AbortSignal.timeout(4_000),
-    }).catch(() => null);
-    if (response?.ok) {
-      const data = await response.json().catch(() => null);
-      if (data?.filings?.recent && Number(data.cik) === cik)
-        rows = [...rows,...submissionEvents(cik,data.filings.recent,to,days,100).filter(event => event.date >= from && event.date < oldest)];
-    } else await response?.body?.cancel().catch(() => {});
-  }
-  if (!rows.length && cik != null) {
+  let secComplete = false;
+  const documents = new Map<string,string>();
+  if (cik != null) {
     const response = await fetch(`https://data.sec.gov/submissions/CIK${String(cik).padStart(10,"0")}.json`,{
       headers:{"User-Agent":SEC_UA},signal:AbortSignal.timeout(4_000),
     }).catch(() => null);
     if (response?.ok) {
       const data = await response.json().catch(() => null);
       if (data?.filings?.recent && Number(data.cik) === cik) {
-        rows = submissionEvents(cik,data.filings.recent,to,days,100).filter(event => event.date >= from);
+        const supplemental = submissionEvents(cik,data.filings.recent,to,days,250).filter(event => event.date >= from);
+        for (const row of supplemental) if (row.url) documents.set(filingIdentity(row.url)!,row.url);
+        const publicUpdates = new Set(supplemental.filter(row => row.publicUpdate).map(row => filingIdentity(row.url)).filter(Boolean));
+        for (const row of rows) if (publicUpdates.has(filingIdentity(row.url))) row.publicUpdate = true;
+        const known = new Set(rows.map(row => filingIdentity(row.url)).filter(Boolean));
+        rows.push(...supplemental.filter(event => !known.has(filingIdentity(event.url))));
+        secComplete = supplemental.length < 250 && !data.filings.files?.some((file: { filingTo?: string }) => (file.filingTo ?? "") >= from);
         covered = true;
       }
     } else await response?.body?.cancel().catch(() => {});
   }
-  if (!covered && saved) return { ...saved.data,stale:true };
-  rows = await describeForeignFilings(rows);
-  const result = { rows,covered,limited:!!payload?.next_url };
+  if (!covered && saved) return { ...saved.data,stale:true,limited:true };
+  if (Array.isArray(saved?.data?.rows)) {
+    const descriptions = new Map<string, string>(saved.data.rows.flatMap((row: FilingEvent) => row.url && row.text ? [[row.url,row.text]] : []));
+    for (const row of rows) if (row.url && !row.text) row.text = descriptions.get(row.url) ?? row.text;
+  }
+  rows = await describeIssuerFilings(rows,documents);
+  const undescribed = rows.filter(row => !row.text && (row.form === "6-K" || row.category === "earnings_and_performance")).length;
+  const result = { rows,covered,to,undescribed,limited:!secComplete || !!payload?.next_url || undescribed > 0 };
   if (covered) await db.from("smart_lists").upsert({key,data:result,as_of:to,fetched_at:new Date().toISOString()},{onConflict:"key"});
   return result;
 }
@@ -307,7 +345,11 @@ Deno.serve(async (req) => {
       const symbol = typeof body.symbol === "string" ? body.symbol.toUpperCase() : "";
       if (!symOk(symbol)) return json({ok:false,error:"Invalid ticker"},400);
       const days = [183,365,730].includes(Number(body.days)) ? Number(body.days) : 365;
-      return json(await filingHistory(db,symbol,days));
+      const [history, archive] = await Promise.all([
+        filingHistory(db,symbol,days),
+        db.from("smart_lists").select("data").eq("key","chart-verified-issuer-events:" + symbol).maybeSingle(),
+      ]);
+      return json({ ...history, appearances:Array.isArray(archive.data?.data?.events) ? archive.data.data.events : [] });
     }
     if (action === "lists") return json(await lists(db));
     if (action === "refresh-lists") result = await refreshLists(db);

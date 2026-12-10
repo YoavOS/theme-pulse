@@ -127,7 +127,8 @@ export function parseReleaseQuarter(html: string, asOf: string | null, filed: st
       ?? find(/^net (?:income|loss) for the period$/i)
       ?? find(/^net (?:income|loss|earnings)(?: \(loss\))? attributable to (?:.+? (?:inc\.|corp\.|group)|(?:class [a-z] )?common (?:stock|share)holders)$/i);
     const operating = find(/^(?:income from operations|operating (?:income|loss|profit))(?: \(loss\))?$/i);
-    const explicitEps = find(/^net (?:income|loss) per share attributable to common (?:share|stock)holders, diluted$/i, 1) ?? find(/^(?:diluted (?:net )?(?:earnings|income|loss)(?: \((?:earnings|income|loss)\))? per (?:common )?share|(?:net )?(?:earnings|income|loss)(?: \((?:earnings|income|loss)\))? per (?:common )?share\s*[,–: -]+\s*diluted)(?: attributable to common (?:share|stock)holders)?$/i, 1);
+    const explicitEps = find(/^net (?:income|loss) per share attributable to common (?:share|stock)holders, diluted$/i, 1)
+      ?? find(/^(?:diluted (?:net )?(?:earnings|income|loss)(?: \((?:earnings|income|loss)\))? per (?:common )?share|(?:net )?(?:\(loss\) income|(?:earnings|income|loss)(?: \((?:earnings|income|loss)\))?) per (?:common )?share\s*[,—–: -]+\s*diluted)(?: attributable to common (?:share|stock)holders)?$/i, 1);
     const epsHead = rows.findIndex(row => /^(?:(?:net )?(?:earnings|income|loss) per (?:common )?share|per share amounts|\(?(?:loss|income)\)? (?:income )?per share of class [a-z] common stock)\s*:?$/i.test(row[0] ?? ""));
     const epsRow = epsHead < 0 ? undefined : rows.slice(epsHead + 1, epsHead + 4).find(row => /^diluted$/i.test(row[0] ?? ""));
     const eps = explicitEps ?? (epsRow ? compare(epsRow, 1) : null);
@@ -295,7 +296,13 @@ export function releaseDateline(html: string): string | null {
   const dateline = opening.match(/(?:[—–―-]\s*(?:\((?:BUSINESS WIRE|GLOBE NEWSWIRE|PR NEWSWIRE)\)\s*[—–―-]\s*)?|\(\s*)([A-Z][a-z]{2,8}\.?\s+\d{1,2},\s+20\d{2})\s*\)?\s*(?:[—–―-]|\()/i);
   const wire = opening.match(/\b([A-Z][a-z]{2,8}\.?\s+\d{1,2},\s+20\d{2})\s*(?:\/(?:PRNewswire|GLOBE NEWSWIRE)\/|\((?:GLOBE NEWSWIRE|BUSINESS WIRE)\))\s*[—–―-]/i);
   const issuerDate = opening.match(/\b[A-Z][A-Za-z .,'-]+(?:,| \/)\s*([A-Z][a-z]{2,8}\.? \d{1,2}, 20\d{2})\s*[—–―-]+\s*.{0,200}\b(?:reports?|announced|issues?)\b/i);
+  const numeric = opening.match(/\b(\d{1,2})\/(\d{1,2})\/(20\d{2})\s+[A-Z][A-Z .,'-]{2,48}\s*[—–―-]+\s*\((?:BUSINESS WIRE|GLOBE NEWSWIRE|PR NEWSWIRE)\)/);
   const date = dateline?.[1] ?? wire?.[1] ?? issuerDate?.[1];
+  if (!date && numeric) {
+    const iso = `${numeric[3]}-${numeric[1].padStart(2,"0")}-${numeric[2].padStart(2,"0")}`;
+    const time = Date.parse(iso);
+    if (Number.isFinite(time) && new Date(time).toISOString().slice(0,10) === iso) return iso;
+  }
   const time = date ? Date.parse(date.replace(/\./g, "") + " UTC") : NaN;
   return Number.isFinite(time) ? new Date(time).toISOString().slice(0,10) : null;
 }

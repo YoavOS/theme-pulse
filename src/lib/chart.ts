@@ -1,5 +1,7 @@
 import type { MouseEvent } from "react";
 
+export const CURRENT_PRICE_LINE_OPACITY = 0.36;
+
 /** Open the app's chart pop-up for a symbol (rendered once by <ChartHost/> in App). */
 export function openChart(symbol: string) {
   const s = String(symbol ?? "").toUpperCase().trim();

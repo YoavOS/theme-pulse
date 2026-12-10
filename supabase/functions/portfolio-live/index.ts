@@ -1,10 +1,11 @@
+import { appearanceHint } from "../_shared/issuerAppearances.ts";
 import { getChartTwoHour } from "../_shared/chartTwoHour.ts";
-import { chartBulkNews } from "../_shared/chartBulkNews.ts";
+import { chartBulkNews, recentMassiveNews } from "../_shared/chartBulkNews.ts";
 import { scoreReportDates } from "../_shared/scoreReportDates.ts";
 import { cachedTradyticsCalendar, hasTradytics, tradyticsHistory, tradyticsCalendar, tradyticsData } from "../_shared/tradytics.ts";
 import { mergeReportPairs } from "../_shared/earningsCalendar.ts";
 import { parseEquiblesConsensus, parseEquiblesGuidance, parseTradyticsEstimates, type ForwardEstimate, type GuidanceEstimate } from "../_shared/forwardEstimates.ts";
-import { nyNow } from "../_shared/usMarketDates.ts";
+import { nyNow, prevTradingDay } from "../_shared/usMarketDates.ts";
 import { consensusAmounts, type ConsensusAmounts } from "../_shared/earningsConsensus.ts";
 // portfolio-live — live data for the Portfolio tab, for the handful of stocks you hold.
 //   POST { symbols: string[], parts?: ("quotes"|"earnings"|"news")[], force?: boolean }
@@ -15,12 +16,14 @@ import { consensusAmounts, type ConsensusAmounts } from "../_shared/earningsCons
 // Small by design (≤ 40 symbols, 4 at a time) so the local backend never stops it for CPU time.
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
-import { cachedEarnings, issuerCalendarActuals, verifiedEarningsSession, type ReportedQuarter } from "../_shared/earningsFacts.ts";
+import { cachedEarnings, issuerCalendarActuals, rememberEarnings, verifiedEarningsSession, type ReportedQuarter } from "../_shared/earningsFacts.ts";
+import { reportFiling } from "../_shared/earningsCatalysts.ts";
+import { secCik } from "../_shared/secFundamentals.ts";
 import { corsHeaders } from "../_shared/cors.ts";
 import { paceApi, takeApi } from "../_shared/apiBudget.ts";
 import { googleNews } from "../_shared/googleNews.ts";
 import { extractJson, llmFetch } from "../_shared/llm.ts";
-import { newsCatalyst } from "../_shared/chartNewsSignals.ts";
+import { catalystMentions, newsCatalyst } from "../_shared/chartNewsSignals.ts";
 import { futureEvents, futureHint, type FutureEvent, type FutureKind } from "../_shared/futureEvents.ts";
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
@@ -50,10 +53,10 @@ async function quote(symbol: string) {
   } catch { return null; }
 }
 
-async function earnings(symbol: string) {
+async function earnings(symbol: string, from = day(Date.now() - 800 * 86400_000), to = day(Date.now() + 130 * 86400_000)) {
   if (!FINNHUB_KEY) return { rows: [], note: "no_finnhub_key" };
-  const from = day(Date.now() - 800 * 86400_000), to = day(Date.now() + 130 * 86400_000);
-  const r = await fetch(`https://finnhub.io/api/v1/calendar/earnings?symbol=${encodeURIComponent(symbol)}&from=${from}&to=${to}&token=${FINNHUB_KEY}`).catch(() => null);
+  const r = await fetch(`https://finnhub.io/api/v1/calendar/earnings?symbol=${encodeURIComponent(symbol)}&from=${from}&to=${to}&token=${FINNHUB_KEY}`,
+    { signal:AbortSignal.timeout(7_000) }).catch(() => null);
   if (!r || !r.ok) { await r?.body?.cancel(); return null; }
   const j = await r.json().catch(() => null);
   const rows = ((j?.earningsCalendar ?? []) as any[]).map((e) => ({
@@ -65,6 +68,71 @@ async function earnings(symbol: string) {
 
 type EarnRow = NonNullable<Awaited<ReturnType<typeof earnings>>>["rows"][number];
 type TrackedRow = EarnRow & {periodEnd?:string|null; source?:string; epsSource?:string; revenueSource?:string; priorEstimate?: { eps:number|null; revenue:number|null } };
+
+async function chartEarningsReport(sb: ReturnType<typeof createClient>, symbol: string, date: string) {
+  const kind = "chart-earnings-report-v4:" + date;
+  const { data:saved } = await sb.from("portfolio_cache").select("data,fetched_at").eq("symbol",symbol).eq("kind",kind).maybeSingle();
+  const complete = ["eps","revenue"].every(metric => saved?.data?.row?.[metric + "Estimate"] != null ||
+    saved?.data?.forecasts?.some((forecast: ForwardEstimate) => forecast.values[metric as "eps" | "revenue"] != null));
+  if (saved && Date.now() - Date.parse(saved.fetched_at) < (complete ? 7 * 86400_000 : 3600_000)) return saved.data;
+  const [remembered, calendar, vendor, filing, stored] = await Promise.all([
+    cachedEarnings(sb,date,date,[symbol]).catch(() => new Map<string,ReportedQuarter>()),
+    (async () => FINNHUB_KEY && await paceApi("finnhub",false,1_000) ? earnings(symbol,date,date) : null)(),
+    tradyticsHistory(sb,symbol,nyNow().date,true).catch(() => null),
+    secCik(symbol).then(cik => reportFiling(cik,date,null,true,undefined,true)).catch(() => null),
+    sb.from("portfolio_cache").select("kind,data").eq("symbol",symbol).in("kind",["earnings","quarterly-consensus","equibles-estimates","tradytics-estimates"]),
+  ]);
+  const match = filing?.reported?.reportDate === date ? filing.reported : undefined;
+  const cached = remembered.get(symbol + ":" + date);
+  const verified = cached?.reportDate === date && (!match || cached.end === match.end) ? { ...cached, ...(match ?? {}),
+    dilutedEPS:match?.dilutedEPS ?? cached.dilutedEPS,revenue:match?.revenue ?? cached.revenue,
+    verifiedSchedule:match?.verifiedSchedule ?? cached.verifiedSchedule,
+    verifiedBeforeOpen:match?.verifiedBeforeOpen || cached.verifiedBeforeOpen } : match;
+  if (match) await rememberEarnings(sb,symbol,date,match);
+  const cachedCalendar = stored.data?.find(entry => entry.kind === "earnings")?.data;
+  const savedReport = (cachedCalendar?.rows as TrackedRow[] | undefined)?.find(x => x.date === date);
+  const vendorCalendar = calendar?.rows.find(x => x.date === date);
+  const row = { ...(vendorCalendar ?? {
+    date,hour:null,quarter:null,year:null,epsActual:null,epsEstimate:null,revenueActual:null,revenueEstimate:null,
+  }), ...(vendorCalendar ? {epsSource:"Finnhub",revenueSource:"Finnhub"} : {}) } as TrackedRow;
+  for (const backup of [savedReport,vendor?.rows.find(x => x.date === date)]) {
+    if (!backup || verified?.end && backup.periodEnd && verified.end !== backup.periodEnd) continue;
+    mergeReportPairs(row,backup);
+    row.hour ??= backup.hour;
+    row.periodEnd ??= backup.periodEnd;
+    row.quarter ??= backup.quarter;
+    row.year ??= backup.year;
+  }
+  const end = verified?.end ?? row.periodEnd;
+  const missing = row.epsEstimate == null || row.revenueEstimate == null;
+  const historical = stored.data?.find(entry => entry.kind === "quarterly-consensus")?.data;
+  const [fiscal, snapshot] = await Promise.all([
+    row.epsEstimate == null && end && (!Array.isArray(historical) || !historical.some(entry => entry.end === end)) && await paceApi("finnhub",false,1000)
+      ? earningsQuarterHistory(symbol) : historical,
+    missing && end ? preReportEstimates(sb,symbol,date,end) : [],
+  ]);
+  if (row.epsEstimate == null && Array.isArray(fiscal)) {
+    const matches = fiscal.filter(entry => (end && entry.end === end) || (!end && row.year != null && row.quarter != null && entry.year === row.year && entry.quarter === row.quarter));
+    if (matches.length === 1) {
+      const [entry] = matches;
+      row.epsActual = entry.actual;
+      row.epsEstimate = entry.estimate;
+      row.epsSource = "Finnhub quarterly EPS history";
+    }
+  }
+  const forecasts: ForwardEstimate[] = end ? [...snapshot,...(stored.data ?? []).flatMap(entry =>
+    entry.kind.endsWith("-estimates") && Array.isArray(entry.data) ? entry.data : [])]
+    .filter(item => item.end === end && item.observedOn < date).sort((a,b) => b.observedOn.localeCompare(a.observedOn)) : [];
+  const amounts = issuerCalendarActuals(verified);
+  if (row.epsActual == null) { row.epsActual = amounts.eps; row.epsEstimate = null; row.epsSource = amounts.eps == null ? undefined : "SEC filing"; }
+  if (row.revenueActual == null) { row.revenueActual = amounts.revenue; row.revenueEstimate = null; row.revenueSource = amounts.revenue == null ? undefined : "SEC filing"; }
+  row.hour = verifiedEarningsSession(verified)?.toLowerCase() ?? row.hour;
+  const highlights = match ? [filing?.reportHighlights?.find(e => e.type === "outlook"),filing?.performance?.[0]]
+    .flatMap(e => e ? [e.text.replace(/^[\s•]+/,"")] : []) : [];
+  const result = { row,verified:verified ?? null,highlights,forecasts };
+  await sb.from("portfolio_cache").upsert({symbol,kind,data:result,fetched_at:new Date().toISOString()},{onConflict:"symbol,kind"});
+  return result;
+}
 
 function retainEstimates(rows: EarnRow[], previous: TrackedRow[]) {
   const byDate = new Map(previous.map(row => [row.date,row]));
@@ -126,7 +194,7 @@ async function earningsQuarterHistory(symbol: string) {
     const year = num(row.year), quarter = num(row.quarter), estimate = num(row.estimate), actual = num(row.actual);
     return row.symbol === symbol && year != null && quarter != null && Number.isInteger(year) && Number.isInteger(quarter) &&
       quarter >= 1 && quarter <= 4 && estimate != null && actual != null
-      ? [{ year, quarter, estimate, actual }] : [];
+      ? [{ year, quarter, estimate, actual, end:typeof row.period === "string" && /^\d{4}-\d{2}-\d{2}$/.test(row.period) ? row.period : null }] : [];
   });
 }
 
@@ -159,75 +227,132 @@ async function equiblesData(symbol: string, path: "guidance" | "analyst-estimate
   return await response.json().catch(() => null);
 }
 
+async function preReportEstimates(sb: ReturnType<typeof createClient>, symbol: string, date: string, end: string): Promise<ForwardEstimate[]> {
+  const kind = "equibles-pre-report:" + date;
+  const {data:cached,error} = await sb.from("portfolio_cache").select("data,fetched_at")
+    .eq("symbol",symbol).eq("kind",kind).maybeSingle();
+  const previous: ForwardEstimate[] = Array.isArray(cached?.data) ? cached.data.filter(row => row.end === end && row.observedOn < date) : [];
+  if (error || !EQUIBLES_KEY || cached && Date.now() - Date.parse(cached.fetched_at) < (previous.length ? 7 * 86400_000 : 3600_000)) return previous;
+  const asOf = new Date(Date.parse(date)-1).toISOString();
+  const found = parseEquiblesConsensus(await equiblesData(symbol,"analyst-estimates",{limit:"100",asOf}),symbol,nyNow().date);
+  if (!found) return previous;
+  const exact = found.filter(row=>row.end===end && row.observedOn<date);
+  await sb.from("portfolio_cache").upsert({symbol,kind,data:exact,fetched_at:new Date().toISOString()},{onConflict:"symbol,kind"});
+  return exact;
+}
+
 async function news(symbol: string, from = day(Date.now() - 10 * 86400_000), to = day(Date.now()), limit = 12) {
   if (!FINNHUB_KEY) return { items: [], note: "no_finnhub_key", raw: 0, oldest: null };
   const r = await fetch(`https://finnhub.io/api/v1/company-news?symbol=${encodeURIComponent(symbol)}&from=${from}&to=${to}&token=${FINNHUB_KEY}`,
     {signal:AbortSignal.timeout(7_000)}).catch(() => null);
   if (!r || !r.ok) { await r?.body?.cancel(); return null; }
-  const arr = ((await r.json().catch(() => [])) ?? []) as any[];
+  const arr = await r.json().catch(() => null);
+  if (!Array.isArray(arr)) return null;
   const seen = new Set<string>();
   const items = arr.filter((n) => n?.headline && n?.url).sort((a, b) => (b.datetime ?? 0) - (a.datetime ?? 0))
-    .filter((n) => { const k = String(n.headline).toLowerCase().slice(0, 80); if (seen.has(k)) return false; seen.add(k); return true; })
+    .filter((n) => {
+      const published = num(n.datetime);
+      const date = published != null && Number.isFinite(new Date(published * 1000).getTime()) ? nyNow(new Date(published * 1000)).date : "";
+      const k = date + ":" + String(n.headline).toLowerCase().trim();
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    })
     .slice(0, limit).map((n) => ({ headline: String(n.headline).slice(0, 300), summary: n.summary ? String(n.summary).slice(0, 400) : null, source: n.source ?? null, url: String(n.url), time: num(n.datetime), related: n.related ?? null }));
   const times = arr.map((n) => num(n?.datetime)).filter((t): t is number => t != null);
   return { items, raw: arr.length, oldest: times.length ? Math.min(...times) : null };
 }
 
 async function chartNews(sb: ReturnType<typeof createClient>, symbol: string, company: string, days: number) {
-  const kind = `chart-news-v4:${days}`;
+  const recent = days === 5;
+  const kind = `chart-news-v8:${days}`;
   const {data:saved} = await sb.from("portfolio_cache").select("data,fetched_at").eq("symbol",symbol).eq("kind",kind).maybeSingle();
-  if (saved && Date.now() - Date.parse(saved.fetched_at) < 12 * 3600_000) return saved.data;
   const end = Date.parse(nyNow().date), start = end - (days - 1) * 86400_000;
+  const cached = saved?.data;
+  const age = saved ? Date.now() - Date.parse(saved.fetched_at) : Infinity;
+  if (cached?.to === day(end) && age < (recent || cached.checked !== cached.total ? 10 * 60_000 : 12 * 3600_000)) return cached;
   const ranges: {from:string;to:string}[] = [];
   for (let at = start; at <= end; at += 61 * 86400_000) ranges.push({ from:day(at),to:day(Math.min(end,at + 60 * 86400_000)) });
   const name = company.replace(/[^\p{L}\p{N} &.-]/gu," ").trim().replace(/(?:[, .]+(?:incorporated|inc|corp|corporation|ltd|limited|plc|class [a-z]))+\.?$/i,"");
+  const alias = name.match(/^([\p{L}\p{N}-]{5,})(?:\s+(?:holdings?|group|corporation))$/iu)?.[1];
+  const terms = alias ? `("${name}" OR "${alias}")` : name.length >= 4 ? `"${name}"` : `"${symbol}"`;
+  const about = catalystMentions({symbol,company});
+  const isRelevant = (item: {headline: string; summary?: string | null}) =>
+    about(item.headline) && !!(newsCatalyst(item.headline) || appearanceHint.test(item.headline) ||
+      futureHint.test(`${item.headline} ${item.summary ?? ""}`));
   const results: NonNullable<Awaited<ReturnType<typeof news>>>["items"] = [];
-  let checked = 0;
+  const incomplete: { from: string; to: string; reason: string }[] = [];
   await pool(ranges,3,async ({from,to}) => {
+    if (cached?.to === day(end) && age < 12 * 3600_000 && Array.isArray(cached.incomplete) &&
+      !cached.incomplete.some((slice: { from: string; to: string }) => slice.from === from && slice.to === to)) {
+      results.push(...cached.items.filter((item: { time: number }) => {
+        const date = nyNow(new Date(item.time * 1000)).date;
+        return date >= from && date <= to;
+      }));
+      return;
+    }
     const before = day(Date.parse(to)+86400_000);
-    const [primary,rss] = await Promise.all([
+    const [primary,rss,massive] = await Promise.all([
       (async () => {
         if (!FINNHUB_KEY || !await paceApi("finnhub",false,2_000)) return null;
         // Finnhub returns only the newest few hundred articles of a range: for busy stocks, ask again for the part before the oldest one
         const first = await news(symbol,from,to,1000);
         if (!first) return null;
         const all = [...first.items];
-        let oldest: number | null = first.oldest ?? null, raw: number = first.raw ?? 0;
-        for (let i = 0; i < 6 && raw >= 150 && oldest && day(oldest * 1000) > from; i++) {
-          if (!await paceApi("finnhub",false,2_000)) break;
-          const more = await news(symbol,from,day(oldest * 1000),1000);
-          if (!more || !more.raw || (more.oldest ?? Infinity) >= oldest) break;
-          all.push(...more.items); oldest = more.oldest ?? null; raw = more.raw ?? 0;
+        let oldest = first.oldest, raw = first.raw, pageTo = to, boundaryLimited = false;
+        for (let i = 0; i < 6 && raw >= 150; i++) {
+          if (!oldest) return { items:all, reason:"Missing publication dates" };
+          const boundary = day(oldest * 1000);
+          // A saturated single day is ambiguous. Continue on earlier days while exposing that hole.
+          if (boundary >= pageTo) boundaryLimited = true;
+          const nextTo = boundary >= pageTo ? day(Date.parse(pageTo) - 86400_000) : boundary;
+          if (nextTo < from) return { items:all, reason:"Provider page limit on a single day" };
+          if (!await paceApi("finnhub",false,2_000)) return { items:all, reason:"Provider allowance" };
+          const more = await news(symbol,from,nextTo,1000);
+          if (!more) return { items:all, reason:"Provider request failed" };
+          all.push(...more.items);
+          oldest = more.oldest;
+          raw = more.raw;
+          pageTo = nextTo;
         }
-        return { items:all };
+        return { items:all, reason:raw >= 150 || boundaryLimited ? "Page limit reached" : null };
       })(),
-      name.length >= 4 ? googleNews(`"${name}" (results OR contract OR partnership OR acquisition OR launch OR guidance OR FDA OR approval OR upgrade OR downgrade OR offering OR lawsuit OR PDUFA) after:${from} before:${before}`) : [],
+      googleNews(`${terms} (results OR contract OR partnership OR acquisition OR launch OR guidance OR FDA OR approval OR upgrade OR downgrade OR offering OR lawsuit OR PDUFA OR webcast OR "fireside chat" OR "medical congress") after:${from} before:${before}`),
+      recent ? recentMassiveNews(symbol,new Date(Date.parse(from) - 86400_000).toISOString(),new Date(Date.parse(before) + 86400_000).toISOString()) : null,
     ]);
-    if (primary) checked++;
+    if ((!primary || primary.reason) && !massive) {
+      incomplete.push({from,to,reason:primary?.reason ?? "Provider unavailable"});
+      // Retain evidence already collected for this slice if a later attempt hits a throttle.
+      if (Array.isArray(cached?.items)) results.push(...cached.items.filter((item: { time: number }) => {
+        const date = nyNow(new Date(item.time * 1000)).date;
+        return date >= from && date <= to;
+      }));
+    }
     // busy stocks have hundreds of articles a month: keep the ones that can be a catalyst or name a coming date
-    const items = (primary?.items ?? []).filter(item => {
+    const items = [...(primary?.items ?? []),...(massive ?? [])].filter(item => {
       if (!item.time || (item.related && !String(item.related).toUpperCase().split(/[,\s]+/).includes(symbol))) return false;
-      if (!newsCatalyst(item.headline) && !futureHint.test(`${item.headline} ${item.summary ?? ""}`)) return false;
+      if (!isRelevant(item)) return false;
       const date = nyNow(new Date(item.time * 1000)).date;
       return date >= from && date <= to;
     });
     results.push(...items,...rss.flatMap(item => {
-      if (!item.time || !item.title.toLowerCase().includes(name.toLowerCase())) return [];
+      if (!item.time || !isRelevant({ headline:item.title })) return [];
       const date = nyNow(new Date(item.time)).date;
       return date >= from && date <= to ? [{ headline:item.title,summary:null,source:item.source,url:item.url,time:Date.parse(item.time)/1000,related:symbol }] : [];
     }));
   });
   const seen = new Set<string>();
   const items = results.sort((a,b) => (b.time ?? 0) - (a.time ?? 0)).filter(item => {
-    const key = item.headline.toLowerCase().replace(/[^a-z0-9]/g,"");
-    if (!item.time || seen.has(key)) return false;
+    if (!item.time || !Number.isFinite(new Date(item.time * 1000).getTime())) return false;
     const published = nyNow(new Date(item.time*1000)).date;
-    if (published < day(start) || published > day(end)) return false;
+    const key = published + ":" + item.headline.toLowerCase().replace(/[^\p{L}\p{N}]/gu,"");
+    if (seen.has(key) || published < day(start) || published > day(end)) return false;
     seen.add(key); return true;
   });
-  if (!items.length && !checked && saved) return { ...saved.data,stale:true };
-  const result = { items,from:day(start),to:day(end),checked,total:ranges.length };
-  if (checked || items.length) await sb.from("portfolio_cache").upsert({ symbol,kind,data:result,fetched_at:new Date().toISOString() },{onConflict:"symbol,kind"});
+  const checked = ranges.length - incomplete.length;
+  const result = { items,from:day(start),to:day(end),checked,total:ranges.length,
+    incomplete:incomplete.sort((a,b) => a.from.localeCompare(b.from)) };
+  await sb.from("portfolio_cache").upsert({ symbol,kind,data:result,fetched_at:new Date().toISOString() },{onConflict:"symbol,kind"});
   return result;
 }
 
@@ -238,7 +363,7 @@ type SectorDay = { date: string; stock: number | null; group: string | null; pee
  *  and what was the story that day (the Movers page's saved market drivers, else dated news headlines)?
  *  Evidence is the saved daily closes of the stock's peers (same sub-industry, else industry), SPY and QQQ. */
 async function chartSectorDays(sb: ReturnType<typeof createClient>, symbol: string, dates: string[]) {
-  const kind = "sector-days-v3";
+  const kind = "sector-days-v4";
   const { data:saved } = await sb.from("portfolio_cache").select("data").eq("symbol",symbol).eq("kind",kind).maybeSingle();
   const have: Record<string, SectorDay> = (saved?.data as {days?: Record<string, SectorDay>} | undefined)?.days ?? {};
   const todo = dates.filter(d => !have[d] && d < nyNow().date);
@@ -254,40 +379,42 @@ async function chartSectorDays(sb: ReturnType<typeof createClient>, symbol: stri
   }
   const words = (group ?? "").toLowerCase().split(/[^a-z]+/).filter(w => w.length >= 4 && !["and","other","services","products","equipment"].includes(w));
   await pool(todo,3,async date => {
-    const from = day(Date.parse(date) - 7 * 86400_000);
+    const prior = prevTradingDay(date);
     const symbols = [symbol,"SPY","QQQ",...peers];
     const rows: {symbol: string; d: string; c: number}[] = [];
     for (let i = 0; i < symbols.length; i += 25) {
-      const { data } = await sb.from("daily_bars").select("symbol,d,c").in("symbol",symbols.slice(i,i + 25)).gte("d",from).lte("d",date).limit(1000);
+      const { data,error } = await sb.from("daily_bars").select("symbol,d,c").in("symbol",symbols.slice(i,i + 25)).in("d",[prior,date]);
+      if (error) return;
       rows.push(...((data ?? []) as {symbol: string; d: string; c: number}[]));
     }
     const move = (s: string) => {
-      const own = rows.filter(r => r.symbol === s).sort((a,b) => a.d.localeCompare(b.d));
-      const k = own.findIndex(r => r.d === date);
-      return k > 0 && own[k - 1].c > 0 ? (own[k].c / own[k - 1].c - 1) * 100 : null;
+      const before = rows.find(r => r.symbol === s && r.d === prior)?.c;
+      const close = rows.find(r => r.symbol === s && r.d === date)?.c;
+      return before && before > 0 && close != null ? (close / before - 1) * 100 : null;
     };
     const stock = move(symbol);
+    if (stock == null) return;
     const pm = peers.map(move).filter((v): v is number => v != null).sort((a,b) => a - b);
-    const median = pm.length ? pm[Math.floor(pm.length / 2)] : null;
+    const median = pm.length ? (pm[Math.floor((pm.length - 1) / 2)] + pm[Math.floor(pm.length / 2)]) / 2 : null;
     const sameWay = stock == null ? 0 : pm.filter(v => Math.sign(v) === Math.sign(stock) && Math.abs(v) >= 1).length;
     // the Movers page saves the day's market drivers; pick the one about this industry (or the stock)
     const { data:drv } = await sb.from("smart_lists").select("data").eq("key",`drivers:${date}`).maybeSingle();
     const items = ((drv?.data as {items?: any[]} | undefined)?.items ?? []);
-    const hit = items.find(it => (it.tickers ?? []).includes(symbol) || words.some(w => `${it.title} ${(it.affects ?? []).join(" ")}`.toLowerCase().includes(w)));
     const next = day(Date.parse(date) + 2 * 86400_000);
     // dated searches return plenty of unrelated pieces: keep headlines about the group or the market moving
     const moving = /\b(?:rall(?:y|ies|ied)|surg\w*|jump\w*|soar\w*|gain\w*|ris(?:e|es|ing)|climb\w*|fall\w*|fell|drop\w*|slid\w*|slide|tumbl\w*|plung\w*|sink\w*|sank|sell-?off|rout|rebound\w*|lead(?:s)? (?:gains|losses)|higher|lower|selloff)\b/i;
     const noise = /trefis|fair value|\betf\b|options chain|top holdings|dividend|reddit says|buy this|should you|\?|most shorted|price target|valuation/i;
     const score = (title: string, about: RegExp) => (about.test(title) ? 2 : 0) + (moving.test(title) ? 2 : 0) - (noise.test(title) ? 4 : 0);
-    const groupRe = words.length ? new RegExp(`\\b(?:${words.join("|")})`, "i") : /$^/;
+    const groupRe = words.length ? new RegExp(`\\b(?:${words.join("|")})\\w*\\b`, "i") : /$^/;
     const marketRe = /\b(?:stocks?|stock market|wall street|dow|s&p|nasdaq|market)\b/i;
     // the headline must move the same way the stock did (dated searches also return the next day's wrap)
     const upWords = /\b(?:rall(?:y|ies|ied)|surg\w*|jump\w*|soar\w*|gain\w*|ris(?:e|es|ing)|climb\w*|higher|rebound\w*|record|lead(?:s)? gains|outperf\w*|spik\w*)\b/i;
     const downWords = /\b(?:fall\w*|fell|drop\w*|slid\w*|slide|tumbl\w*|plung\w*|sink\w*|sank|sell-?off|selloff|rout|lower|declin\w*|lead(?:s)? losses|retreat\w*|correction|slump\w*|dives?)\b/i;
-    const stockMove = move(symbol);
-    const withMove = (t: string) => stockMove == null ? true : stockMove > 0 ? upWords.test(t) && !downWords.test(t) : downWords.test(t) && !upWords.test(t);
+    const withMove = (t: string) => stock > 0 ? upWords.test(t) && !downWords.test(t) : downWords.test(t) && !upWords.test(t);
+    const hit = items.find(it => withMove(String(it.title)) &&
+      ((it.tickers ?? []).includes(symbol) || groupRe.test(`${it.title} ${(it.affects ?? []).join(" ")}`)));
     const pick = (list: Awaited<ReturnType<typeof googleNews>>, about: RegExp) => list
-      .filter(h => h.time && nyNow(new Date(h.time)).date >= date && nyNow(new Date(h.time)).date <= next && withMove(h.title))
+      .filter(h => h.time && nyNow(new Date(h.time)).date === date && withMove(h.title))
       .map(h => ({ title:h.title, url:h.url, source:h.source, s:score(h.title,about) })).filter(h => h.s >= 4)
       .sort((a,b) => b.s - a.s).slice(0,3).map(({s:_s,...h}) => h);
     const [groupNews, marketNews] = hit ? [[],[]] : await Promise.all([
@@ -395,10 +522,18 @@ Deno.serve(async (req) => {
       const client = createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
       return json(await chartUpcoming(client,symbol,typeof body.company === "string" ? body.company.slice(0,120) : ""));
     }
+    if (body?.action === "chart-earnings-report") {
+      const symbol = String(body.symbol ?? "").trim().toUpperCase(), date = String(body.date ?? "");
+      if (!/^[A-Z][A-Z0-9.-]{0,9}$/.test(symbol) || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+        !Number.isFinite(Date.parse(date)) || day(Date.parse(date)) !== date || date > nyNow().date || Date.now() - Date.parse(date) > 735 * 86400_000)
+        return json({error:"Valid symbol and past earnings date required."},400);
+      const client = createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+      return json(await chartEarningsReport(client,symbol,date));
+    }
     if (body?.action === "chart-news") {
       const symbol = typeof body.symbol === "string" ? body.symbol.toUpperCase() : "";
       if (!/^[A-Z][A-Z0-9./-]{0,14}$/.test(symbol)) return json({error:"Valid ticker required"},400);
-      const days = [183,365,730].includes(body.days) ? Number(body.days) : 365;
+      const days = [5,183,365,730].includes(body.days) ? Number(body.days) : 365;
       const client = createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
       return json(await chartNews(client,symbol,typeof body.company === "string" ? body.company.slice(0,120) : "",days));
     }
@@ -517,28 +652,17 @@ Deno.serve(async (req) => {
           {onConflict:"symbol,kind"});
       };
       const fetchHistoricalConsensus = async () => {
-        if (!EQUIBLES_KEY || symbols.length !== 1) return;
+        if (symbols.length !== 1) return;
         const symbol = symbols[0], today = nyNow().date;
+        const {data:snapshots} = await sb.from("portfolio_cache").select("data").eq("symbol",symbol).like("kind","equibles-pre-report:%").limit(16);
+        forward[symbol] = [...(forward[symbol] ?? []),...(snapshots ?? []).flatMap(entry => Array.isArray(entry.data) ? entry.data : [])];
         const reports = (out.earnings[symbol] as {rows?: (TrackedRow & {verified?:ReportedQuarter;consensus?:ConsensusAmounts})[]} | undefined)?.rows ?? [];
         const report = [...reports].reverse().find(row => row.date < today && Date.parse(today)-Date.parse(row.date) < 120*86400_000 &&
           (row.verified?.end || row.periodEnd) && (row.epsActual != null || row.revenueActual != null) &&
           (row.consensus?.eps.estimate == null || row.consensus?.revenue.estimate == null));
         const end = report?.verified?.end ?? report?.periodEnd;
         if (!report || !end) return;
-        const kind = "equibles-pre-report:"+report.date;
-        const {data:cached,error} = await sb.from("portfolio_cache").select("data,fetched_at")
-          .eq("symbol",symbol).eq("kind",kind).maybeSingle();
-        if (error) return;
-        if (Array.isArray(cached?.data) && Date.now() - Date.parse(cached.fetched_at) < 7*86400_000) {
-          forward[symbol] = [...(forward[symbol] ?? []),...cached.data];
-          return;
-        }
-        const asOf = new Date(Date.parse(report.date)-1).toISOString();
-        const previous = parseEquiblesConsensus(await equiblesData(symbol,"analyst-estimates",{limit:"100",asOf}),symbol,today);
-        if (!previous) return;
-        const exact = previous.filter(row=>row.end===end && row.observedOn<report.date);
-        forward[symbol] = [...(forward[symbol] ?? []),...exact];
-        await sb.from("portfolio_cache").upsert({symbol,kind,data:exact,fetched_at:new Date().toISOString()},{onConflict:"symbol,kind"});
+        forward[symbol] = [...await preReportEstimates(sb,symbol,report.date,end),...(forward[symbol] ?? [])];
       };
       const supplements = Promise.allSettled([fetchForward("Tradytics"),fetchForward("Equibles"),fetchGuidance(),fetchHistoricalConsensus()]);
       const history: Record<string, unknown> = {};

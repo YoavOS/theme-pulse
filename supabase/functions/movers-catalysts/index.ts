@@ -8,7 +8,7 @@
 //   { action: "ripple", symbol, date? } related stocks: why linked, moving now, how they moved on past reports
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 import { corsHeaders } from "../_shared/cors.ts";
-import { sessionNow, peerEvidence, pathFrom, reactionIndex, type Bar, type Session } from "../_shared/moversLogic.ts";
+import { afterHoursContext, sessionNow, peerEvidence, pathFrom, reactionIndex, type Bar, type Session } from "../_shared/moversLogic.ts";
 import { td } from "../_shared/smartSources.ts";
 import { nyNow, isTradingDay, marketCloseMinutes, prevTradingDay } from "../_shared/usMarketDates.ts";
 import { extractJson, hasAnyLlm, llmFetch } from "../_shared/llm.ts";
@@ -36,7 +36,7 @@ export interface MoverRow {
   symbol: string; name: string | null; chg: number; price: number | null; marketCap: number | null; sector: string | null; industry: string | null;
   rvol: number | null; rs: number | null; stage: number | null; inRs: boolean; spark: number[];
   /** the last closes before today, and today's base (yesterday's close) — for "+35% in 2 days" */
-  hist?: { d: string; c: number }[]; prevClose?: number | null;
+  hist?: { d: string; c: number }[]; prevClose?: number | null; regularChg?: number | null;
   sentiment: "Bullish" | "Bearish"; type: CatType | null; catalyst: string | null; sources: Source[]; earnings: Earn | null;
   search: boolean; at: string;
 }
@@ -60,6 +60,21 @@ const putList = (db: SupabaseClient, key: string, data: unknown, asOf: string) =
   db.from("smart_lists").upsert({ key, data, as_of: asOf, fetched_at: new Date().toISOString() }, { onConflict: "key" });
 const loadDay = async (db: SupabaseClient, date: string): Promise<Day> =>
   (await getList<Day>(db, `catalysts:${date}`)) ?? { date, updatedAt: null, sessions: { pre: [], regular: [], post: [] } };
+
+async function archivePriceContext(db: SupabaseClient, day: Day) {
+  const regular = new Set(day.sessions.regular.map(row => row.symbol));
+  const missing = day.sessions.post.filter(row => row.regularChg == null && !regular.has(row.symbol));
+  if (!missing.length || !Number.isFinite(Date.parse(day.date))) return day;
+  const prior = prevTradingDay(day.date);
+  const {data} = await db.from("daily_bars").select("symbol,d,c").in("symbol",missing.map(row => row.symbol)).in("d",[prior,day.date]);
+  const closes = new Map((data ?? []).map(row => [row.symbol + ":" + row.d,Number(row.c)]));
+  for (const row of missing) {
+    const base = closes.get(row.symbol + ":" + prior), close = closes.get(row.symbol + ":" + day.date);
+    if (base && base > 0 && close && close > 0 && (!row.prevClose || Math.abs(base / row.prevClose - 1) < 0.01))
+      row.regularChg = (close / base - 1) * 100;
+  }
+  return day;
+}
 async function days(db: SupabaseClient) {
   const { data } = await db.from("smart_lists").select("key").like("key", "catalysts:%");
   return ((data ?? []) as { key: string }[]).map((r) => r.key.slice(10)).sort();
@@ -166,6 +181,7 @@ async function refresh(db: SupabaseClient, minCap: number) {
         symbol: s, name: q.name ?? c?.company_name ?? (r?.name as string) ?? null, chg: Math.round(chg * 100) / 100, price, marketCap: q.marketCap ?? num(r?.market_cap_usd),
         sector: c?.sector ?? (r?.sector as string) ?? null, industry: c?.sub_industry ?? c?.industry ?? (r?.industry as string) ?? null,
         rvol: ses === "pre" ? null : rvol, rs: rsBy.get(s) ?? null, stage: stBy.get(s) ?? null, inRs: inUni.has(s), spark, hist, prevClose: q.prevClose,
+        regularChg: ses === "post" ? m.regular ?? null : undefined,
         sentiment: chg >= 0 ? "Bullish" : "Bearish", type: null, catalyst: null,
         sources: newsBy.get(s)?.map((n) => n.src) ?? o?.sources ?? [], earnings: earn.get(s) ?? o?.earnings ?? null, search: false, at,
       });
@@ -200,10 +216,15 @@ const evidence = (x: MoverRow, texts: string[]) => {
     ...texts.slice(0, 7),
   ].filter(Boolean);
 };
+function sessionContext(row: MoverRow, session: Session | undefined, savedRegular?: number) {
+  const context = session === "post" ? afterHoursContext(row.regularChg ?? savedRegular,row.chg) : null;
+  return context ? ` Regular session ${context.regular.toFixed(2)}%, after hours ${context.post.toFixed(2)}%, net vs prior close ${context.net.toFixed(2)}%. ${context.label ?? ""}` : "";
+}
 const SYS = (drivers: Drivers | null) => [
   "You explain why stocks moved, for a trader's dashboard. For EACH stock write 1–2 plain sentences (max ~45 words) naming the specific catalyst,",
   "using ONLY the evidence given (earnings numbers, news, and the market-wide drivers below). Quote figures exactly as given; for earnings, say whether EPS and revenue beat or missed and by how much if known.",
   "Wrap each key figure in braces with a sign for its meaning to the company: {+$293.6 million} for good, {-$22 billion} for bad.",
+  "Use the full session context given. A partial rebound is still below the prior close. Keep price action distinct from the news and do not attribute the after-hours leg to earlier news without timing evidence.",
   "If no company-specific news explains it but a market-wide driver plausibly does — ONLY when the stock's industry is in the part of the market that driver moves (e.g. news about OpenAI for AI/semiconductor/cloud stocks, a rates headline for banks/homebuilders) — say that and name the driver, type SECTOR or MACRO. Explain the specific link to the business or industry. Merely sharing a weak or strong session is not evidence. If you cannot name a plausible, relevant link, use NO NEWS.",
   "If nothing explains it, say so honestly ('No company-specific catalyst was found in today's news.') with type NO NEWS. Never give buy/sell/hold advice or price predictions.",
   `type is one of: ${TYPES.join(", ")}.`,
@@ -222,10 +243,11 @@ async function write(db: SupabaseClient, date: string) {
   const todo = rows.filter(({ x }) => !x.catalyst);
   if (!todo.length || !hasAnyLlm()) return { day, left: 0 };
   const sesName = { pre: "pre-market", regular: "the regular session", post: "after hours" };
+  const regular = new Map(day.sessions.regular.map(row => [row.symbol,row.chg]));
   // one batch from the news; stocks it can't explain are searched on the web (Gemini + Google Search)
   const batch = todo.filter(({ x }) => !x.search).slice(0, 12);
   if (batch.length) {
-    const user = batch.map(({ x, s }) => `### ${x.symbol}${x.name ? ` (${x.name})` : ""}${x.industry ? ` · ${x.industry}` : ""} — ${x.chg >= 0 ? "+" : ""}${x.chg.toFixed(2)}% in ${sesName[s]}\n${evidence(x, texts[x.symbol] ?? []).join("\n") || "(no company news found)"}`).join("\n\n");
+    const user = batch.map(({ x, s }) => `### ${x.symbol}${x.name ? ` (${x.name})` : ""}${x.industry ? ` · ${x.industry}` : ""} — ${x.chg >= 0 ? "+" : ""}${x.chg.toFixed(2)}% in ${sesName[s]}${sessionContext(x,s,regular.get(x.symbol))}\n${evidence(x, texts[x.symbol] ?? []).join("\n") || "(no company news found)"}`).join("\n\n");
     const r = await llmFetch({ model: "openai/gpt-oss-120b", reasoning_effort: "low", temperature: 0.2, max_tokens: 5000, response_format: { type: "json_object" },
       messages: [{ role: "system", content: SYS(drivers) }, { role: "user", content: user }] }, { task: "fast", label: "movers-catalysts" }).catch(() => null);
     const items = r?.ok ? readItems((await r.json())?.choices?.[0]?.message?.content ?? "") : [];
@@ -240,7 +262,7 @@ async function write(db: SupabaseClient, date: string) {
   } else {
     const group = todo.filter(({ x }) => x.search).slice(0, 6);
     const user = `Today is ${date} (New York). For each stock below, search the web for why it moved today and answer in the format described.\n` +
-      group.map(({ x, s }) => `- ${x.symbol}${x.name ? ` (${x.name})` : ""}: ${x.chg >= 0 ? "+" : ""}${x.chg.toFixed(2)}% in ${sesName[s]}`).join("\n");
+      group.map(({ x, s }) => `- ${x.symbol}${x.name ? ` (${x.name})` : ""}: ${x.chg >= 0 ? "+" : ""}${x.chg.toFixed(2)}% in ${sesName[s]}${sessionContext(x,s,regular.get(x.symbol))}`).join("\n");
     const r = await llmFetch({ model: "google/gemini-3-flash-preview", temperature: 0.2, response_format: { type: "json_object" },
       messages: [{ role: "system", content: SYS(drivers) + "\nOnly report what you found in today's or yesterday's sources; if you found nothing specific, use type NO NEWS." }, { role: "user", content: user }] },
       { task: "grounded", label: "movers-catalysts-search" }).catch(() => null);
@@ -363,6 +385,11 @@ async function generateDriverBrief(db: SupabaseClient, date: string, driver: Dri
 
 async function savedMover(db: SupabaseClient, date: string, symbol: string, session?: Session) {
   const day = await loadDay(db, date);
+  if (session === "post") {
+    const row = day.sessions.post.find(item => item.symbol === symbol);
+    const regular = day.sessions.regular.find(item => item.symbol === symbol);
+    return row && {...row,regularChg:row.regularChg ?? regular?.chg};
+  }
   if (session) return day.sessions[session].find(row => row.symbol === symbol);
   return [day.sessions.regular, day.sessions.post, day.sessions.pre].flat().find(row => row.symbol === symbol);
 }
@@ -416,7 +443,7 @@ async function moreCompanyHeadlines(db: SupabaseClient, date: string, symbol: st
 const newsBriefInFlight = new Map<string, Promise<StockNewsBrief>>();
 async function stockNewsBrief(db: SupabaseClient, date: string, row: MoverRow, session?: Session) {
   const key = `movers-stock-news-brief:v3:${date}:${row.symbol}:${session ?? "day"}`;
-  const revision = JSON.stringify([row.catalyst,row.type,row.earnings,row.sources.map(articleKey)]);
+  const revision = JSON.stringify([row.catalyst,row.type,row.earnings,row.sources.map(articleKey),sessionContext(row,session)]);
   const saved = await getList<{ at: number; revision: string; brief: StockNewsBrief }>(db,key);
   if (saved?.revision === revision && Date.now() - saved.at < 60 * 60_000) return saved.brief;
   const pending = newsBriefInFlight.get(key);
@@ -496,7 +523,7 @@ async function generateStockNewsBrief(db: SupabaseClient, date: string, row: Mov
     'Return JSON only: {"confidence":"reported|possible|unclear","what":"what changed","why":"mechanism and uncertainty","bull":"one or two sentences","bear":"one or two sentences","watch":"one measurable checkpoint","sourceIds":[1,2],"tones":[{"id":1,"tone":"positive|negative|mixed|neutral|unclear","reason":"one short reason"}]}. Cite only numbers that you actually used. Reported means the event was documented before the cutoff, not proven causation.',
   ].join("\n");
   const user = [
-    `Session date ${date}, ${session ?? "session not specified"}. ${row.name ?? row.symbol} (${row.symbol}) in ${row.industry ?? row.sector ?? "an unclassified industry"}. Observed move: ${row.chg}%.`,
+    `Session date ${date}, ${session ?? "session not specified"}. ${row.name ?? row.symbol} (${row.symbol}) in ${row.industry ?? row.sector ?? "an unclassified industry"}. Observed move: ${row.chg}%.${sessionContext(row,session)} Assess each session independently. A rebound can leave the stock below the prior close.`,
     `Saved lead: ${row.catalyst ?? "no established catalyst"}`,
     `Business context: ${profile?.description?.slice(0,750) || "unavailable"}`,
     shared ? `Already researched context: ${shared.connection} Bull: ${shared.bull} Bear: ${shared.bear}` : "",
@@ -1084,7 +1111,8 @@ Deno.serve(async (req) => {
       default: {
         const all = await days(db);
         const pick = date ?? (all.includes(today) ? today : all.at(-1) ?? today);
-        return json({ ok: true, day: await loadDay(db, pick), drivers: await getList<Drivers>(db, `drivers:${pick}`), days: all, today, live, weekend: weekendWindow(today) });
+        const saved = await loadDay(db,pick);
+        return json({ ok: true, day: pick < today ? await archivePriceContext(db,saved) : saved, drivers: await getList<Drivers>(db, `drivers:${pick}`), days: all, today, live, weekend: weekendWindow(today) });
       }
     }
   } catch (e) {

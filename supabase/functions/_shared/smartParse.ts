@@ -3,6 +3,8 @@
  * Pure; tested against real saved answers in src/lib/smartParse.test.ts.
  */
 // deno-lint-ignore-file no-explicit-any
+import type { IssuerAppearance } from "./issuerAppearances.ts";
+
 type J = any;
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
@@ -271,7 +273,12 @@ export function parseSectorFlows(v: J): { reportDate: string | null; rows: Secto
 }
 
 // ---------- 8-K events (Massive) ----------
-export interface FilingEvent { date: string; category: string; detail: string | null; text: string | null; url: string | null; form?: "8-K" | "6-K"; acceptedAt?: string }
+export interface FilingEvent { date: string; category: string; detail: string | null; text: string | null; url: string | null; form?: "8-K" | "6-K"; acceptedAt?: string; publicUpdate?: boolean; appearances?: IssuerAppearance[] }
+
+export function filingIdentity(url?: string | null) {
+  const accession = url?.match(/^https?:\/\/(?:www\.)?sec\.gov\/archives\/edgar\/data\/\d+\/(\d{18}|\d{10}-\d{2}-\d{6})(?:\/|\.txt\b)/i)?.[1];
+  return accession ? accession.replace(/-/g, "") : url || undefined;
+}
 export function parseEvents(v: J, issuer?: { symbol: string; cik: number | null }): FilingEvent[] {
   return arr(v?.results).filter(r => !issuer || (issuer.cik != null ? Number(r.cik) === issuer.cik
     : arr(r.tickers).some(t => typeof t === "string" && t.toUpperCase() === issuer.symbol)))
@@ -298,7 +305,8 @@ export function submissionEvents(cik: number, recent: unknown, today: string, da
     const text = description && !/^(?:(?:form\s+)?[68]-k|current report|report of foreign private issuer)$/i.test(description) ? description : null;
     results.push({ date,form,category,detail:null,text,
       url:`https://www.sec.gov/Archives/edgar/data/${cik}/${accession.replace(/-/g,"")}/${document}`,
-      acceptedAt:str(arr(data?.acceptanceDateTime)[i]) ?? undefined });
+      acceptedAt:str(arr(data?.acceptanceDateTime)[i]) ?? undefined,
+      publicUpdate: items.has("7.01") || items.has("8.01") || undefined });
   }
   return results;
 }

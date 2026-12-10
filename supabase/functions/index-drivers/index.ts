@@ -4,6 +4,8 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { isTradingDay, marketCloseMinutes, nyNow, prevTradingDay } from "../_shared/usMarketDates.ts";
 
+import { loadStagePerformance } from "./stagePerformance.ts";
+
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
@@ -726,6 +728,10 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   try {
     const url = new URL(req.url);
+    if (url.searchParams.get("view") === "stage-performance") {
+      const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+      return jsonResponse(await loadStagePerformance(db));
+    }
     const indexParam = (url.searchParams.get("index") || "QQQ").toUpperCase();
     const timeframe = (url.searchParams.get("timeframe") || "today").toLowerCase();
     if (!INDEX_SYMBOL[indexParam]) return jsonResponse({ error: "index must be QQQ or SPY" }, 400);

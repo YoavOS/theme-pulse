@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import type { StageFilterMode } from "@/lib/stageAnalysis";
 import { nyNow } from "../../supabase/functions/_shared/usMarketDates";
+import { afterHoursContext } from "../../supabase/functions/_shared/moversLogic";
 import type { WeekendNews, WeekendRecap, WeekendWindow, WeeklyMoveNews } from "../../supabase/functions/_shared/moversWeekend";
 import type { CatalystImpact, StockNews, StockNewsBrief } from "../../supabase/functions/_shared/moversStockNews";
 import type { DriverBrief } from "../../supabase/functions/_shared/moversDriverBrief";
@@ -14,7 +15,7 @@ export interface MoverRow {
   symbol: string; name: string | null; chg: number; price: number | null; marketCap: number | null; sector: string | null; industry?: string | null;
   rvol?: number | null; rs?: number | null; stage?: number | null; inRs?: boolean; spark?: number[];
   sentiment: "Bullish" | "Bearish"; type?: CatType | null; catalyst: string | null; sources: Source[]; earnings?: Earn | null; search?: boolean; at: string;
-  hist?: { d: string; c: number }[]; prevClose?: number | null;
+  hist?: { d: string; c: number }[]; prevClose?: number | null; regularChg?: number | null;
 }
 export interface LiveQ { pre: number | null; regular: number | null; post: number | null; state: MoverSession | null; price: number | null; prevClose: number | null; rvol: number | null }
 export interface MoversDay { date: string; updatedAt: string | null; sessions: Record<MoverSession, MoverRow[]> }
@@ -71,6 +72,15 @@ export function allSessions(day: MoversDay): (MoverRow & { session: MoverSession
   return [...by.values()];
 }
 
+export function sessionRows(day: MoversDay, session: MoverSession | "all", live?: Record<string,LiveQ>) {
+  const base = session === "all" ? allSessions(day) : day.sessions[session].map(row => ({...row,session}));
+  const regular = new Map(day.sessions.regular.map(row => [row.symbol,row.chg]));
+  return base.map(row => {
+    const shown = shownMove(row,row.session,live?.[row.symbol],regular.get(row.symbol));
+    return { ...row,chg:shown.chg,shown };
+  });
+}
+
 /** % surprise of an actual against its estimate. */
 export const surprise = (a: number | null | undefined, e: number | null | undefined) => a != null && e != null && e !== 0 ? ((a - e) / Math.abs(e)) * 100 : null;
 
@@ -93,7 +103,11 @@ async function tick() {
   const syms = [...new Set(allSessions(r.day).map((x) => x.symbol))].slice(0, 200);
   if (!syms.length) return;
   ticking = true;
-  try { const q = await moversLive(syms); set({ live: { ...state.live, ...q.quotes }, liveAt: q.at }); } catch { /* keep the last prices */ } finally { ticking = false; }
+  try {
+    const q = await moversLive(syms);
+    if (state.res?.today === r.today && nyNow(new Date(q.at)).date === r.today)
+      set({ live: { ...state.live, ...q.quotes }, liveAt: q.at });
+  } catch { /* keep the last prices */ } finally { ticking = false; }
 }
 let watchers = 0;
 let timer: ReturnType<typeof setInterval> | null = null;
@@ -123,7 +137,7 @@ export const movers = {
     set({ loading: true, err: null, note: null });
     try {
       const r = await moversGet(date);
-      set({ res: r, loading: false });
+      set({ res: r, loading: false, ...(state.res?.today === r.today ? {} : {live:{},liveAt:null}) });
       void tick();
       if (date && date !== r.today) return;
       const age = r.day.updatedAt ? Date.now() - Date.parse(r.day.updatedAt) : Infinity;
@@ -179,11 +193,11 @@ export function filterRows<T extends MoverRow>(rows: T[], p: Prefs) {
 }
 
 // ---------------- the move as it is now ----------------
-export interface Shown { chg: number; live: boolean; label: string; multi: string | null }
+export interface Shown { chg: number; live: boolean; label: string; multi: string | null; postContext: ReturnType<typeof afterHoursContext> }
 const SES_WORD: Record<MoverSession, string> = { pre: "pre-market", regular: "today", post: "after hours" };
 /** The move to show for a row: live when that session is running (or just ended today), with a small label;
  *  plus a multi-day note when yesterday's move was big too ("+35% in 2 days"). */
-export function shownMove(r: MoverRow, session: MoverSession, live?: LiveQ): Shown {
+export function shownMove(r: MoverRow, session: MoverSession, live?: LiveQ, savedRegular?: number): Shown {
   const v = live?.[session];
   const chg = v != null ? Math.round(v * 100) / 100 : r.chg;
   const now = !!live && live.state === session && v != null;
@@ -198,5 +212,6 @@ export function shownMove(r: MoverRow, session: MoverSession, live?: LiveQ): Sho
       if (Math.abs(yday) >= 4 && Math.abs(two) >= 5) multi = `${two >= 0 ? "+" : "−"}${Math.abs(two).toFixed(0)}% in 2 days`;
     }
   }
-  return { chg, live: now, label, multi };
+  const postContext = session === "post" ? afterHoursContext(live?.regular ?? r.regularChg ?? savedRegular, v ?? r.chg) : null;
+  return { chg, live: now, label, multi, postContext };
 }

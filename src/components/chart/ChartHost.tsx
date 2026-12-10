@@ -1,3 +1,4 @@
+import { CURRENT_PRICE_LINE_OPACITY } from "@/lib/chart";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Briefcase, ExternalLink, GraduationCap, Loader2, Trophy } from "lucide-react";
@@ -48,7 +49,7 @@ export function ChartHost({ symbol, onClose }: { symbol: string; onClose: () => 
   const plan = nextEarnings(earn);
   const today = new Date().toISOString().slice(0, 10);
   const markers = earn.filter((e) => e.date <= today && hasReportedEarnings(e)).map((e) => ({ date: e.date, kind: "earnings" as const, title: `Earnings ${e.date}` }));
-  const levels = quote?.price != null && bars && bars.d[bars.d.length - 1] < today ? [{ price: quote.price, label: "quote " + quote.price.toFixed(2), color: "hsl(var(--foreground))", dash: "2 3" }] : [];
+  const levels = quote?.price != null && bars && bars.d[bars.d.length - 1] < today ? [{ price: quote.price, label: "quote " + quote.price.toFixed(2), color: "hsl(var(--foreground))", dash: "2 3", lineOpacity: CURRENT_PRICE_LINE_OPACITY }] : [];
 
   return (
     <Dialog open={!!symbol} onOpenChange={(o) => !o && onClose()}>
@@ -78,7 +79,7 @@ export function ChartHost({ symbol, onClose }: { symbol: string; onClose: () => 
               </DialogDescription>
             </DialogHeader>
             <div className="mt-3">
-              {state === "ready" && bars ? <StockChart bars={bars} markers={markers} levels={levels} range={range} onRange={setRange} height={420}
+              {state === "ready" && bars ? <StockChart bars={bars} eventSubject={{symbol,company:ctx?.company ?? quote?.name}} markers={markers} levels={levels} range={range} onRange={setRange} height={420}
                 note={bars.c.length < 200 ? `Only ${bars.c.length} days of history — the 200 SMA needs 200.` : null} />
                 : state === "none" ? <p className="py-16 text-center text-sm text-muted-foreground">No daily prices found for {symbol}.</p>
                 : <p className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground"><Loader2 size={15} className="animate-spin" />{state === "downloading" ? "Downloading 5 years of daily prices (first time only)…" : "Loading…"}</p>}

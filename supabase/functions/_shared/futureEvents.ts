@@ -2,7 +2,7 @@
 // filing text): FDA decision dates, advisory committees, expected trial data, earnings dates, shareholder
 // votes, investor days, deal closings. Only dates after today; each keeps the sentence it came from.
 
-export type FutureKind = "Earnings" | "FDA decision" | "FDA meeting" | "Trial data" | "Shareholder vote" | "Investor day" | "Deal closing" | "Lock-up expiry" | "Other";
+export type FutureKind = "Earnings" | "FDA decision" | "FDA meeting" | "Trial data" | "Shareholder vote" | "Investor day" | "Webcast / presentation" | "Deal closing" | "Lock-up expiry" | "Other";
 export interface FutureEvent {
   /** First day of the event (or of the window, when only a quarter/half/month is known). */
   date: string;

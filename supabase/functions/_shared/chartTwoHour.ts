@@ -1,54 +1,31 @@
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
-import { isTradingDay, marketCloseMinutes, nyNow } from "./usMarketDates.ts";
+import { nyNow } from "./usMarketDates.ts";
+import { regularTwoHour, type Bars, type Price } from "./twoHourCandles.ts";
 import { ms } from "./smartSources.ts";
 
-const KIND = "chart-2h-v1";
+const KIND = "chart-2h-v2";
 const DAY = 86_400_000;
-type Price = { t: number; o: number; h: number; l: number; c: number; v: number };
-type Bars = { d: string[]; o: number[]; h: number[]; l: number[]; c: number[]; v: number[] };
 type Series = { bars: Bars; source: string };
-
-export function regularTwoHour(prices: Price[]): Bars {
-  const out: Bars = { d:[],o:[],h:[],l:[],c:[],v:[] };
-  let lastTime = -1;
-  const sessions = new Map<string, boolean>();
-  for (const price of [...prices].sort((a,b) => a.t - b.t)) {
-    if (![price.t,price.o,price.h,price.l,price.c,price.v].every(Number.isFinite) || price.t === lastTime) continue;
-    lastTime = price.t;
-    const {date,mins} = nyNow(new Date(price.t));
-    if (!sessions.has(date)) sessions.set(date,isTradingDay(date));
-    if (!sessions.get(date) || mins < 570 || mins >= marketCloseMinutes(date)) continue;
-    const open = price.t - ((mins - 570) % 120) * 60_000;
-    const key = new Date(open).toISOString();
-    const i = out.d.length - 1;
-    if (out.d[i] === key) {
-      out.h[i] = Math.max(out.h[i],price.h);
-      out.l[i] = Math.min(out.l[i],price.l);
-      out.c[i] = price.c;
-      out.v[i] += price.v;
-    } else {
-      out.d.push(key); out.o.push(price.o); out.h.push(price.h); out.l.push(price.l); out.c.push(price.c); out.v.push(price.v);
-    }
-  }
-  return out;
-}
 
 async function massiveBars(symbol: string): Promise<Series | null> {
   const from = nyNow(new Date(Date.now() - 91 * DAY)).date;
   const to = nyNow().date;
-  const path = "/v2/aggs/ticker/" + encodeURIComponent(symbol) + "/range/30/minute/" + from + "/" + to;
-  const first = await ms(path + "?sort=asc&adjusted=true&limit=50000",false,1000);
-  if (!Array.isArray(first?.results)) return null;
-  let prices: Price[] = first.results;
-  if (typeof first.next_url === "string") {
+  const root = "/v2/aggs/ticker/" + encodeURIComponent(symbol) + "/range/30/minute/";
+  let path = root + from + "/" + to + "?sort=asc&adjusted=true&limit=50000";
+  const prices: Price[] = [];
+  for (let request = 0; request < 3; request++) {
+    const page = await ms(path,false,1000);
+    if (!Array.isArray(page?.results)) return null;
+    prices.push(...page.results);
+    if (!page.next_url) break;
+    if (request === 2 || typeof page.next_url !== "string") return null;
     try {
-      const next = new URL(first.next_url);
+      const next = new URL(page.next_url);
       const cursor = next.searchParams.get("cursor");
-      if (next.protocol === "https:" && next.hostname === "api.massive.com" && next.pathname === path && cursor) {
-        const second = await ms(path + "?" + new URLSearchParams({cursor}),false,1000);
-        if (Array.isArray(second?.results)) prices = [...prices,...second.results];
-        else return null;
-      } else return null;
+      const [start,end,extra] = next.pathname.slice(root.length).split("/");
+      if (next.protocol !== "https:" || next.hostname !== "api.massive.com" || !next.pathname.startsWith(root)
+        || !/^(?:\d{13}|\d{4}-\d{2}-\d{2})$/.test(start) || end !== to || extra !== undefined || !cursor) return null;
+      path = next.pathname + "?" + new URLSearchParams({cursor});
     } catch { return null; }
   }
   const bars = regularTwoHour(prices);
@@ -57,7 +34,7 @@ async function massiveBars(symbol: string): Promise<Series | null> {
 
 async function yahooBars(symbol: string): Promise<Series | null> {
   const url = "https://query1.finance.yahoo.com/v8/finance/chart/" + encodeURIComponent(symbol.replace(/\./g,"-")) +
-    "?range=1mo&interval=30m&includePrePost=false";
+    "?range=3mo&interval=60m&includePrePost=false";
   try {
     const r = await fetch(url,{headers:{"User-Agent":"Mozilla/5.0",Accept:"application/json"},signal:AbortSignal.timeout(7000)});
     if (!r.ok) { await r.body?.cancel(); return null; }

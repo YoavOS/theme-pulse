@@ -205,7 +205,7 @@ export default function BriefPanel({ data, themes, timeframe, groupLabel, onOpen
         </div>
         <nav className="mt-2 flex gap-1 overflow-x-auto text-[11px]" aria-label="Brief sections">
           {([
-            ["now", "Now"], ...(onExpandMovers ? [["movers", "Movers"]] as const : []), ["events", `Events ${data.events.length || ""}`], ["earnings", `Earnings ${data.earnings.length || ""}`], ["news", "News"], ["ai", "AI brief"],
+            ["now", "Now"], ...(onExpandMovers ? [["movers", "Movers"]] as const : []), ["events", `Events ${data.events.length || ""}`],
           ] as [keyof typeof refs, string][]).map(([k, label]) => (
             <button key={k} onClick={() => jump(k)} className="shrink-0 rounded-full border border-border px-2.5 py-0.5 text-muted-foreground hover:border-primary/60 hover:text-foreground">
               {label.trim()}
@@ -261,70 +261,6 @@ export default function BriefPanel({ data, themes, timeframe, groupLabel, onOpen
           <H sub="US · ET">Events today</H>
           <EventsList events={data.events} loading={data.eventsLoading} onExplain={(e) => explain.open({ kind: "event", title: e.event + "|" + e.date.slice(0, 10), payload: e as unknown as Record<string, unknown> })} />
           <UpcomingEvents data={data} onExplain={(e) => explain.open({ kind: "event", title: e.event + "|" + e.date.slice(0, 10), payload: e as unknown as Record<string, unknown> })} />
-        </section>
-
-        {/* Earnings */}
-        <section ref={refs.earnings} className="scroll-mt-2">
-          <H sub={<><span className="text-gain-medium">●</span> in a leading group</>}>Earnings today</H>
-          <EarningsBlock rows={data.earnings} loading={data.earningsLoading} leading={leadingSet} groupOf={groupOfTicker} />
-        </section>
-
-        {/* News */}
-        <section ref={refs.news} className="scroll-mt-2">
-          <H sub={data.digestAt ? `AI digest · ${fmtEtTime(data.digestAt)} ET` : "AI digest"}>News</H>
-          {data.digest.length === 0 ? (
-            <p className="py-2 text-[11.5px] text-muted-foreground">
-              {data.digestLoading ? "Summarizing today's news…"
-                : data.digestError ? <>Couldn't summarize the news. <button onClick={data.retryDigest} className="font-medium text-primary hover:underline">Try again</button></>
-                  : !data.marketNews?.length ? "Loading market news…" : <button onClick={data.retryDigest} className="font-medium text-primary hover:underline">Generate news summary</button>}
-            </p>
-          ) : (
-            <div className="space-y-2">
-              {data.digest.map((g, i) => (
-                <NewsGroup key={i} g={g} groupOf={groupOfTicker} onOpenGroup={onOpenGroup}
-                  onExplain={(text) => explain.open({ kind: "news", title: g.theme + "|" + text, payload: { headline: text.replace(/\*\*/g, ""), summary: g.theme } })} />
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* AI brief */}
-        <section ref={refs.ai} className="scroll-mt-2 pb-2">
-          <H
-            sub={ai.at ? `written ${fmtEtTime(ai.at)} ET` : "written on request, kept for the day"}
-            right={ai.brief && (
-              <button onClick={writeBrief} disabled={ai.loading} className="rounded-md border border-border px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50">
-                {ai.loading ? "Writing…" : "Regenerate"}
-              </button>
-            )}
-          >
-            AI brief
-          </H>
-          {ai.brief ? (
-            <article className="space-y-1 rounded-lg border border-border bg-background/40 px-3 py-2.5 text-[12px] leading-relaxed">
-              <ReactMarkdown
-                components={{
-                  h2: ({ children }) => <h4 className="mt-2 text-[11px] font-semibold text-primary first:mt-0">{children}</h4>,
-                  h3: ({ children }) => <h4 className="mt-2 text-[11px] font-semibold text-primary first:mt-0">{children}</h4>,
-                  ul: ({ children }) => <ul className="space-y-1">{children}</ul>,
-                  li: ({ children }) => <li className="flex gap-1.5"><span className="text-primary">•</span><span className="min-w-0 flex-1">{children}</span></li>,
-                  p: ({ children }) => <p className="text-foreground/90">{children}</p>,
-                  strong: ({ children }) => <strong className="font-mono font-semibold text-foreground">{children}</strong>,
-                }}
-              >
-                {ai.brief}
-              </ReactMarkdown>
-            </article>
-          ) : (
-            <div className="rounded-lg border border-dashed border-border px-3 py-3 text-[11.5px] text-muted-foreground">
-              <p className="mb-2">A short read of the market, rotation, setups and risks, written from the indexes, your dashboard groups, today's events, earnings and news.</p>
-              <button onClick={writeBrief} disabled={ai.loading} className="inline-flex items-center gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-3 py-1.5 text-[11.5px] font-semibold text-primary hover:bg-primary/20 disabled:opacity-50">
-                {ai.loading ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />} {ai.loading ? "Writing…" : "Write today's brief"}
-              </button>
-              {ai.loading && <p className="mt-1.5 text-[10.5px]">Usually 5–20 seconds.</p>}
-            </div>
-          )}
-          {ai.error && <p className="mt-1.5 text-[11px] text-loss-medium">{ai.error}</p>}
         </section>
       </div>
 

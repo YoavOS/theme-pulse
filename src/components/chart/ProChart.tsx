@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CURRENT_PRICE_LINE_OPACITY } from "@/lib/chart";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { CatalystReportHover } from "@/components/chart/CatalystReportHover";
+import { CatalystPriceTarget, CatalystReportHover } from "@/components/chart/CatalystReportHover";
 import {
   ColorType, CrosshairMode, LineStyle, PriceScaleMode, TickMarkType, createChart,
-  type IChartApi, type IPriceLine, type ISeriesApi, type Logical, type Time, type UTCTimestamp,
+  type IChartApi, type IPriceLine, type ISeriesApi, type Logical, type SeriesMarker, type Time, type UTCTimestamp,
 } from "lightweight-charts";
-import { Eraser, ExternalLink, Magnet, Minus, MousePointer2, MoveDiagonal, MoveRight, Ruler, Square, Waves, X } from "lucide-react";
+import { ArrowRightToLine, Eraser, ExternalLink, Magnet, Minus, MousePointer2, MoveDiagonal, MoveRight, Ruler, Square, Waves, X } from "lucide-react";
 import { ChartPaneResize, useChartPaneSize } from "@/components/chart/ChartPaneResize";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { DrawSettings, DrawToolbar, NO_STATS, dashArray, extRight, isLine, templateFor, type Draw } from "@/components/chart/DrawingSettings";
 import { emaSeries, smaSeries, type Bars } from "@/lib/portfolio/engine";
 import { anchoredVwap, distToSegment, measure, pointAt, pointIndex, projectedSessions, rayEnd, rsLine, sessionOpen, toWeekly, weeklyRs, type ChartPoint } from "@/lib/proChart";
-import type { EarningsSummary } from "@/lib/earningsSummary";
+import { historicalEarningsSummary, type EarningsSummary, type HistoricalEarningsReport } from "@/lib/earningsSummary";
+import { appearanceKind } from "../../../supabase/functions/_shared/issuerAppearances";
 import type { FutureEvent } from "../../../supabase/functions/_shared/futureEvents";
-import { catalystAnchors, catalystRank, type ChartCatalyst } from "@/lib/chartCatalysts";
+import { catalystAnchors, catalystLabel, catalystRank, groupCatalystPositions, type ChartCatalyst } from "@/lib/chartCatalysts";
 
 /**
  * TradingView-style chart for the RS Alpha chart view, built on TradingView's own open-source chart
@@ -27,8 +30,8 @@ import { catalystAnchors, catalystRank, type ChartCatalyst } from "@/lib/chartCa
  */
 export type Tool = "cursor" | "trend" | "ray" | "hline" | "rect" | "avwap" | "measure";
 export interface ProLevel { price: number; label: string; color: string }
-export interface ProMarker { date: string; label: string; title?: string; color?: string; /** shown when hovering the marker */ summary?: EarningsSummary }
-export interface ProEarnings { date: string; timing: string }
+export interface ProMarker { date: string; label: string; title?: string; color?: string; summary?: EarningsSummary; reportHour?: string | null; lookupReport?: boolean }
+export interface ProEarnings { date: string; timing: string; epsEstimate?: number | null; revenueEstimate?: number | null }
 
 const COLORS = ["#5b8def", "#f0a830", "#2fbf71", "#e0558f", "#a173e6"];
 const AVWAP_COLOR = "#20b2aa";
@@ -39,7 +42,7 @@ const IND = [
 ] as const;
 type IndKey = (typeof IND)[number]["key"] | "rs";
 const RANGES = [["1M", 21], ["3M", 63], ["6M", 126], ["1Y", 252], ["2Y", 504], ["All", 99999]] as const;
-const TIMELINE_HEIGHT = 82;
+const TIMELINE_HEIGHT = 68;
 const NOTE_GAP = 8;
 const NOTE_DATE = new Intl.DateTimeFormat("en-US",{ month:"short",day:"numeric",timeZone:"UTC" });
 function timelineHeadline(event: ChartCatalyst) {
@@ -97,6 +100,13 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
   const [magnet, setMagnet] = useState<boolean>(() => store.get("pc-magnet", true));
   const [rangeKey] = useState<string>(() => store.get("pc-range", "6M"));
   const [showNotes, setShowNotes] = useState<boolean>(() => store.get("pc-catalysts", true));
+  const [analystOnly,setAnalystOnly] = useState(false);
+  const [showRatingMarkers,setShowRatingMarkers] = useState(() => store.get("pc-rating-markers",true));
+  useEffect(() => store.set("pc-rating-markers",showRatingMarkers),[showRatingMarkers]);
+  const [ratingsOpen,setRatingsOpen] = useState(false);
+  const [ratingFilter,setRatingFilter] = useState("All");
+  const [eventSearch,setEventSearch] = useState("");
+  const [eventKind,setEventKind] = useState("");
   const [notesOpen, setNotesOpen] = useState<number[] | "all" | null>(null);
   const [highlightedNote,setHighlightedNote] = useState<number | null>(null);
   const [reportAnchor,setReportAnchor] = useState<DOMRect | null>(null);
@@ -110,7 +120,21 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
   // ---- data ----
   const bars = useMemo(() => isTwoHour && intraday.data ? intraday.data.bars : interval === "W" ? toWeekly(daily) : daily,
     [daily,interval,isTwoHour,intraday.data]);
-  const noteAnchors = useMemo(() => catalystAnchors(catalysts ?? [],daily.d,bars.d,isTwoHour),[catalysts,daily.d,bars.d,isTwoHour]);
+  const allNoteAnchors = useMemo(() => catalystAnchors(catalysts ?? [],daily.d,bars.d,isTwoHour),[catalysts,daily.d,bars.d,isTwoHour]);
+  const analystAnchors = useMemo(() => allNoteAnchors.flatMap(anchor => {
+    const events = anchor.events.filter(event => event.kind === "Analyst");
+    return events.length ? [{ ...anchor,events }] : [];
+  }),[allNoteAnchors]);
+  const analystRatings = useMemo(() => (catalysts ?? []).filter(event => event.kind === "Analyst")
+    .sort((a,b) => b.date.localeCompare(a.date)),[catalysts]);
+  const appearanceAnchors = useMemo(() => allNoteAnchors.flatMap(anchor => {
+    const events = anchor.events.filter(event => event.kind === appearanceKind);
+    return events.length ? [{ ...anchor,events }] : [];
+  }),[allNoteAnchors]);
+  const allEvents = useMemo(() => (catalysts ?? []).filter(event => catalystRank(event) > 0)
+    .sort((a,b) => b.date.localeCompare(a.date) || catalystRank(b) - catalystRank(a)),[catalysts]);
+  const eventKinds = useMemo(() => [...new Set(allEvents.map(event => event.kind))].sort(),[allEvents]);
+  const noteAnchors = analystOnly ? analystAnchors : allNoteAnchors;
   const N = bars.c.length;
   const lastDate = (isTwoHour ? bars.d : daily.d).at(-1)?.slice(0,10) ?? "", upcomingDate = upcoming?.date;
   // the empty sessions to the right reach the next earnings and the upcoming events within a year
@@ -169,10 +193,57 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
   const [legendI, setLegendI] = useState<number | null>(null);
   // the earnings marker under the mouse (the chart engine reports the hovered marker's id)
   const [markHover, setMarkHover] = useState<{ id: string; x: number; y: number } | null>(null);
+  const hoveredReport = markers.find(marker => `mk:${marker.date}` === markHover?.id);
+  const hoveredAppearance = markHover?.id.startsWith("webcast:")
+    ? appearanceAnchors.find(anchor => anchor.index === Number(markHover.id.slice("webcast:".length)))?.events : undefined;
+  const hoveredRatings = showRatingMarkers && markHover?.id.startsWith("rating:")
+    ? analystAnchors.find(anchor => anchor.index === Number(markHover.id.slice("rating:".length)))?.events : undefined;
+  const [reportsOpen,setReportsOpen] = useState(false);
+  const [selectedReport,setSelectedReport] = useState<string | null>(null);
+  const reports = useMemo(() => [...markers].sort((a,b) => b.date.localeCompare(a.date)),[markers]);
+  const upcomingSelected = !!upcoming && (selectedReport === "upcoming" || !reports.length);
+  const pinnedReport = upcomingSelected ? undefined : reports.find(marker => marker.date === selectedReport) ?? reports[0];
+  const activeReport = reportsOpen ? pinnedReport : hoveredReport;
+  const lookupDate = activeReport?.lookupReport ? activeReport.date : null;
+  const [reportDate,setReportDate] = useState<string | null>(null);
+  useEffect(() => {
+    if (!lookupDate) { setReportDate(null); return; }
+    const timer = window.setTimeout(() => setReportDate(lookupDate),275);
+    return () => window.clearTimeout(timer);
+  },[lookupDate,symbol]);
+  const historical = useQuery({
+    queryKey:["chart-earnings-report",symbol,reportDate],enabled:!!reportDate && reportDate === lookupDate,
+    staleTime:15 * 60_000, retry:false, refetchOnWindowFocus:false,
+    queryFn:async ({signal}):Promise<HistoricalEarningsReport> => {
+      const {data,error} = await supabase.functions.invoke("portfolio-live",{body:{action:"chart-earnings-report",symbol,date:reportDate},signal});
+      if (error || !data?.row) throw new Error("Report figures unavailable");
+      return data;
+    },
+  });
   const theme = useMemo(() => ({
     up: cssColor("hsl(var(--up))"), down: cssColor("hsl(var(--down))"), text: cssColor("hsl(var(--muted-foreground))"),
     grid: cssColor("hsl(var(--border) / 0.45)"), border: cssColor("hsl(var(--border))"), fg: cssColor("hsl(var(--foreground))"), bg: cssColor("hsl(var(--card))"),
   }), []);
+
+  function reportContent(marker: ProMarker) {
+    const enriched = reportDate === marker.date && historical.data && marker.lookupReport
+      ? historicalEarningsSummary(marker.date,marker.reportHour ?? null,daily,historical.data) : undefined;
+    const summary = enriched ?? marker.summary;
+    const loading = marker.lookupReport && (reportDate !== marker.date || historical.isFetching);
+    return <>
+      <p className="font-semibold">{summary?.title ?? marker.title}</p>
+      {summary && <p className="text-[10.5px] text-muted-foreground">{summary.when}</p>}
+      {summary?.lines.map(line => <p key={line.label} className="mt-1"><span className="text-muted-foreground">{line.label}: </span>
+        <span style={line.tone ? {color:line.tone === "up" ? theme.up : theme.down} : undefined}>{line.value}</span></p>)}
+      {summary?.highlights?.map((highlight,index) => <p key={highlight} className={`mt-1 line-clamp-3 ${index === 0 ? "border-t border-border pt-1.5" : "text-muted-foreground"}`}>{highlight}</p>)}
+      {summary?.source && <p className="mt-1 text-[10.5px] text-muted-foreground">{summary.source}</p>}
+      {loading && <p className="mt-1 text-muted-foreground">Looking up figures and analyst estimates…</p>}
+      {!loading && marker.lookupReport && !summary?.lines.some(line => line.label.startsWith("Analyst") || line.value.includes(" expected")) &&
+        <p className="mt-1 text-muted-foreground">{historical.isError ? "Analyst estimate lookup unavailable." : "No matching analyst estimate available."}</p>}
+      {!loading && marker.lookupReport && !summary?.lines.some(line => /EPS|Revenue|Earnings per share/i.test(line.label)) &&
+        <p className="mt-1 text-muted-foreground">Report figures unavailable from verified sources.</p>}
+    </>;
+  }
 
   useEffect(() => {
     if (!mainEl.current) return;
@@ -180,8 +251,11 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
       autoSize: true,
       layout: { attributionLogo: false, background: { type: ColorType.Solid, color: theme.bg }, textColor: theme.text, fontSize: 11, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" },
       grid: { vertLines: { color: theme.grid }, horzLines: { color: theme.grid } },
-      rightPriceScale: { borderColor: theme.border, minimumWidth: 64 },
-      timeScale: { borderColor: theme.border, rightOffset: 8, barSpacing: 7, minBarSpacing: 0.6, timeVisible: false },
+      rightPriceScale: { borderColor: theme.border, minimumWidth: 56, scaleMargins:{top:0.12,bottom:0.10} },
+      timeScale: {
+        borderColor: theme.border, rightOffset: 3, barSpacing: 7, minBarSpacing: 0.6, timeVisible: false,
+        shiftVisibleRangeOnNewBar:false, lockVisibleTimeRangeOnResize:true,
+      },
       crosshair: { mode: CrosshairMode.Normal, vertLine: { labelBackgroundColor: theme.fg }, horzLine: { labelBackgroundColor: theme.fg } },
       kineticScroll: { mouse: true, touch: true },
       handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
@@ -190,14 +264,22 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
     };
     const c = createChart(mainEl.current, base);
     chart.current = c;
-    candle.current = c.addCandlestickSeries({ upColor: theme.up, downColor: theme.down, wickUpColor: theme.up, wickDownColor: theme.down, borderVisible: false });
+    candle.current = c.addCandlestickSeries({
+      upColor: theme.up, downColor: theme.down, wickUpColor: theme.up, wickDownColor: theme.down, borderVisible: false,
+      priceLineVisible: false,
+    });
     vol.current = c.addHistogramSeries({ priceFormat: { type: "volume" }, priceScaleId: "vol", lastValueVisible: false, priceLineVisible: false });
     c.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
     for (const x of IND) lines.current[x.key] = c.addLineSeries({ color: x.color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
     c.subscribeCrosshairMove((p) => {
       setLegendI(p.logical != null && p.point ? Math.round(p.logical) : null);
-      const id = typeof p.hoveredObjectId === "string" && p.hoveredObjectId.startsWith("mk:") ? p.hoveredObjectId : null;
+      const id = typeof p.hoveredObjectId === "string" && /^(?:mk|rating|webcast):/.test(p.hoveredObjectId) ? p.hoveredObjectId : null;
       setMarkHover((cur) => (id && p.point ? (cur?.id === id ? cur : { id, x: p.point.x, y: p.point.y }) : null));
+    });
+    c.subscribeClick(({hoveredObjectId}) => {
+      if (typeof hoveredObjectId !== "string" || !hoveredObjectId.startsWith("webcast:")) return;
+      setAnalystOnly(false);
+      setNotesOpen([Number(hoveredObjectId.slice("webcast:".length))]);
     });
     // RS line in its own pane, kept in step with the main chart
     let rc: IChartApi | null = null;
@@ -238,19 +320,40 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
     for (const x of IND) lines.current[x.key].setData(series[x.key].map((v, i) => (v == null ? { time: t[i] } : { time: t[i], value: v })));
     rsSeries.current?.setData([...series.rs.map((v, i) => (v == null ? { time: t[i] } : { time: t[i], value: v })),
       ...futureDates.map(date => ({ time:ts(date) }))]);
-    const mk = markers.map(m => ({ i:isTwoHour ? bars.d.findIndex(date => date.startsWith(m.date))
-      : Math.max(0,pointIndex(bars.d,{t:m.date,p:0})), m })).filter(x => x.i >= 0 && x.i < N).sort((a, b) => a.i - b.i);
-    candle.current.setMarkers(mk.map(({ i, m }) => ({ time: t[i], position: "belowBar" as const, color: m.color ?? "#5b8def", shape: "circle" as const, text: m.label, id: `mk:${m.date}` })));
-  }, [bars,series,markers,theme,N,futureDates,isTwoHour]);
+  }, [bars,series,theme,N,futureDates]);
+
+  useEffect(() => {
+    const plotted: { index: number; marker: SeriesMarker<Time> }[] = [];
+    for (const m of markers) {
+      const index = isTwoHour ? bars.d.findIndex(date => date.startsWith(m.date)) : Math.max(0,pointIndex(bars.d,{t:m.date,p:0}));
+      if (index < 0 || index >= N) continue;
+      plotted.push({ index, marker: { time:ts(bars.d[index]), position:"belowBar", color:m.color ?? "#5b8def",
+        shape:"circle", text:m.label, id:"mk:" + m.date } });
+    }
+    if (showRatingMarkers) {
+      for (const {index,events} of analystAnchors) {
+        const label = catalystLabel(events[0]);
+        const mixed = events.some(event => catalystLabel(event) !== label);
+        const shape = mixed ? "square" : label === "Analyst upgrade" ? "arrowUp" : label === "Analyst downgrade" ? "arrowDown" : "square";
+        plotted.push({ index, marker: { time:ts(bars.d[index]), position:"aboveBar", color:mixed ? "#9fb3ff" : events[0].color,
+          shape, text:events.length > 1 ? "A" + events.length : "A", id:"rating:" + index } });
+      }
+    }
+    for (const {index,events} of appearanceAnchors) {
+      plotted.push({ index, marker: { time:ts(bars.d[index]), position:"aboveBar", color:events[0].color,
+        shape:"circle", text:events.length > 1 ? "W" + events.length : "W", id:"webcast:" + index } });
+    }
+    candle.current?.setMarkers(plotted.sort((a,b) => a.index - b.index).map(item => item.marker));
+  }, [bars,markers,analystAnchors,appearanceAnchors,showRatingMarkers,theme,N,isTwoHour]);
 
   // A fresh stock or interval starts at the right edge with the saved opening range.
   const fit = useCallback((key: string) => {
     const r = RANGES.find((x) => x[0] === key) ?? RANGES[2];
     const n = Math.min(N, isTwoHour ? 92 : interval === "W" ? Math.ceil(r[1] / 5) : r[1]);
-    const preview = futureDates.length <= (interval === "W" ? 3 : 15) ? Math.max(6,futureDates.length + 2) : 6;
-    chart.current?.timeScale().setVisibleLogicalRange({ from: N - n - 0.5, to: N + preview } as never);
+    // Keep projected sessions available without allocating chart width to them on open.
+    chart.current?.timeScale().setVisibleLogicalRange({ from:N - n - 0.5,to:N + 3 });
     chart.current?.priceScale("right").applyOptions({ autoScale: true });
-  }, [N,interval,isTwoHour,futureDates.length]);
+  }, [N,interval,isTwoHour]);
   useEffect(() => { fit(rangeKey); }, [symbol, rangeKey, fit]);
 
   // indicators, log scale, levels
@@ -310,15 +413,22 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
   const paneW = chart.current ? chart.current.timeScale().width() : 0;
   const paneH = chart.current && mainEl.current ? mainEl.current.clientHeight - chart.current.timeScale().height() : 0;
   const scheduledX = upcomingIndex >= 0 ? xOfI(upcomingIndex) : -1;
+  const currentPriceY = N ? yOfP(bars.c[N - 1]) : -1;
   const showUpcoming = !!upcoming && scheduledX >= 0 && scheduledX < paneW && paneH > 0;
-  const hasTimeline = showNotes && paneW >= 156 && (showUpcoming || noteAnchors.some(anchor => catalystRank(anchor.events[0]) > 0));
+  const upcomingDescription = upcoming ? [
+    `Earnings · ${NOTE_DATE.format(new Date(upcoming.date))} · ${upcoming.timing}`,
+    upcoming.epsEstimate == null ? null : `Analyst EPS estimate ${upcoming.epsEstimate.toFixed(3)}`,
+    upcoming.revenueEstimate == null ? null : `Analyst revenue estimate ${Intl.NumberFormat("en-US",{style:"currency",currency:"USD",notation:"compact",maximumFractionDigits:2}).format(upcoming.revenueEstimate)}`,
+  ].filter(Boolean).join("\n") : "";
+  const timelineEnabled = showNotes && paneW >= 156;
   const labelWidth = Math.min(230, Math.max(144, Math.floor(paneW / 3) - NOTE_GAP));
   const noteLabels: { index: number; events: ChartCatalyst[]; x: number; left: number; grouped: number[]; extra: number }[] = [];
+  const visibleAnchors = timelineEnabled ? noteAnchors.filter(anchor => catalystRank(anchor.events[0]) > 0)
+    .map(anchor => ({...anchor,x:xOfI(anchor.index)})).filter(anchor => anchor.x >= 0 && anchor.x < paneW) : [];
+  const hasTimeline = timelineEnabled && (showUpcoming || visibleAnchors.length > 0);
+  const ticks = groupCatalystPositions(visibleAnchors,13);
   if (hasTimeline) {
-    const candidates = noteAnchors.filter(anchor => catalystRank(anchor.events[0]) > 0)
-      .map(anchor => ({...anchor,x:xOfI(anchor.index)}))
-      .filter(anchor => anchor.x >= 0 && anchor.x < paneW)
-      .sort((a,b) => catalystRank(b.events[0]) - catalystRank(a.events[0]) || b.events[0].priority - a.events[0].priority || b.index - a.index);
+    const candidates = [...visibleAnchors].sort((a,b) => catalystRank(b.events[0]) - catalystRank(a.events[0]) || b.events[0].priority - a.events[0].priority || b.index - a.index);
     for (const anchor of candidates) {
       const left = Math.min(paneW - 4 - labelWidth, Math.max(4, anchor.x - labelWidth / 2));
       const nearby = noteLabels.filter(note => Math.abs(note.left - left) < labelWidth + NOTE_GAP)
@@ -332,12 +442,51 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
     }
     noteLabels.sort((a,b) => a.x - b.x);
   }
-  const noteDetails = notesOpen === "all" ? [...noteAnchors].sort((a,b) => b.index - a.index)
+  const indexedEvents = useMemo(() => new Map(noteAnchors.flatMap(anchor => anchor.events.map(event => [event,anchor.index] as const))),[noteAnchors]);
+  const query = eventSearch.trim().toLowerCase();
+  const noteDetails = notesOpen === "all"
+    ? (analystOnly ? analystRatings : allEvents)
+        .filter(event => (!eventKind || event.kind === eventKind || analystOnly) &&
+          (!query || [event.date,event.title,event.detail,event.kind,event.source].some(field => field?.toLowerCase().includes(query))))
+        .map(event => ({index:indexedEvents.get(event),events:[event]}))
     : notesOpen?.flatMap(index => noteAnchors.filter(anchor => anchor.index === index)) ?? [];
   const activeIndex = highlightedNote ?? (Array.isArray(notesOpen) ? notesOpen[0] : null);
   const activeEvent = noteAnchors.find(anchor => anchor.index === activeIndex)?.events[0];
   const activeX = activeIndex != null ? xOfI(activeIndex) : -1;
   const activeLow = activeIndex != null ? yOfP(bars.l[activeIndex]) : -1;
+  function toggleAnalystRatings() {
+    setAnalystOnly(!analystOnly);
+    setNotesOpen(null);
+    setHighlightedNote(null);
+    setReportAnchor(null);
+    if (analystOnly) return;
+    setShowNotes(true);
+  }
+  function showRatingCandle(index: number) {
+    setRatingsOpen(false);
+    setAnalystOnly(true);
+    setShowNotes(true);
+    setHighlightedNote(null);
+    setReportAnchor(null);
+    setNotesOpen([index]);
+    focusCandle(index);
+  }
+  function openEventIndex() {
+    setAnalystOnly(false);
+    setEventKind("");
+    setEventSearch("");
+    setNotesOpen("all");
+  }
+  function focusCandle(index: number) {
+    const x = xOfI(index);
+    if (x >= 0 && x < paneW) return;
+    const timeScale = chart.current?.timeScale();
+    const range = timeScale?.getVisibleLogicalRange();
+    if (!range) return;
+    const width = range.to - range.from;
+    const right = Math.min(N + 3,index + width / 3);
+    timeScale?.setVisibleLogicalRange({ from:right - width,to:right });
+  }
   /** Magnet: the nearest open/high/low/close of the bar under the mouse. */
   const snap = (i: number, y: number) => {
     const p = pOfY(y);
@@ -567,7 +716,7 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
   const li = legendI != null && legendI >= 0 && legendI < N ? legendI : N - 1;
   const chg = li > 0 ? (bars.c[li] / bars.c[li - 1] - 1) * 100 : null;
   const selDraw = draws.find((d) => d.id === sel);
-  const btn = (on: boolean) => `flex h-7 w-7 items-center justify-center rounded ${on ? "bg-primary/20 text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`;
+  const btn = (on: boolean) => `flex h-6 w-6 shrink-0 items-center justify-center rounded ${on ? "bg-primary/20 text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`;
   const TOOLS: [Tool, string, JSX.Element][] = [
     ["cursor", "Move and select (Esc)", <MousePointer2 size={15} />], ["trend", "Trend line — click the start, then click the end (or drag)", <MoveDiagonal size={15} />],
     ["ray", "Extended line — a trend line that keeps going right", <MoveRight size={15} />], ["hline", "Horizontal line — click a price", <Minus size={15} />],
@@ -579,13 +728,15 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
   return (
     <div role="region" aria-label="Stock price chart" className={`relative flex min-h-0 flex-col ${className}`} dir="ltr">
       {editDraw && <DrawSettings d={editDraw} dates={bars.d} onChange={(next) => saveDraws((ds) => ds.map((x) => (x.id === next.id ? next : x)))} onClose={() => setEditing(null)} />}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 pb-1.5 text-[11.5px]">
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 px-1 pb-1 text-[11.5px]">
         <div className="flex overflow-hidden rounded-md border border-border">
           {(["2H","D","W"] as const).map(k => <button key={k} type="button" aria-pressed={choice === k}
             onClick={() => { cancelPlacement(); setIntervalS(k); }}
             className={`px-2 py-0.5 font-mono ${choice === k ? "bg-primary/20 font-semibold text-primary" : "text-muted-foreground hover:text-foreground"}`}>
             {k === "D" ? "Daily" : k === "W" ? "Weekly" : "2H"}</button>)}
         </div>
+        <button type="button" onClick={() => fit(rangeKey)} aria-label="Back to latest candles" title="Back to latest candles"
+          className="rounded border border-border p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"><ArrowRightToLine size={14} /></button>
         <div className="flex flex-wrap gap-1">
           {[...IND, ...(!maximized ? [{ key:"rs",label:"RS line",color:"#5b8def" } as const] : [])].map(indicator => {
             const collapsed = indicator.key === "rs" && canShowRs && rsHeight === 0;
@@ -597,19 +748,85 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
               style={active ? { color:indicator.color } : undefined}>{indicator.label}</button>;
           })}
         </div>
-        <div className="ms-auto flex gap-1">
-          {upcoming && <button type="button" data-chart-events onClick={() => {
+        <div className="contents">
+          {(reports.length > 0 || upcoming) && <Popover open={reportsOpen} onOpenChange={setReportsOpen}>
+            <PopoverTrigger asChild><button type="button" data-chart-events
+              className="rounded border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-primary" aria-label="Earnings reports" title="Earnings reports">Reports</button></PopoverTrigger>
+            <PopoverContent aria-label="Earnings reports" align="end"
+              className="max-h-[min(32rem,var(--radix-popover-content-available-height))] w-80 max-w-[calc(100vw-1rem)] overflow-auto p-3 text-xs leading-relaxed">
+              <label className="flex items-center justify-between gap-2 border-b border-border pb-2 font-medium">
+                Report date
+                <select value={upcomingSelected ? "upcoming" : pinnedReport?.date ?? ""} onChange={event => setSelectedReport(event.target.value)}
+                  className="min-w-0 rounded border border-border bg-background px-2 py-1 text-foreground">
+                  {upcoming && <option value="upcoming">Upcoming · {upcoming.date}</option>}
+                  {reports.map(marker => <option key={marker.date} value={marker.date}>{marker.date}</option>)}
+                </select>
+              </label>
+              <div className="pt-2" aria-live="polite">
+                {upcomingSelected ? <>
+                  {upcomingDescription.split("\n").map(line => <p key={line} className="mb-1">{line}</p>)}
+                  {upcoming.epsEstimate == null && upcoming.revenueEstimate == null && <p className="text-muted-foreground">No matching analyst estimate available.</p>}
+                </> : pinnedReport && reportContent(pinnedReport)}
+              </div>
+            </PopoverContent>
+          </Popover>}
+          {upcoming && upcomingIndex >= N && <button type="button" data-chart-events onClick={() => {
             const range = chart.current?.timeScale().getVisibleLogicalRange();
             if (range) chart.current?.timeScale().setVisibleLogicalRange({from:Math.min(range.from,N - 10),to:upcomingIndex + 3});
-          }} title={`Scheduled ${upcoming.date} · ${upcoming.timing}. Show on chart.`}
-            className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-amber-300">Next earnings · {NOTE_DATE.format(new Date(upcoming.date))}</button>}
+          }} title={upcomingDescription} aria-label={"Next earnings · " + NOTE_DATE.format(new Date(upcoming.date))}
+            className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-amber-300">
+            <span aria-hidden="true">E · {NOTE_DATE.format(new Date(upcoming.date))}</span></button>}
           {shownFuture.length > 0 && <button type="button" data-chart-events onClick={() => {
             const last = Math.max(...shownFuture.map(e => futureIndex(e.end ?? e.date) >= 0 ? futureIndex(e.end ?? e.date) : futureIndex(e.date)));
             chart.current?.timeScale().setVisibleLogicalRange({from:N - 40,to:last + 4});
           }} title={shownFuture.map(e => `${e.date} · ${e.title}`).join("\n")}
             className="rounded border border-sky-400/40 bg-sky-400/10 px-1.5 py-0.5 text-sky-300">Upcoming · {shownFuture.length}</button>}
-          {catalysts && <button type="button" data-chart-events aria-pressed={showNotes} onClick={() => { setShowNotes(!showNotes); setNotesOpen(null); }}
-            className={`rounded border px-1.5 py-0.5 ${showNotes ? "border-primary/40 bg-primary/10 text-primary" : "border-border text-muted-foreground"}`}>Catalyst notes</button>}
+          {catalysts && <button type="button" data-chart-events aria-label="Catalyst notes" title="Catalyst notes" aria-pressed={showNotes} onClick={() => { setShowNotes(!showNotes); setNotesOpen(null); }}
+            className={`rounded border px-1.5 py-0.5 ${showNotes ? "border-primary/40 bg-primary/10 text-primary" : "border-border text-muted-foreground"}`}>Notes</button>}
+          {catalysts && <button type="button" data-chart-events aria-pressed={notesOpen === "all" && !analystOnly} onClick={openEventIndex}
+            className="rounded border border-border px-1.5 py-0.5 text-muted-foreground hover:text-foreground aria-pressed:border-primary/50 aria-pressed:text-primary">
+            Events · {allEvents.length}
+          </button>}
+          {catalysts && <Popover open={ratingsOpen} onOpenChange={setRatingsOpen}>
+            <PopoverTrigger asChild><button type="button" data-chart-events
+              className={`rounded border px-1.5 py-0.5 ${analystOnly || ratingsOpen ? "border-primary/40 bg-primary/10 text-primary" : "border-border text-muted-foreground"}`}>
+              Analyst ratings · {analystRatings.length}
+            </button></PopoverTrigger>
+            <PopoverContent aria-label="Analyst ratings" align="end"
+              className="flex max-h-[min(29rem,var(--radix-popover-content-available-height))] w-96 max-w-[calc(100vw-1rem)] flex-col overflow-hidden p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
+                <label className="flex items-center gap-2">Rating type
+                  <select value={ratingFilter} onChange={event => setRatingFilter(event.target.value)} className="rounded border border-border bg-background px-1.5 py-1">
+                    <option value="All">All ratings</option><option value="Analyst upgrade">Upgrades</option>
+                    <option value="Analyst downgrade">Downgrades</option><option value="Analyst coverage">Coverage changes</option><option value="Analyst price target">Price target changes</option>
+                  </select>
+                </label>
+                <button type="button" aria-pressed={analystOnly} onClick={toggleAnalystRatings}
+                  className="rounded border border-border px-2 py-1 hover:bg-accent aria-pressed:border-primary/50 aria-pressed:text-primary">Analyst-only timeline</button>
+              </div>
+              <label className="flex items-center gap-2 border-b border-border py-2 text-muted-foreground">
+                <input type="checkbox" checked={showRatingMarkers} onChange={event => setShowRatingMarkers(event.target.checked)} />
+                Show analyst markers on price candles
+              </label>
+              <div className="min-h-0 overflow-y-auto">
+                {analystRatings.filter(event => ratingFilter === "All" || catalystLabel(event) === ratingFilter).map(event => {
+                  const anchor = analystAnchors.find(item => item.events.includes(event));
+                  return <article key={JSON.stringify([event.date,event.title])} className="space-y-1 border-b border-border/60 py-2 last:border-0">
+                    <p className="flex items-center justify-between gap-2"><b style={{color:event.color}}>{catalystLabel(event)}</b><time className="text-muted-foreground">{event.date}</time></p>
+                    <p className="break-words font-medium leading-snug">{event.title}</p>
+                    <CatalystPriceTarget event={event} />
+                    {event.detail && event.detail !== event.title && <p className="line-clamp-2 text-muted-foreground">{event.detail}</p>}
+                    <div className="flex items-center justify-between gap-2">
+                      {event.url ? <a href={event.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">{event.source}<ExternalLink size={10} /></a> : <span className="text-muted-foreground">{event.source}</span>}
+                      {anchor && <button type="button" className="text-primary hover:underline" onClick={() => showRatingCandle(anchor.index)}>Show candle</button>}
+                    </div>
+                  </article>;
+                })}
+                {!analystRatings.some(event => ratingFilter === "All" || catalystLabel(event) === ratingFilter) &&
+                  <p className="py-2 text-muted-foreground">{analystRatings.length ? "No ratings of this type in the scan." : "No analyst ratings found in the current scan."}</p>}
+              </div>
+            </PopoverContent>
+          </Popover>}
           <button onClick={() => chart.current?.priceScale("right").applyOptions({ autoScale: true })} className="rounded border border-border px-1.5 py-0.5 font-mono text-muted-foreground hover:text-foreground" title="Fit prices to the visible bars (or double-click the price axis)">Auto</button>
           <button onClick={() => setLog((v) => !v)} className={`rounded border px-1.5 py-0.5 font-mono ${log ? "border-primary/50 bg-primary/15 text-primary" : "border-border text-muted-foreground"}`} title="Log scale: equal % moves look the same size">Log</button>
         </div>
@@ -618,7 +835,7 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
         {intraday.isError ? <>Two-hour bars unavailable. <button type="button" onClick={() => void intraday.refetch()}
           className="text-primary hover:underline">Retry</button></> : "Loading two-hour candles…"}
       </div>}
-      <div className={`flex flex-wrap items-center gap-x-3 px-1 pb-1 font-mono text-[11px] ${waitingForBars ? "invisible" : ""}`}>
+      <div className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 px-1 pb-1 font-mono text-[11px] ${waitingForBars ? "invisible" : ""}`}>
         <span className="text-muted-foreground">{isTwoHour && bars.d[li] ? ET_DATE_TIME.format(new Date(bars.d[li])) + " ET" : bars.d[li]}</span>
         <span>O {fmtP(bars.o[li])} H {fmtP(bars.h[li])} L {fmtP(bars.l[li])} C {fmtP(bars.c[li])}{chg != null && <span className="ms-1" style={{ color: chg >= 0 ? theme.up : theme.down }}>{chg >= 0 ? "+" : ""}{chg.toFixed(2)}%</span>}</span>
         <span className="text-muted-foreground">Vol {Intl.NumberFormat("en-US", { notation: "compact" }).format(bars.v[li])}</span>
@@ -626,27 +843,32 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
         {IND.filter((x) => ind[x.key]).map((x) => <span key={x.key} style={{ color: x.color }}>{x.label} {series[x.key][li] != null ? fmtP(series[x.key][li]!) : "—"}</span>)}
       </div>
 
-      <div ref={wrap} className={`flex min-h-0 flex-1 gap-1 ${waitingForBars ? "invisible" : ""}`}>
-        <div className="flex shrink-0 flex-col gap-0.5 rounded-md border border-border bg-card p-0.5">
-          {TOOLS.map(([k, title, icon]) => <button key={k} title={k === "trend" || k === "ray" || k === "measure" ? title + " · Right-click to cancel" : title} aria-label={title} aria-pressed={tool === k} onClick={() => { setTool(k); setPending(null); if (k !== "measure") setMeas(null); }} className={btn(tool === k)}>{icon}</button>)}
-          <span className="my-0.5 h-px bg-border" />
-          <button title={magnet ? "Magnet on: points snap to the candle's open, high, low or close" : "Magnet off: points go exactly where you click"} aria-label="Magnet" aria-pressed={magnet} onClick={() => setMagnet((v) => !v)} className={btn(magnet)}><Magnet size={14} /></button>
-          <button title="Remove every drawing on this stock" aria-label="Remove every drawing" onClick={() => { if (draws.length) { saveDraws(() => []); setSel(null); } }} className={btn(false)}><Eraser size={14} /></button>
-        </div>
+      <div ref={wrap} className={`flex min-h-0 flex-1 ${waitingForBars ? "invisible" : ""}`}>
         <div className="flex min-w-0 flex-1 flex-col">
           <div ref={paneBox} className="relative min-h-0 flex-1" data-price-plot onContextMenu={onDrawingContextMenu}>
             <div ref={mainEl} className="absolute inset-0" />
-            {markHover && (() => {
-              const m = markers.find((x) => `mk:${x.date}` === markHover.id);
+            <div data-draw-toolbar role="group" aria-label="Drawing tools" className="absolute left-1 top-1 z-[6] flex max-h-[calc(100%-0.5rem)] flex-col items-center gap-0.5 overflow-y-auto rounded-md border border-border bg-card/95 p-0.5 shadow-sm">
+              {TOOLS.map(([k, title, icon]) => <button key={k} title={k === "trend" || k === "ray" || k === "measure" ? title + " · Right-click to cancel" : title} aria-label={title} aria-pressed={tool === k} onClick={() => { setTool(k); setPending(null); if (k !== "measure") setMeas(null); }} className={btn(tool === k)}>{icon}</button>)}
+              <span aria-hidden="true" className="my-0.5 h-px w-4 shrink-0 bg-border" />
+              <button title={magnet ? "Magnet on: points snap to the candle's open, high, low or close" : "Magnet off: points go exactly where you click"} aria-label="Magnet" aria-pressed={magnet} onClick={() => setMagnet((v) => !v)} className={btn(magnet)}><Magnet size={14} /></button>
+              <button title="Remove every drawing on this stock" aria-label="Remove every drawing" onClick={() => { if (draws.length) { saveDraws(() => []); setSel(null); } }} className={btn(false)}><Eraser size={14} /></button>
+            </div>
+            {currentPriceY >= 0 && currentPriceY < paneH && paneW > 0 && <div aria-hidden="true" data-current-price-guide
+              className="pointer-events-none absolute left-0 z-[3] border-t border-dotted"
+              style={{top:Math.round(currentPriceY),width:paneW,borderTopColor:withAlpha(theme.fg,CURRENT_PRICE_LINE_OPACITY)}} />}
+            {markHover && mainEl.current && (hoveredAppearance?.length || (hoveredRatings?.length && !ratingsOpen)) ? (() => {
+              const rect = mainEl.current!.getBoundingClientRect();
+              const anchor = new DOMRect(rect.left + markHover.x - 150,rect.top + markHover.y - 4,0,8);
+              return <CatalystReportHover events={hoveredAppearance ?? hoveredRatings!} anchor={anchor}
+                label={hoveredAppearance ? "Issuer webcast or presentation" : "Analyst rating on price chart"} showDetail={!!hoveredAppearance} />;
+            })() : null}
+            {markHover && !reportsOpen && (() => {
+              const m = hoveredReport;
               if (!m || (!m.summary && !m.title)) return null;
-              const w = 270, left = Math.max(4, Math.min(markHover.x - w / 2, paneW - w - 4)), below = markHover.y < paneH * 0.6;
+              const w = Math.min(340,paneW - 8), left = Math.max(4, Math.min(markHover.x - w / 2, paneW - w - 4)), below = markHover.y < paneH * 0.55;
               return <div role="tooltip" aria-label="Earnings summary" className="pointer-events-none absolute z-[7] rounded-lg border border-border bg-popover px-3 py-2 text-[11.5px] leading-snug text-popover-foreground shadow-xl"
                 style={{ width: w, left, ...(below ? { top: markHover.y + 14 } : { bottom: paneH - markHover.y + 14 }) }}>
-                <p className="font-semibold">{m.summary?.title ?? m.title}</p>
-                {m.summary && <p className="text-[10.5px] text-muted-foreground">{m.summary.when}</p>}
-                {m.summary?.lines.map((l) => <p key={l.label} className="mt-1"><span className="text-muted-foreground">{l.label}: </span>
-                  <span style={l.tone ? { color: l.tone === "up" ? theme.up : theme.down } : undefined}>{l.value}</span></p>)}
-                {m.summary && !m.summary.lines.length && <p className="mt-1 text-muted-foreground">No figures saved for this report.</p>}
+                {reportContent(m)}
               </div>;
             })()}
             {shownFuture.length > 0 && paneH > 0 && <svg className="absolute left-0 top-0 z-[4]" aria-label="Upcoming events" width={paneW} height={paneH} style={{ pointerEvents: "none" }}>
@@ -715,28 +937,30 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
             </svg>
           </div>
           {hasTimeline && <section data-chart-events aria-label="Catalyst timeline"
-            className="relative shrink-0 overflow-hidden border-y border-border/70 bg-card/40" style={{ height:TIMELINE_HEIGHT }}>
+            className="relative shrink-0 overflow-hidden border-y border-border/70 bg-card/40" style={{ height:noteLabels.length ? TIMELINE_HEIGHT : 22 }}>
             <svg aria-hidden="true" className="pointer-events-none absolute inset-0" width={paneW} height={58}>
-              <line x1={0} x2={paneW} y1={7} y2={7} stroke="currentColor" className="text-border" />
+              <line x1={0} x2={paneW} y1={10} y2={10} stroke="currentColor" className="text-border" />
               {noteLabels.map(({index,events,x,left}) => <g key={index} data-session={bars.d[index]}>
-                <path d={`M ${x} 0 V 7 L ${Math.min(left + labelWidth - 9, Math.max(left + 9, x))} 14`}
+                <path d={`M ${x} 10 V 14 L ${Math.min(left + labelWidth - 9, Math.max(left + 9, x))} 23`}
                   fill="none" stroke={events[0].color} strokeOpacity={activeIndex === index ? 1 : 0.65} />
-                <circle cx={x} cy={7} r={activeIndex === index ? 3.5 : 2.5} fill={events[0].color} />
               </g>)}
             </svg>
+            {ticks.map(({x,indices,events}) => <button key={indices[0]} type="button"
+              className="absolute top-1 z-[2] flex h-3 w-3 -translate-x-1/2 items-center justify-center rounded focus-visible:ring-2 focus-visible:ring-primary"
+              style={{left:Math.max(7,Math.min(paneW - 7,x))}}
+              aria-label={events.length === 1 ? events[0].date + " · " + events[0].title : events.length + " events near " + events[0].date}
+              title={events.map(event => event.date + " · " + event.title).join("\n")}
+              onClick={() => { setHighlightedNote(null); setReportAnchor(null); setNotesOpen(indices); }}>
+              <span aria-hidden className="rounded-full" style={{background:events[0].color,width:events.length > 1 ? 8 : 5,height:events.length > 1 ? 8 : 5}} />
+            </button>)}
             {showUpcoming && upcoming && <span role="img" aria-label={`Scheduled earnings marker, ${upcoming.date}, ${upcoming.timing}`}
-              title={`Earnings · ${NOTE_DATE.format(new Date(upcoming.date))} · ${upcoming.timing}`}
+              title={upcomingDescription}
               className="absolute top-px z-[1] grid h-3.5 w-3.5 -translate-x-1/2 place-items-center rounded-sm bg-amber-300 text-[9px] font-bold leading-none text-amber-950"
               style={{left:Math.min(paneW - 7, Math.max(7, scheduledX))}}>E</span>}
-            {noteLabels.length === 0 && <div className="px-2 pt-5 text-xs text-muted-foreground">
-              No past catalysts in this view
-              {noteAnchors.length > 0 && <button type="button" className="ms-2 text-primary hover:underline"
-                onClick={() => setNotesOpen("all")}>All chart events</button>}
-            </div>}
             {noteLabels.map(({index,events,left,grouped,extra}) => <button key={index} type="button"
-              className={`absolute top-[14px] flex h-[43px] flex-col justify-center rounded border border-border bg-card px-2 text-start hover:bg-accent focus-visible:outline focus-visible:outline-primary ${activeIndex === index ? "bg-accent" : ""}`}
+              className={`absolute top-[23px] flex h-[43px] flex-col justify-center rounded border border-border bg-card px-2 text-start hover:bg-accent focus-visible:outline focus-visible:outline-primary ${activeIndex === index ? "bg-accent" : ""}`}
               style={{ left,width:labelWidth,borderLeftColor:events[0].color }}
-              aria-label={`${events[0].kind} on ${events[0].date}. ${events[0].title}${extra ? `. ${extra} more events nearby` : ""}`}
+              aria-label={`${catalystLabel(events[0])} on ${events[0].date}. ${events[0].title}${extra ? `. ${extra} more events nearby` : ""}`}
               aria-expanded={Array.isArray(notesOpen) && notesOpen[0] === index}
               onClick={() => setNotesOpen(Array.isArray(notesOpen) && notesOpen[0] === index ? null : grouped)}
               onPointerEnter={event => { setHighlightedNote(index); setReportAnchor(event.currentTarget.getBoundingClientRect()); }}
@@ -745,13 +969,13 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
               onBlur={() => { setHighlightedNote(null); setReportAnchor(null); }}>
               <span className="flex w-full items-center gap-1 text-[10px] leading-3">
                 <span className="shrink-0 font-semibold tabular-nums" style={{ color:events[0].color }}>{NOTE_DATE.format(new Date(events[0].date))}</span>
-                <span className="truncate text-muted-foreground">{events[0].kind}</span>
+                <span className="truncate text-muted-foreground">{catalystLabel(events[0])}</span>
                 {extra > 0 && <span className="ms-auto shrink-0 rounded bg-muted px-1 font-semibold">+{extra}</span>}
               </span>
               <span className="line-clamp-2 text-[11px] font-medium leading-[12px]">{timelineHeadline(events[0])}</span>
             </button>)}
             {highlightedNote != null && reportAnchor && activeEvent && activeX >= 0 && activeX < paneW && notesOpen == null &&
-              <CatalystReportHover event={activeEvent} anchor={reportAnchor} />}
+              <CatalystReportHover events={[activeEvent]} anchor={reportAnchor} />}
           </section>}
           {canShowRs && <ChartPaneResize label="Resize RS line vs SPY" axis="y" direction={-1}
             size={rsHeight} min={48} max={rsMax} onResize={setRsSize} onCommit={saveRsSize} />}
@@ -762,22 +986,37 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
           {notesOpen != null && <section data-chart-events aria-label="Chart catalyst details"
             className="mt-1 max-h-[min(24%,10rem)] shrink-0 overflow-y-auto rounded-md border border-border bg-card px-3 pb-2 text-xs">
             <div className="sticky top-0 flex items-center justify-between gap-2 bg-card py-1">
-              <h3 className="text-sm font-semibold">{notesOpen === "all" ? "Chart events" : notesOpen.length === 1 ? `Events on the ${isTwoHour ? ET_DATE_TIME.format(new Date(bars.d[notesOpen[0]])) + " ET" : bars.d[notesOpen[0]]} candle` : "Nearby chart events"}</h3>
+              <h3 className="text-sm font-semibold">{notesOpen === "all" ? analystOnly ? "Analyst ratings" : "Chart events" : notesOpen.length === 1 ? `Events on the ${isTwoHour ? ET_DATE_TIME.format(new Date(bars.d[notesOpen[0]])) + " ET" : bars.d[notesOpen[0]]} candle` : "Nearby chart events"}</h3>
               <div className="flex shrink-0 items-center gap-1">
                 {notesOpen !== "all" && <button type="button" onClick={() => setNotesOpen("all")}
-                  className="rounded px-1.5 py-1 text-[11px] text-primary hover:bg-accent">All chart events</button>}
+                  className="rounded px-1.5 py-1 text-[11px] text-primary hover:bg-accent">{analystOnly ? "All analyst ratings" : "All chart events"}</button>}
                 <button type="button" aria-label="Close chart events" onClick={() => setNotesOpen(null)} className="rounded p-1 hover:bg-accent"><X size={14} /></button>
               </div>
             </div>
+            {notesOpen === "all" && <div className="flex flex-wrap gap-2 border-t border-border py-2">
+              <input aria-label="Search chart events" placeholder="Search events" value={eventSearch} onChange={event => setEventSearch(event.target.value)}
+                className="min-w-0 grow rounded border border-border bg-background px-2 py-1" />
+              {!analystOnly && <select aria-label="Filter chart events by type" value={eventKind} onChange={event => setEventKind(event.target.value)}
+                className="max-w-48 rounded border border-border bg-background px-2 py-1">
+                <option value="">All types</option>{eventKinds.map(kind => <option key={kind}>{kind}</option>)}
+              </select>}
+            </div>}
             {noteDetails.length ? noteDetails.flatMap(({index,events}) => events.map(event =>
               <article key={JSON.stringify([event.date,event.kind,event.title])} className="space-y-1 border-t border-border py-2">
-                <p className="text-[11px]"><b style={{ color:event.color }}>{event.kind}</b> · {event.source.startsWith("SEC ") ? "Filed " : event.source === "Earnings data" ? "Reported " : "Published "}{event.date}{event.timing ? ` · ${event.timing}` : ""}</p>
-                <p className="leading-snug">{event.title}</p>
+                <p className="text-[11px]"><b style={{ color:event.color }}>{catalystLabel(event)}</b> · {event.source.startsWith("SEC ") ? "Filed " : event.source === "Earnings data" ? "Reported " : "Published "}{event.date}{event.timing ? ` · ${event.timing}` : ""}</p>
+                <p className="break-words leading-snug">{event.title}</p>
+                <CatalystPriceTarget event={event} />
                 {event.detail && event.detail !== event.title && <p className="text-muted-foreground">{event.detail}</p>}
-                {interval === "D" && bars.d[index] !== event.date && <p className="text-muted-foreground">Shown on the next trading candle · {bars.d[index]}</p>}
+                {typeof index === "number" && interval === "D" && bars.d[index] !== event.date && <p className="text-muted-foreground">Shown on the next trading candle · {bars.d[index]}</p>}
                 {event.url ? <a href={event.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">{event.source}<ExternalLink size={10} /></a>
                   : <p className="text-muted-foreground">{event.source}</p>}
-              </article>)) : <p className="py-2 text-muted-foreground">No dated catalysts available for the saved candles.</p>}
+                {notesOpen === "all" && typeof index === "number" && <button type="button"
+                  className="ml-3 text-primary hover:underline" onClick={() => focusCandle(index)}>Show candle</button>}
+                {event.related?.map(report => <p key={JSON.stringify([report.kind,report.title,report.url])} className="text-muted-foreground">
+                  {report.kind !== event.kind && <b>{report.kind} · </b>}
+                  {report.url && report.url !== event.url ? <a href={report.url} target="_blank" rel="noreferrer" className="text-primary hover:underline" title={report.source}>{report.title}</a> : report.title}
+                </p>)}
+              </article>)) : <p className="py-2 text-muted-foreground">No events match this view.</p>}
           </section>}
           <p className="pt-0.5 text-end text-[9.5px] text-muted-foreground">Chart engine: <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer" className="hover:underline">TradingView Lightweight Charts™</a></p>
         </div>
