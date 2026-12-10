@@ -87,13 +87,23 @@ export type BulkCatalystStatus = {
   status: "idle" | "running" | "complete" | "paused";
   percent?: number; pages?: number; matches?: number; articles?: number;
   through?: string; message?: string | null; hasIndex?: boolean;
+  /** the saved index covers the whole six months with today's headline rules */
+  fullWindow?: boolean; indexFrom?: string | null;
 };
 
-export async function bulkCatalystStatus(start = false): Promise<BulkCatalystStatus> {
-  const { data,error } = await supabase.functions.invoke("portfolio-live",{
-    body:{ action:start ? "chart-bulk-news-start" : "chart-bulk-news-status" },
-  });
+/** status: read; start: start or resume; tick: do the next step now (the open app drives the job too); pause: stop for now */
+export async function bulkCatalystStatus(start: boolean | "tick" | "pause" = false): Promise<BulkCatalystStatus> {
+  const action = start === "tick" ? "chart-bulk-news-tick" : start === "pause" ? "chart-bulk-news-pause" : start ? "chart-bulk-news-start" : "chart-bulk-news-status";
+  const { data,error } = await supabase.functions.invoke("portfolio-live",{ body:{ action } });
   if (error || !data?.status || data.error) throw new Error(data?.error ?? "Could not reach the bulk news job.");
+  return data;
+}
+
+export type StockBackfill = { status: "idle" | "running" | "complete"; percent?: number; pages?: number; articles?: number; matches?: number; message?: string | null; error?: string };
+/** One stock's six months of Massive news into the same index (step = fetch the next pages). */
+export async function stockNewsBackfill(symbol: string, step: boolean): Promise<StockBackfill> {
+  const { data,error } = await supabase.functions.invoke("portfolio-live",{ body:{ action:step ? "chart-bulk-news-stock" : "chart-bulk-news-stock-status", symbol } });
+  if (error || !data?.status) throw new Error(data?.error ?? "Could not reach the news backfill.");
   return data;
 }
 

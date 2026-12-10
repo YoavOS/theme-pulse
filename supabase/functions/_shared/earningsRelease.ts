@@ -113,9 +113,10 @@ export function parseReleaseQuarter(html: string, asOf: string | null, filed: st
       const ocf = find(/^net cash (?:provided by|used in|provided by \(used in\)|used in \(provided by\)) operating activities$/i)?.[0];
       const property = find(/^(?:purchases? of|additions? to|payments to acquire) property,? plant(?:,? and| &) equipment$/i)?.[0];
       const sbc = find(/^(?:share|stock)[- ]based compensation(?: expense)?$/i)?.[0];
-      if (ocf !== undefined || property !== undefined || sbc !== undefined) {
+      if (ocf != null || property != null || sbc != null) {
         const series = cashFlows.get(end) ?? [];
-        series.push({ocf, capex:property === undefined ? undefined : Math.abs(property), sbc});
+        // a missing capex stays missing (not 0)
+        series.push({ocf:ocf ?? undefined, capex:property == null ? undefined : Math.abs(property), sbc:sbc ?? undefined});
         cashFlows.set(end, series);
       }
       continue;

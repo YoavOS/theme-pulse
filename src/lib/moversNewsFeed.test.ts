@@ -18,3 +18,20 @@ describe("news feed ratings", () => {
     expect(feedId("Stocks rally as Fed holds - Reuters")).toBe(feedId("Stocks rally as Fed holds"));
   });
 });
+
+import { isOpinionHeadline } from "../../supabase/functions/_shared/moversNewsFeed";
+describe("opinion pieces are neutral", () => {
+  it.each([
+    ["We're making two buys into Thursday's ugly tape — an AI name and a self-help stock", "CNBC"],
+    ["Why Nvidia Stock's Jensen Huang Rally Has Faded", "Barron's"],
+    ["The Dogs of the Dow Are Crushing the S&P 500 This Year. Can They Do It Again", "Motley Fool"],
+    ["3 Stocks to Buy Before 2027", "InvestorPlace"],
+    ["Palantir Stock Is Overvalued. Here's What Comes Next", "Motley Fool"],
+  ])("%s", (title, source) => expect(isOpinionHeadline(title, source)).toBe(true));
+  it.each([
+    ["Costco reports Q1 results: sales beat, margins slip", "CNBC"],
+    ["Morgan Stanley upgrades Snowflake to overweight", "Barron's"],
+    ["Oracle agrees to buy Acme for $5 billion", "Zacks"],
+    ["Wall St tumbles almost 3% as AI fears jolt tech", "Reuters"],
+  ])("news: %s", (title, source) => expect(isOpinionHeadline(title, source)).toBe(false));
+});

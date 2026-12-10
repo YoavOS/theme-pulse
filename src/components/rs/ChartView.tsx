@@ -28,7 +28,7 @@ import { readLiveWatchlist } from "@/hooks/useLiveSnapshot";
 import { hlWindowDays, type HlStock, type HlWindow } from "./HighsLowsPanel";
 import { EarningsCompanyLogo } from "@/components/earnings/EarningsCompanyLogo";
 import ChartEarnings from "./ChartEarnings";
-import { CHART_CATALYST_SCANNER_VERSION, appearanceCatalyst, bulkCatalystNews, bulkCatalystStatus, chartIssuerAppearances, readCatalystHistory, scanCatalystHistory, scanRecentCatalystNews, type CatalystHistory } from "@/lib/chartCatalystHistory";
+import { CHART_CATALYST_SCANNER_VERSION, appearanceCatalyst, bulkCatalystNews, bulkCatalystStatus, chartIssuerAppearances, readCatalystHistory, scanCatalystHistory, scanRecentCatalystNews, stockNewsBackfill, type BulkCatalystStatus, type CatalystHistory, type StockBackfill } from "@/lib/chartCatalystHistory";
 import { isTradingDay, nextTradingDay, nyNow, prevTradingDay } from "../../../supabase/functions/_shared/usMarketDates";
 import { CHART } from "@/components/lens/QuarterlyChart";
 import { backedLeaders, signalsBySymbol, type SmartLists } from "@/lib/smartMoney";
@@ -138,8 +138,11 @@ export default function ChartView({ stocks, overallRs, nhDays, highLowStocks, hi
   const [detailsVisible,setDetailsVisible] = useState(() => store.raw("cv-details-visible",window.innerWidth >= 1280));
   const queryClient = useQueryClient();
   const bulkKey = ["chart-bulk-news-status"];
-  const bulkJob = useQuery({ queryKey:bulkKey, queryFn:() => bulkCatalystStatus(), staleTime:10_000,
-    refetchInterval:query => query.state.data?.status === "running" ? 10_000 : false });
+  // while the market scan runs, the open chart view also moves it forward (one step every 20 s; steps hold a lease,
+  // so this and the PC's per-minute job never fetch the same page twice)
+  const bulkJob = useQuery({ queryKey:bulkKey, queryFn:({ queryKey }) => bulkCatalystStatus(queryClient.getQueryData<BulkCatalystStatus>(queryKey)?.status === "running" ? "tick" : false),
+    staleTime:10_000, refetchInterval:query => query.state.data?.status === "running" ? 20_000 : false, refetchIntervalInBackground:true });
+  const pauseBulk = useMutation({ mutationFn:() => bulkCatalystStatus("pause"), onSuccess:data => queryClient.setQueryData(bulkKey,data) });
   const startBulk = useMutation({ mutationFn:() => bulkCatalystStatus(true),
     onSuccess:data => queryClient.setQueryData(bulkKey,data) });
   const bulk = bulkJob.data;
@@ -520,15 +523,16 @@ export default function ChartView({ stocks, overallRs, nhDays, highLowStocks, hi
         </button>}
         <button type="button" onClick={openMarks} aria-pressed={markedOnly}
           className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-accent aria-pressed:border-amber-500/40 aria-pressed:text-amber-300"><Star size={12} />Marked stocks <span className="tabular-nums text-muted-foreground">{marks.length}</span></button>
-        <button type="button" disabled={startBulk.isPending || bulk?.status === "running"} onClick={() => startBulk.mutate()}
+        <button type="button" disabled={startBulk.isPending || pauseBulk.isPending} onClick={() => (bulk?.status === "running" ? pauseBulk.mutate() : startBulk.mutate())}
           title={[bulk?.message, bulk?.pages ? (bulk.matches?.toLocaleString() ?? 0) + " candidate headlines · " + (bulk.articles?.toLocaleString() ?? 0) + " articles checked" : null,
-            "Scan Massive headlines across the market. The first six-month index takes about 30 minutes."].filter(Boolean).join("\n")}
+            bulk?.status === "running" ? "Click to pause." : bulk?.status === "complete" && !bulk.fullWindow ? "The saved index covers only part of the six months (or older headline rules): this runs the full six months." : null,
+            "Scan Massive headlines across the market. The six-month index takes about 40 minutes; it keeps going while this page is open, and every minute on the PC after the next app start."].filter(Boolean).join("\n")}
           className="inline-flex items-center gap-1.5 rounded-md border border-primary/40 px-2 py-1 text-xs text-primary hover:bg-primary/10 disabled:opacity-70">
           {bulk?.status === "running" || startBulk.isPending ? <Loader2 size={13} className="animate-spin" /> : <Database size={13} />}
           {startBulk.isPending ? "Starting…"
             : bulk?.status === "running" ? `Market scan · ${bulk.percent ?? 0}%`
             : bulk?.status === "paused" ? "Resume catalyst backfill"
-            : bulk?.status === "complete" ? "Refresh 6-month catalysts" : "Backfill 6 months"}
+            : bulk?.status === "complete" && bulk.fullWindow ? "Refresh 6-month catalysts" : "Backfill 6 months"}
         </button>
         <div className="ms-auto flex items-center gap-1">
           <button type="button" aria-pressed={listWidth > 0} onClick={() => { if (listSize === 0) setListSize(null); setListVisible(!listWidth); }}
@@ -717,7 +721,7 @@ function ListPicker({ source, activeLabel, activeSaved, savedName, side, docked,
   const ownSources = sourceItems.filter(item => item.group === "Mine");
   const scanSources = sourceItems.filter(item => item.group === "Scans");
   const smartSources = sourceItems.filter(item => item.group === "Smart money");
-  const scanLists = [
+  const scanLists: { id: string; name: string; symbols: string[]; ema?: ChartListRecipe }[] = [
     ...(lastEma ? [{...lastEma,id:"scan:ema"}] : []),
     ...highsLows,
     {id:"scan:live",name:"Live Execution Watchlist",symbols:liveWatchlist},
@@ -752,7 +756,7 @@ function ListPicker({ source, activeLabel, activeSaved, savedName, side, docked,
     remove:() => onDeleteSetup(setup.name),
   });
   const scanChoice = (item: (typeof scanLists)[number]): ListChoice => {
-    const ema = "ema" in item ? item.ema : undefined;
+    const ema = item.ema;
     const open = () => openList(item.name,[{ name:"",symbols:item.symbols }],ema);
     return { id:item.id, label:item.name, disabled:!item.symbols.length,
       open, favoriteOpen:ema ? () => {
@@ -977,7 +981,27 @@ function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkInd
   const autoAttempts = useRef(0);
   const [tab, setTab] = useState<"story" | "earnings" | "news">(() => store.raw("cv-tab", "story"));
   const bulkNews = useQuery({ queryKey:["chart-bulk-news-symbol",symbol], queryFn:() => bulkCatalystNews(symbol),
-    enabled:bulkIndexed, staleTime:60_000 });
+    enabled:true, staleTime:60_000 }); // per-stock backfills fill the same index even when the market scan hasn't run
+  // ---- this stock's six months of Massive news, on demand ----
+  const [stockFill,setStockFill] = useState<StockBackfill | null>(null);
+  const [stockFilling,setStockFilling] = useState(false);
+  const queryClientPane = useQueryClient();
+  useEffect(() => { let live = true; setStockFill(null);
+    void stockNewsBackfill(symbol,false).then(s => { if (live) setStockFill(s); }).catch(() => {});
+    return () => { live = false; }; }, [symbol]);
+  const fillStock = useCallback(async () => {
+    setStockFilling(true);
+    try {
+      for (let i = 0; i < 12; i++) {
+        const s = await stockNewsBackfill(symbol,true);
+        setStockFill(s);
+        if (s.error || s.status === "complete") break;
+        // waiting for the allowance or a failed page: try again shortly (5 calls a minute on the free plan)
+        await new Promise(res => setTimeout(res, s.message ? 15_000 : 1_000));
+      }
+    } catch (e) { setStockFill(o => ({ ...(o ?? { status:"idle" }), error:e instanceof Error ? e.message : String(e) })); }
+    finally { setStockFilling(false); void queryClientPane.invalidateQueries({ queryKey:["chart-bulk-news-symbol",symbol] }); }
+  }, [symbol,queryClientPane]);
   const filings = useChartFilings(symbol,state === "ready",tab === "story");
   const company = row.company ?? quote?.name ?? null;
   const liveBars = useMemo(() => withLiveCandle(bars, quote), [bars, quote]);
@@ -1132,12 +1156,19 @@ function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkInd
   }, [earn,today,summaries,catalysts,bars]);
   // ---- upcoming events: the company's own words in loaded news and filings, a web search, and the IPO lock-up ----
   const [webUpcoming, setWebUpcoming] = useState<FutureEvent[] | null>(null);
+  const [searchNote, setSearchNote] = useState<string | null>(null);
   useEffect(() => {
-    setWebUpcoming(null);
+    setWebUpcoming(null); setSearchNote(null);
     let live = true;
     const h = window.setTimeout(() => {
       void supabase.functions.invoke("portfolio-live", { body: { action: "chart-upcoming", symbol, company: row.company ?? null } })
-        .then(({ data }) => { if (live) setWebUpcoming(Array.isArray(data?.events) ? data.events : []); }).catch(() => { if (live) setWebUpcoming([]); });
+        .then(({ data }) => {
+          if (!live) return;
+          setWebUpcoming(Array.isArray(data?.events) ? data.events : []);
+          const until = typeof data?.searchUntil === "number" ? new Date(data.searchUntil).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" }) : null;
+          setSearchNote(data?.search === "unavailable" ? `Web search unavailable today: the free daily allowance is used up${until ? ` (it resets at ${until} ET)` : ""}. Showing dates from the news and filings only.`
+            : data?.search === "failed" ? "The web search didn't answer this time. Showing dates from the news and filings only." : null);
+        }).catch(() => { if (live) setWebUpcoming([]); });
     }, 2500); // only once the list rests on the stock
     return () => { live = false; window.clearTimeout(h); };
   }, [symbol]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1199,6 +1230,16 @@ function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkInd
                       {scanning ? "Scanning news…" : "Find past catalysts"}
                     </button>
                   </div>
+                  <div className="space-y-1 border-t border-border/60 pt-2">
+                    <button type="button" className={action} disabled={stockFilling} onClick={() => void fillStock()}
+                      title={"Read every Massive headline about " + symbol + " from the last six months into the market news index (the same as the market-wide backfill, for this stock only)."}>
+                      {stockFilling ? <><Loader2 size={12} className="animate-spin" />Backfilling {stockFill?.percent ?? 0}%</> : "Backfill 6 months · " + symbol}
+                    </button>
+                    <p role="status" className={stockFill?.error ? "text-destructive" : "text-muted-foreground"}>
+                      {stockFill?.error ?? (stockFill?.status === "complete" ? `Done: ${stockFill.articles ?? 0} articles read, ${stockFill.matches ?? 0} kept as possible catalysts.`
+                        : stockFill?.message ?? (stockFill?.status === "running" ? `Part done (${stockFill.percent ?? 0}%). Press again to continue.` : "Not back-filled yet."))}
+                    </p>
+                  </div>
                   {latestMove && !recentCatalystFound && <p role="status" className="rounded border border-primary/20 bg-primary/5 p-2 text-muted-foreground">
                     {recentNews.isFetching || recentDay == null ? "Checking recent news for the sharp price move…"
                       : recentNews.isError || recentNews.data?.partial ? "Recent news coverage is incomplete for the sharp move on " + latestMove + "."
@@ -1251,7 +1292,7 @@ function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkInd
           {tab === "earnings" && (
             <div className="space-y-2 text-[12.5px]">
               {plan ? <p>Next report <b>{plan.date}</b>, {bellText(plan.bell)} — {plan.sessionsLeft <= 0 ? "already in the price" : `${plan.sessionsLeft} session${plan.sessionsLeft === 1 ? "" : "s"} away`}.</p> : <p className="text-muted-foreground">{news === null ? "Loading…" : "No upcoming report date yet."}</p>}
-              {future.length > 0 && <UpcomingList events={future} loading={false} />}
+              <UpcomingList events={future} loading={webUpcoming === null} note={searchNote} />
               <ChartEarnings symbol={symbol} bars={liveBars ?? bars} />
             </div>
           )}

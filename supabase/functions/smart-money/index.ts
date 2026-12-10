@@ -138,8 +138,24 @@ async function describeIssuerFilings(rows: FilingEvent[], documents: Map<string,
   return rows;
 }
 
+// Companies that moved their legal home get a new SEC registration (CIK); their earlier filings stay under the old one.
+// Known moves, plus every ticker → CIK change seen from now on (saved in smart_lists "sec-cik-history:all").
+const PREDECESSOR_CIKS: Record<string, number[]> = { NVGS: [1581804] }; // Navigator Holdings → Navigator Gas plc (England), Dec 2026
+const CIK_HISTORY_KEY = "sec-cik-history:all";
+async function earlierCiks(db: SupabaseClient, symbol: string, cik: number | null): Promise<number[]> {
+  const { data } = await db.from("smart_lists").select("data").eq("key",CIK_HISTORY_KEY).maybeSingle();
+  const seen: Record<string, number[]> = (data?.data as Record<string, number[]> | null) ?? {};
+  const list = [...new Set([...(PREDECESSOR_CIKS[symbol] ?? []), ...(seen[symbol] ?? [])])];
+  if (cik != null && !(seen[symbol] ?? []).includes(cik)) {
+    // remember this ticker's current registration; a later change to it makes this one a predecessor
+    seen[symbol] = [...(seen[symbol] ?? []), cik].slice(-5);
+    await db.from("smart_lists").upsert({key:CIK_HISTORY_KEY,data:seen,as_of:nyNow().date,fetched_at:new Date().toISOString()},{onConflict:"key"});
+  }
+  return list.filter(x => x !== cik);
+}
+
 async function filingHistory(db: SupabaseClient, symbol: string, days: number) {
-  const key = `chart-filing-history:v11:${symbol}:${days}`;
+  const key = `chart-filing-history:v12:${symbol}:${days}`;
   const { data:saved } = await db.from("smart_lists").select("data,fetched_at").eq("key",key).maybeSingle();
   const to = nyNow().date, from = new Date(Date.parse(to) - (days - 1) * D).toISOString().slice(0,10);
   if (saved?.data?.to === to && Date.now() - Date.parse(saved.fetched_at) < (saved.data.limited ? H : D)) return saved.data;
@@ -167,6 +183,20 @@ async function filingHistory(db: SupabaseClient, symbol: string, days: number) {
         covered = true;
       }
     } else await response?.body?.cancel().catch(() => {});
+  }
+  // filings made under the company's earlier registration (same ticker, old CIK)
+  for (const old of await earlierCiks(db,symbol,cik).catch(() => [])) {
+    const response = await fetch(`https://data.sec.gov/submissions/CIK${String(old).padStart(10,"0")}.json`,{
+      headers:{"User-Agent":SEC_UA},signal:AbortSignal.timeout(4_000),
+    }).catch(() => null);
+    if (!response?.ok) { await response?.body?.cancel().catch(() => {}); continue; }
+    const data = await response.json().catch(() => null);
+    if (!data?.filings?.recent || Number(data.cik) !== old) continue;
+    const earlier = submissionEvents(old,data.filings.recent,to,days,250).filter(event => event.date >= from);
+    const known = new Set(rows.map(row => filingIdentity(row.url)).filter(Boolean));
+    for (const row of earlier) if (row.url) documents.set(filingIdentity(row.url)!,row.url);
+    rows.push(...earlier.filter(event => !known.has(filingIdentity(event.url))));
+    covered = true;
   }
   if (!covered && saved) return { ...saved.data,stale:true,limited:true };
   if (Array.isArray(saved?.data?.rows)) {

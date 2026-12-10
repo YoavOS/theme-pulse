@@ -36,3 +36,15 @@ export function applyRatings(batch: FeedItem[], raw: unknown): FeedItem[] {
     return { ...item, sentiment, type, tickers, affects, why };
   });
 }
+
+/** Opinion, explainers, lists and "what someone is buying" columns: no news event, so neutral. */
+const OPINION_START = /^(?:why|how|what|should|is it|is now|here'?s|here are|\d+ (?:top |best |cheap |great )?(?:stocks?|reasons|things|ways)|the (?:best|top) \d*|top \d+|billionaire|could|can |will |forget|buy|sell|this (?:is|stock))\b/i;
+const OPINION_ANY = /\?|\b(?:stocks? to (?:buy|watch|own|avoid)|we'?re (?:making|buying|selling)|i'?m (?:buying|selling)|my (?:top|favorite)|(?:still )?a (?:buy|sell)\b|(?:buy|sell) (?:now|today|before)|price prediction|fair value|undervalued|overvalued|explained|what investors? (?:need|should)|in focus|narrative|valuation|dogs of the dow)\b/i;
+const OPINION_SOURCE = /\b(?:motley fool|fool\.com|24\/7 wall st|investorplace|zacks|simply wall st|seeking alpha|gurufocus|benzinga pro insights|tipranks)\b/i;
+/** Hard news even from an opinion-heavy source: results, deals, FDA, guidance, analyst actions. */
+const EVENT = /\b(?:reports?|posts?|beats?|misses?|acquir\w*|merger|to buy|agrees?|fda|approv\w*|guidance|outlook|upgrad\w*|downgrad\w*|initiat\w*|files?|sues?|settles?|announces?|launch\w*|raises?|cuts?|lowers?)\b/i;
+export function isOpinionHeadline(title: string, source: string | null): boolean {
+  const t = title.replace(/ - [^-]{2,40}$/, "").trim();
+  if (OPINION_START.test(t) || OPINION_ANY.test(t)) return true;
+  return !!source && OPINION_SOURCE.test(source) && !EVENT.test(t);
+}

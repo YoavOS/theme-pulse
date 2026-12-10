@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Loader2, RefreshCw } from "lucide-react";
 import { moveBox } from "@/lib/moveTint";
+import { openStockSheet } from "@/lib/chart";
+import { EarningsCompanyLogo } from "@/components/earnings/EarningsCompanyLogo";
 
 /**
  * Slim market-context strip for the bottom of the dashboard: how many S&P 500
@@ -16,9 +18,10 @@ const INDEXES = [
   { key: "QQQ", label: "Nasdaq 100" },
 ] as const;
 
-export interface Breadth { indexPct: number | null; up: number; down: number; known: number; total?: number; session?: string; at: number }
+export interface Member { symbol: string; name: string | null; pct: number | null }
+export interface Breadth { indexPct: number | null; up: number; down: number; known: number; total?: number; session?: string; at: number; members?: Member[] }
 
-const CACHE_KEY = "index_breadth_v2";
+const CACHE_KEY = "index_breadth_v3";
 const ttlFor = (tf: Tf) => (tf === "today" ? 5 * 60_000 : 60 * 60_000);
 
 function readCache(): Record<string, Breadth> {
@@ -56,6 +59,8 @@ async function loadOnce(index: string, tf: Tf): Promise<Breadth | null> {
     known: Number(b.known ?? (Number(b.advancers) || 0) + (Number(b.decliners) || 0)),
     total: typeof b.total === "number" ? b.total : undefined,
     session: typeof b.session === "string" ? b.session : undefined,
+    members: Array.isArray(b.members) ? b.members.flatMap((m: unknown) => Array.isArray(m) && typeof m[0] === "string"
+      ? [{ symbol: m[0], name: typeof m[1] === "string" ? m[1] : null, pct: typeof m[2] === "number" ? m[2] : null }] : []) : undefined,
     at: Date.now(),
   };
 }
@@ -107,6 +112,9 @@ export default function IndexBreadthStrip({ timeframe }: { timeframe: string }) 
   // Clicking refresh after the close returns the same (final) numbers, so say when we last checked.
   const [checkedAt, setCheckedAt] = useState<number | null>(null);
   const at = Math.max(checkedAt ?? 0, ...Object.values(data).map(b => b?.at ?? 0));
+  // clicking "Gainers" or "Losers" opens the list of those members under the bars
+  const [open, setOpen] = useState<{ key: string; side: "up" | "down" } | null>(null);
+  const toggle = (key: string, side: "up" | "down") => setOpen(o => (o?.key === key && o.side === side ? null : { key, side }));
 
   if (!tf) return null;
   const session = data.SPY?.session ?? data.QQQ?.session;
@@ -131,13 +139,15 @@ export default function IndexBreadthStrip({ timeframe }: { timeframe: string }) 
         </button>
       </div>
       <div className="grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2 [&>*]:min-w-0">
-        {INDEXES.map(({ key, label }) => <IndexBar key={key} label={label} b={data[key]} loading={loading && data[key] === undefined} />)}
+        {INDEXES.map(({ key, label }) => <IndexBar key={key} label={label} b={data[key]} loading={loading && data[key] === undefined}
+          open={open?.key === key ? open.side : null} onOpen={side => toggle(key, side)} />)}
       </div>
+      {open && data[open.key] && <MemberList label={INDEXES.find(i => i.key === open.key)!.label} side={open.side} b={data[open.key]!} tf={tf} onClose={() => setOpen(null)} />}
     </section>
   );
 }
 
-function IndexBar({ label, b, loading }: { label: string; b: Breadth | null | undefined; loading: boolean }) {
+function IndexBar({ label, b, loading, open, onOpen }: { label: string; b: Breadth | null | undefined; loading: boolean; open: "up" | "down" | null; onOpen: (side: "up" | "down") => void }) {
   const total = b ? b.up + b.down : 0;
   const upShare = total ? b!.up / total : 0.5;
   const pct = b?.indexPct;
@@ -156,8 +166,10 @@ function IndexBar({ label, b, loading }: { label: string; b: Breadth | null | un
       {b && total > 0 ? (
         <>
           <div className="flex justify-between font-mono text-[11.5px] tabular-nums">
-            <span className="text-gain-medium">Gainers {b.up}</span>
-            <span className="text-loss-medium">Losers {b.down}</span>
+            <button type="button" onClick={() => onOpen("up")} aria-expanded={open === "up"} title="Show the gainers"
+              className={`rounded px-1 -mx-1 text-gain-medium hover:bg-gain-medium/10 ${open === "up" ? "bg-gain-medium/15 underline underline-offset-2" : ""}`}>Gainers {b.up} {open === "up" ? "▴" : "▾"}</button>
+            <button type="button" onClick={() => onOpen("down")} aria-expanded={open === "down"} title="Show the losers"
+              className={`rounded px-1 -mx-1 text-loss-medium hover:bg-loss-medium/10 ${open === "down" ? "bg-loss-medium/15 underline underline-offset-2" : ""}`}>{open === "down" ? "▴" : "▾"} Losers {b.down}</button>
           </div>
           <div className="mt-1 flex h-1.5 gap-1" role="img" aria-label={`${b.up} gainers, ${b.down} losers`}>
             <span className="rounded-full bg-gain-medium" style={{ width: `${upShare * 100}%` }} />
@@ -169,6 +181,33 @@ function IndexBar({ label, b, loading }: { label: string; b: Breadth | null | un
           {loading || b === undefined ? "Loading…" : "Not available right now"}
         </div>
       )}
+    </div>
+  );
+}
+
+/** The members behind "Gainers N" / "Losers N": logo, ticker, name and move, biggest first. Click a row for the stock panel. */
+function MemberList({ label, side, b, tf, onClose }: { label: string; side: "up" | "down"; b: Breadth; tf: Tf; onClose: () => void }) {
+  const rows = (b.members ?? []).filter(m => m.pct != null && (side === "up" ? m.pct > 0 : m.pct < 0))
+    .sort((x, y) => (side === "up" ? y.pct! - x.pct! : x.pct! - y.pct!));
+  return (
+    <div className="mt-3 rounded-lg border border-border/60 bg-background/30" aria-label={`${label} ${side === "up" ? "gainers" : "losers"}`}>
+      <div className="flex items-center gap-2 border-b border-border/60 px-3 py-1.5 text-[12px]">
+        <b>{label} · {side === "up" ? "gainers" : "losers"} {TF_LONG[tf]}</b>
+        <span className="text-[11px] text-muted-foreground">{rows.length} stocks</span>
+        <button type="button" onClick={onClose} className="ml-auto rounded px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground">Close</button>
+      </div>
+      {!b.members ? <p className="px-3 py-2 text-[11.5px] text-muted-foreground">The list loads with the next refresh.</p>
+        : <div className="grid max-h-[320px] grid-cols-1 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
+          {rows.map(m => (
+            <button key={m.symbol} type="button" onClick={() => openStockSheet({ symbol: m.symbol, source: `${label} ${side === "up" ? "gainers" : "losers"}` })}
+              className="flex items-center gap-2 border-b border-border/40 px-3 py-1.5 text-start hover:bg-white/[0.03]">
+              <EarningsCompanyLogo symbol={m.symbol} />
+              <span className="w-14 shrink-0 font-mono text-[12px] font-semibold">{m.symbol}</span>
+              <span className="min-w-0 flex-1 truncate text-[11.5px] text-muted-foreground">{m.name ?? ""}</span>
+              <span className={`shrink-0 font-mono text-[12px] tabular-nums ${m.pct! > 0 ? "text-gain-medium" : "text-loss-medium"}`}>{m.pct! > 0 ? "+" : ""}{m.pct!.toFixed(2)}%</span>
+            </button>
+          ))}
+        </div>}
     </div>
   );
 }
