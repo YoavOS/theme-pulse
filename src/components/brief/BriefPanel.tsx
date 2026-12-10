@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { NewsFeedView } from "@/components/movers/NewsFeed";
 import ReactMarkdown from "react-markdown";
 import { MoversCompact } from "@/components/movers/MoversCatalysts";
 import { ChevronRight, Loader2, Minus, RefreshCw, Sparkles, Sun, TrendingDown, TrendingUp, X } from "lucide-react";
@@ -120,6 +121,8 @@ export default function BriefPanel({ data, themes, timeframe, groupLabel, onOpen
   // reaches the dashboard — not at the panel's ends, and not over its header.
   const root = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  // "News" swaps the panel's sections for the full news view (like Movers & Catalysts)
+  const [view, setView] = useState<"brief" | "news">("brief");
   const jump = (k: keyof typeof refs) => {
     const sc = scroller.current, el = refs[k].current;
     if (!sc || !el) return;
@@ -207,14 +210,19 @@ export default function BriefPanel({ data, themes, timeframe, groupLabel, onOpen
           {([
             ["now", "Now"], ...(onExpandMovers ? [["movers", "Movers"]] as const : []), ["events", `Events ${data.events.length || ""}`],
           ] as [keyof typeof refs, string][]).map(([k, label]) => (
-            <button key={k} onClick={() => jump(k)} className="shrink-0 rounded-full border border-border px-2.5 py-0.5 text-muted-foreground hover:border-primary/60 hover:text-foreground">
+            <button key={k} onClick={() => { if (view !== "brief") { setView("brief"); window.setTimeout(() => jump(k), 30); } else jump(k); }} className="shrink-0 rounded-full border border-border px-2.5 py-0.5 text-muted-foreground hover:border-primary/60 hover:text-foreground">
               {label.trim()}
             </button>
           ))}
+          <button onClick={() => setView(view === "news" ? "brief" : "news")} aria-pressed={view === "news"}
+            className={`shrink-0 rounded-full border px-2.5 py-0.5 ${view === "news" ? "border-[hsl(222_82%_64%)] bg-[hsl(222_82%_64%/0.15)] text-foreground" : "border-border text-muted-foreground hover:border-primary/60 hover:text-foreground"}`}>
+            News
+          </button>
         </nav>
       </header>
 
-      <div ref={scroller} className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-3.5 [scrollbar-gutter:stable]">
+      {view === "news" && <NewsFeedView onBack={() => setView("brief")} />}
+      <div ref={scroller} hidden={view === "news"} className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-3.5 [scrollbar-gutter:stable]">
         {/* Right now */}
         <section ref={refs.now} className="scroll-mt-2">
           <H sub={`from your dashboard · ${timeframe}`}>Right now</H>
