@@ -948,9 +948,19 @@ function MarkStock({ symbol, marked, onClick, shortcut = false }: { symbol: stri
   </button>;
 }
 
-function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkIndexed, compactPanels, maximized, onMaximize, marked, onMark }: {
+/** The chart view's chart for one stock, anywhere else in the app (the stock side panel): the same chart, data and
+ *  notes as RS Alpha's chart view, without the list navigation and the details column. */
+export function StockChartPane({ symbol, company = null, industry = null }: { symbol: string; company?: string | null; industry?: string | null }) {
+  const row = useMemo(() => ({ ...chartStock(symbol, company, industry), rating: null, order: 0 }), [symbol, company, industry]);
+  return <StockPane key={symbol} row={row} prev={null} next={null} onGo={() => {}} detailsWidth={0} detailsHandle={null} bulkIndexed
+    compactPanels={false} maximized={false} onMaximize={() => {}} marked={false} onMark={() => {}} embedded />;
+}
+
+function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkIndexed, compactPanels, maximized, onMaximize, marked, onMark, embedded = false }: {
   row: ViewRow; prev: string | null; next: string | null; onGo: (d: number) => void; detailsWidth: number; detailsHandle: ReactNode; bulkIndexed: boolean;
   compactPanels: boolean; maximized: boolean; onMaximize: () => void; marked: boolean; onMark: () => void;
+  /** inside another panel that already shows the name and price */
+  embedded?: boolean;
 }) {
   const symbol = row.symbol;
   const [bars, setBars] = useState<Bars | null>(null);
@@ -1156,7 +1166,7 @@ function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkInd
     <div className="flex min-w-0 flex-1">
       <div className="flex min-w-0 flex-1 flex-col gap-1.5 px-2 pt-1.5 pb-1.5">
         <header aria-label="Selected stock" className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <div className="min-w-[min(100%,12rem)] flex-1">
+          {embedded ? <div className="flex-1" /> : <div className="min-w-[min(100%,12rem)] flex-1">
             <div className="flex min-w-0 items-center gap-2">
               <h2 className="shrink-0 font-mono text-xl font-bold leading-tight">{symbol}</h2>
               <MarkStock symbol={symbol} marked={marked} onClick={onMark} shortcut />
@@ -1169,7 +1179,7 @@ function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkInd
               {row.company}{row.company && row.industry && <span className="mx-1.5 text-muted-foreground/50">·</span>}
               {row.industry && <span className="text-primary">{row.industry}</span>}
             </p>}
-          </div>
+          </div>}
           <div className="flex flex-wrap items-center gap-1">
             {!maximized && <>
               <Popover>
@@ -1204,7 +1214,7 @@ function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkInd
                     </p>}
                 </PopoverContent>
               </Popover>
-              <Popover>
+              {!embedded && <><Popover>
                 <PopoverTrigger asChild><button type="button" className={action}>Research <ChevronDown size={12} /></button></PopoverTrigger>
                 <PopoverContent align="end" aria-label="Stock research" className="w-44 p-1 text-xs">
                   <a href={"https://www.tradingview.com/chart/?symbol=" + encodeURIComponent(symbol)} target="_blank" rel="noreferrer" className={menuLink}><ExternalLink size={12} />TradingView</a>
@@ -1218,12 +1228,12 @@ function StockPane({ row, prev, next, onGo, detailsWidth, detailsHandle, bulkInd
                   title={prev ? "Previous · " + prev : "Previous stock"} className={action + " px-1.5 disabled:opacity-30"}><ArrowLeft size={13} /></button>
                 <button type="button" onClick={() => onGo(1)} disabled={!next} aria-keyshortcuts="D" aria-label={next ? "Next stock " + next : "Next stock"}
                   title={next ? "Next · " + next + " (D)" : "Next stock"} className={action + " px-1.5 disabled:opacity-30"}><ArrowRight size={13} /></button>
-              </div>
+              </div></>}
             </>}
-            <button type="button" className={action + " border-primary/40 px-1.5 text-primary"} aria-pressed={maximized} onClick={onMaximize}
+            {!embedded && <button type="button" className={action + " border-primary/40 px-1.5 text-primary"} aria-pressed={maximized} onClick={onMaximize}
               title={maximized ? "Restore chart layout" : "Maximize chart"} aria-label={maximized ? "Restore chart layout" : "Maximize chart"}>
               {maximized ? <Minimize2 size={14}/> : <Maximize2 size={14}/>}
-            </button>
+            </button>}
           </div>
         </header>
         <div className="flex min-h-0 flex-1 flex-col rounded-lg border border-border bg-card p-1">
