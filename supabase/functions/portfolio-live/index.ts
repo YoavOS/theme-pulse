@@ -1,5 +1,7 @@
 import { appearanceHint } from "../_shared/issuerAppearances.ts";
 import { getChartTwoHour } from "../_shared/chartTwoHour.ts";
+import { equiblesCompany, type EquiblesPart } from "../_shared/equiblesCompany.ts";
+import { revenueSources } from "../_shared/revenueSources.ts";
 import { chartBulkNews, recentMassiveNews } from "../_shared/chartBulkNews.ts";
 import { scoreReportDates } from "../_shared/scoreReportDates.ts";
 import { cachedTradyticsCalendar, hasTradytics, tradyticsHistory, tradyticsCalendar, tradyticsData } from "../_shared/tradytics.ts";
@@ -512,6 +514,20 @@ Deno.serve(async (req) => {
       "chart-bulk-news-stock", "chart-bulk-news-stock-status"].includes(body?.action)) {
       const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
       return json(await chartBulkNews(db, body.action, typeof body.symbol === "string" ? body.symbol.toUpperCase() : undefined));
+    }
+    if (body?.action === "equibles-company") {
+      const symbol = typeof body.symbol === "string" ? body.symbol.toUpperCase() : "";
+      if (!/^[A-Z][A-Z0-9.-]{0,14}$/.test(symbol)) return json({error:"Valid ticker required"},400);
+      const allowed: EquiblesPart[] = ["breakdown", "kpis", "briefs", "insights"];
+      const parts = (Array.isArray(body.parts) ? body.parts : allowed).filter((p: unknown): p is EquiblesPart => allowed.includes(p as EquiblesPart));
+      const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+      return json(await equiblesCompany(db, symbol, parts));
+    }
+    if (body?.action === "revenue-sources") {
+      const symbol = typeof body.symbol === "string" ? body.symbol.toUpperCase() : "";
+      if (!/^[A-Z][A-Z0-9.-]{0,14}$/.test(symbol)) return json({error:"Valid ticker required"},400);
+      const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+      return json({ sources: await revenueSources(db, symbol) });
     }
     if (body?.action === "score-report-dates") {
       const sb = createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);

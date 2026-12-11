@@ -89,7 +89,8 @@ export async function latestReleaseNotes(cik: number): Promise<ReleaseNotes | nu
 
 /** Up to 15 recent company headlines (Finnhub, last 30 days) with a short summary. */
 export async function recentHeadlines(symbol: string): Promise<string> {
-  const key = Deno.env.get("FINNHUB_API_KEY");
+  // via globalThis so the front-end type check (which imports this file in tests) has no Deno dependency
+  const key = (globalThis as { Deno?: { env: { get(k: string): string | undefined } } }).Deno?.env.get("FINNHUB_API_KEY");
   if (!key) return "";
   const to = new Date().toISOString().slice(0, 10), from = new Date(Date.now() - 30 * DAY).toISOString().slice(0, 10);
   const r = await fetch("https://finnhub.io/api/v1/company-news?" + new URLSearchParams({ symbol, from, to, token: key }), { signal: AbortSignal.timeout(6000) });
