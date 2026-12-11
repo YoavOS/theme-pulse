@@ -137,7 +137,9 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
     };
   });
   const selectedIndex = rows.findIndex(row => row.id === selected);
-  const chosen = selectedIndex < 0 ? rows.length - 1 : selectedIndex;
+  // without a choice, stand on the last quarter that has reported results, not the upcoming estimate
+  const lastReported = rows.reduce((last, row, i) => row.value != null && row.surprise?.status !== 'pending' ? i : last, -1);
+  const chosen = selectedIndex >= 0 ? selectedIndex : lastReported >= 0 ? lastReported : rows.length - 1;
   const detail = rows[chosen];
   const showingLoss = isNumber(detail?.lossRate);
   const acceleration = detail && detail.index >= 0 ? growthAcceleration(all, detail.index, read, lag, showingLoss ? lossChange : undefined) : null;
@@ -227,10 +229,13 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
   const bandH = panel ? 218 + shift : 140;
   const toneColor = { faster: 'hsl(158 65% 49%)', slower: CHART.negative, same: 'hsl(211 82% 69%)' } as const;
   const toneText = { faster: t('grew faster than expected', 'צמיחה מהירה מהצפוי'), slower: t('grew slower than expected', 'צמיחה איטית מהצפוי'), same: t('about as expected', 'בערך כצפוי') } as const;
+  // short on purpose: these sit in a row above the bars and must fit one quarter's width
   const topLabel = (row: typeof rows[number]) => row.value == null ? null
-    : row.crossover ? (row.crossover === 'up' ? '↑ ' + (profitField ? t('profit', 'רווח') : t('positive', 'חיובי')) : '↓ ' + (profitField ? t('loss', 'הפסד') : t('negative', 'שלילי')))
+    : row.crossover ? (row.crossover === 'up' ? '↑' : '↓')
     : row.growth != null ? shortPct(row.growth)
-    : row.lossRate != null ? t('loss ', 'הפסד ') + shortPct(-row.lossRate) : null;
+    : row.lossRate != null ? shortPct(row.lossRate) : null;
+  const topColor = (row: typeof rows[number]) => row.tone ? toneColor[row.tone] : row.crossover ? crossoverColor(row.crossover)
+    : row.growth == null && row.lossRate != null ? lossColor : 'currentColor';
   const subLabel = (row: typeof rows[number]) => row.expected == null ? null : (row.expectKind === 'guidance' ? 'g ' : '') + shortPct(row.expected);
   const judged = rows.filter(row => row.tone);
   const fasterCount = judged.filter(row => row.tone === 'faster').length;
@@ -356,12 +361,12 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
           {lag === 4 && isNumber(row.priorValue) && <line x1={x(i) - 15} x2={x(i) + 15} y1={y(row.priorValue)} y2={y(row.priorValue)}
             stroke={CHART.neutral} strokeWidth="2.5" strokeLinecap="round" />}
           {(() => {
-            const top = Math.min(y(row.value ?? row.forecast ?? 0), y(0), lag === 4 && isNumber(row.priorValue) ? y(row.priorValue) : Infinity);
+            // labels live in their own row above the plot, so they never cover a bar or a neighbour's label
             const main = topLabel(row), sub = subLabel(row);
-            return <g fontFamily="'JetBrains Mono', ui-monospace, monospace" textAnchor="middle">
-              {main && <text x={x(i)} y={top - (sub ? 21 : 6)} fontSize="17" fontWeight="700"
-                fill={row.tone ? toneColor[row.tone] : row.crossover ? crossoverColor(row.crossover) : 'currentColor'} opacity={row.tone || row.crossover ? 1 : 0.8}>{main}</text>}
-              {sub && <text x={x(i)} y={top - 5} fontSize="14" fill="currentColor" opacity=".6">{sub}</text>}
+            return <g fontFamily="'JetBrains Mono', ui-monospace, monospace" textAnchor="middle" letterSpacing="-0.5">
+              {main && <text x={x(i)} y={38} fontSize={row.crossover ? 17 : 14} fontWeight="700"
+                fill={topColor(row)} opacity={row.tone || row.crossover ? 1 : 0.8}>{main}</text>}
+              {sub && <text x={x(i)} y={53} fontSize="11" fill="currentColor" opacity=".55">{sub}</text>}
             </g>;
           })()}
           <text x={x(i)} y={tickY} textAnchor="middle" {...textStyle}>{tick(row)}</text>
@@ -455,7 +460,9 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
       {!compact && <><div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <span><span style={{ color: CHART.positive }}>■</span> {t('Each quarter', 'כל רבעון')}</span>
         {lag === 4 && <span><span style={{ color: CHART.neutral }}>━</span> {baseLabel}</span>}
-        <span>{t('Big number: growth · small grey: expected growth', 'מספר גדול: צמיחה · מספר קטן: הצמיחה הצפויה')}{rows.some(r => r.expectKind === 'guidance') ? t(' (g = company guidance)', ' (g = הנחיית החברה)') : ''}</span>
+        <span>{t('Top row: growth · below it: expected growth', 'שורה עליונה: צמיחה · מתחתיה: הצמיחה הצפויה')}{rows.some(r => r.expectKind === 'guidance') ? t(' (g = company guidance)', ' (g = הנחיית החברה)') : ''}</span>
+        {hasCrossovers && <span>↑ {upLabel} · ↓ {downLabel}</span>}
+        {rows.some(r => r.growth == null && r.lossRate != null) && <span><span style={{ color: lossColor }}>%</span> {t('change in the loss (+ = smaller loss)', 'שינוי בהפסד (+ = הפסד קטן יותר)')}</span>}
         <span><span style={{ color: CHART.negative }}>■</span> {t('Negative amount', 'סכום שלילי')}</span>
       </div>
       {panel && hasLoss && <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
