@@ -7,7 +7,7 @@ import type { StatementPeriod } from "../../../supabase/functions/_shared/financ
 import { chartQuarters, quarterSurprise, type QuarterReport } from "@/lib/quarterConsensus";
 import type { EarningsAnalysisContext } from "@/lib/earningsAnalysis";
 
-type Msg = { role: "user" | "assistant"; content: string };
+type Msg = { role: "user" | "assistant"; content: string; sources?: { label: string; url: string }[] };
 const g = (a: number | null | undefined, b: number | null | undefined) => a != null && b != null && b > 0 ? `${((a / b - 1) * 100).toFixed(1)}%` : "—";
 const n = (v: number | null | undefined) => v == null ? "—" : Math.abs(v) >= 1000 ? String(Math.round(v)) : String(Math.round(v * 1000) / 1000);
 
@@ -22,7 +22,28 @@ export function resultsFacts(periods: StatementPeriod[], reports: QuarterReport[
       n(rs?.estimate), n(rs?.actual), n(es?.estimate), n(es?.actual)].join(" | ");
   });
   const ttm = periods.find((p) => p.kind === "ttm");
+  // The quarter that hasn't been reported yet: what analysts expect, compared with the right quarters
+  const last = q[q.length - 1], yearAgo = q[q.length - 4];
+  const adjusted = (p: StatementPeriod | undefined) => p ? quarterSurprise("dilutedEPS", hist.get(p.id))?.actual ?? null : null;
+  const pending = reports.filter((r) => !r.fiscalOnly && r.consensus && r.consensus.revenue.actual == null && r.consensus.eps.actual == null
+    && (r.consensus.revenue.estimate != null || r.consensus.eps.estimate != null) && (!last || r.date > last.end))
+    .sort((a, b) => a.date.localeCompare(b.date)).slice(0, 2);
+  const next = pending.map((r) => {
+    const rev = r.consensus!.revenue.estimate, eps = r.consensus!.eps.estimate;
+    return `NEXT QUARTER (not reported yet; report expected ${r.date}${r.periodEnd ? `, quarter ending ${r.periodEnd}` : ""}; source ${r.consensus!.source}): `
+      + `analyst revenue estimate ${n(rev)} = ${g(rev, last?.revenue)} vs the last reported quarter (${last?.end ?? "—"}: ${n(last?.revenue)}) and ${g(rev, yearAgo?.revenue)} vs the same quarter a year earlier (${yearAgo?.end ?? "—"}: ${n(yearAgo?.revenue)}); `
+      + `analyst EPS estimate (adjusted) ${n(eps)} vs ${n(adjusted(last))} last quarter and ${n(adjusted(yearAgo))} a year earlier (provider adjusted actuals).`;
+  });
+  const later = reports.flatMap((r) => r.forecast && (!last || r.forecast.end > last.end) ? [r.forecast] : [])
+    .sort((a, b) => a.end.localeCompare(b.end)).filter((f, i, all) => all.findIndex((x) => x.end.slice(0, 7) === f.end.slice(0, 7)) === i).slice(0, 4)
+    .map((f) => `${f.end}: revenue ${n(f.values.revenue)}, EPS ${n(f.values.eps)} (${f.source})`);
   return [
+    last ? `Latest REPORTED quarter: ${last.end}.` : "",
+    ...(next.length ? next : ["NEXT QUARTER: no analyst estimate available."]),
+    later.length ? "Later quarter analyst forecasts: " + later.join("; ") : "",
+    "No operating cash flow forecast is available from any source.",
+    "",
+    "REPORTED QUARTERS:",
     "quarter end | revenue | revenue QoQ | revenue YoY | gross profit | operating profit | pre-tax profit | tax (negative = tax benefit) | net profit | net QoQ | operating cash flow | capex | diluted EPS (filed) | EPS YoY | analyst revenue estimate | provider revenue actual | analyst EPS estimate | provider EPS actual (usually adjusted)",
     ...rows,
     ttm ? `last 12 months: revenue ${n(ttm.revenue)}, operating profit ${n(ttm.operating)}, pre-tax ${n(ttm.pretax)}, tax ${n(ttm.tax)}, net profit ${n(ttm.net)}, operating cash flow ${n(ttm.ocf)}` : "",
@@ -50,7 +71,8 @@ export function ResultsChat({ symbol, periods, reports, explain, onDeepAnalysis,
       const { data, error } = await supabase.functions.invoke("lens-results-chat", { body: { symbol, lang: he ? "he" : "en", facts: resultsFacts(periods, reports), messages: next } });
       if (error) throw new Error(error.message);
       if ((data as { error?: string })?.error) throw new Error((data as { error: string }).error);
-      setMsgs([...next, { role: "assistant", content: (data as { reply?: string })?.reply || t("No answer came back.", "לא התקבלה תשובה.") }]);
+      const reply = data as { reply?: string; sources?: { label: string; url: string }[] };
+      setMsgs([...next, { role: "assistant", content: reply?.reply || t("No answer came back.", "לא התקבלה תשובה."), sources: reply?.sources }]);
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   };
   return <>
@@ -61,7 +83,7 @@ export function ResultsChat({ symbol, periods, reports, explain, onDeepAnalysis,
     <Sheet open={open} onOpenChange={setOpen}>
       <SheetContent side={he ? "left" : "right"} className="flex w-full flex-col gap-3 sm:max-w-md" dir={he ? "rtl" : "ltr"}>
         <SheetHeader><SheetTitle className="flex items-center gap-2"><Sparkles size={16} className="text-primary" />{symbol} · {t("Ask about the results", "שאלות על התוצאות")}</SheetTitle></SheetHeader>
-        <p className="text-xs text-muted-foreground">{t("Answers use only the quarterly figures shown on this tab (free AI). It explains; it doesn't give buy or sell advice.", "התשובות משתמשות רק בנתונים הרבעוניים שבלשונית (בינה מלאכותית חינמית). ההסבר אינו המלצה לקנייה או מכירה.")}</p>
+        <p className="text-xs text-muted-foreground">{t("Answers use the quarterly figures on this tab, the company's latest SEC earnings release and recent news (free AI). It explains; it doesn't give buy or sell advice.", "התשובות מבוססות על הנתונים הרבעוניים שבלשונית, על הודעת התוצאות האחרונה של החברה ל־SEC ועל חדשות אחרונות (בינה מלאכותית חינמית). ההסבר אינו המלצה לקנייה או מכירה.")}</p>
         {explain && <button type="button" onClick={() => { setOpen(false); onDeepAnalysis(explain); }}
           className="rounded-md border border-border px-2.5 py-1.5 text-start text-xs hover:border-primary/50">
           <b>{t("Deep analysis of the latest report", "ניתוח מעמיק של הדוח האחרון")}</b> · <bdi>{explain.reportDate}</bdi>
@@ -70,7 +92,8 @@ export function ResultsChat({ symbol, periods, reports, explain, onDeepAnalysis,
         <div className="min-h-0 flex-1 space-y-2 overflow-y-auto text-sm">
           {!msgs.length && <div className="flex flex-wrap gap-1.5">{ideas.map((i) => <button key={i} type="button" onClick={() => ask(i)} className="rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground hover:border-primary/50 hover:text-foreground">{i}</button>)}</div>}
           {msgs.map((m, i) => <div key={i} className={m.role === "user" ? "ms-8 rounded-lg bg-primary/15 px-3 py-2" : "me-4 rounded-lg bg-muted/40 px-3 py-2 leading-relaxed [&_li]:ms-4 [&_li]:list-disc [&_p]:mb-1.5"}>
-            {m.role === "user" ? m.content : <ReactMarkdown>{m.content}</ReactMarkdown>}</div>)}
+            {m.role === "user" ? m.content : <><ReactMarkdown>{m.content}</ReactMarkdown>
+              {m.sources?.map((src) => <a key={src.url} href={src.url} target="_blank" rel="noreferrer" className="mt-1 block text-[11px] text-primary hover:underline">{t("Source", "מקור")}: {src.label}</a>)}</>}</div>)}
           {busy && <p className="flex items-center gap-2 text-xs text-muted-foreground"><Loader2 size={13} className="animate-spin" />{t("Thinking…", "התשובה בהכנה…")}</p>}
           {err && <p className="text-xs text-destructive">{err}</p>}
         </div>
