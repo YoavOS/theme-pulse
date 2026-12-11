@@ -28,6 +28,6 @@ describe("resultsFacts next quarter", () => {
     const reports = [{ date: "2027-01-20", consensus: { source: "Finnhub consensus", eps: { estimate: 0.2541, actual: null }, revenue: { estimate: 15847129407, actual: null } } }] as never;
     const facts = resultsFacts(periods, reports);
     expect(facts).toContain("Latest REPORTED quarter: 2026-09-26");
-    expect(facts).toMatch(/NEXT QUARTER .*-4\.0% vs the last reported quarter .*15\.9% vs the same quarter a year earlier \(2025-12-27/);
+    expect(facts).toMatch(/NEXT QUARTER .*−4\.0% \(DOWN\) vs the last reported quarter .*\+15\.9% \(UP\) vs the same quarter a year earlier \(2025-12-27/);
   });
 });

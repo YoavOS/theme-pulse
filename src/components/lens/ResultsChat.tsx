@@ -8,7 +8,12 @@ import { chartQuarters, quarterSurprise, type QuarterReport } from "@/lib/quarte
 import type { EarningsAnalysisContext } from "@/lib/earningsAnalysis";
 
 type Msg = { role: "user" | "assistant"; content: string; sources?: { label: string; url: string }[] };
-const g = (a: number | null | undefined, b: number | null | undefined) => a != null && b != null && b > 0 ? `${((a / b - 1) * 100).toFixed(1)}%` : "—";
+// explicit sign + word: small models misread a bare "15.9%" as a drop
+const g = (a: number | null | undefined, b: number | null | undefined) => {
+  if (a == null || b == null || !(b > 0)) return "—";
+  const pct = (a / b - 1) * 100;
+  return `${pct >= 0 ? "+" : "−"}${Math.abs(pct).toFixed(1)}% (${pct > 0.05 ? "UP" : pct < -0.05 ? "DOWN" : "flat"})`;
+};
 const n = (v: number | null | undefined) => v == null ? "—" : Math.abs(v) >= 1000 ? String(Math.round(v)) : String(Math.round(v * 1000) / 1000);
 
 /** The numbers the AI may use: the last 9 quarters, with growth and estimates already worked out. */
@@ -83,7 +88,7 @@ export function ResultsChat({ symbol, periods, reports, explain, onDeepAnalysis,
     <Sheet open={open} onOpenChange={setOpen}>
       <SheetContent side={he ? "left" : "right"} className="flex w-full flex-col gap-3 sm:max-w-md" dir={he ? "rtl" : "ltr"}>
         <SheetHeader><SheetTitle className="flex items-center gap-2"><Sparkles size={16} className="text-primary" />{symbol} · {t("Ask about the results", "שאלות על התוצאות")}</SheetTitle></SheetHeader>
-        <p className="text-xs text-muted-foreground">{t("Answers use the quarterly figures on this tab, the company's latest SEC earnings release and recent news (free AI). It explains; it doesn't give buy or sell advice.", "התשובות מבוססות על הנתונים הרבעוניים שבלשונית, על הודעת התוצאות האחרונה של החברה ל־SEC ועל חדשות אחרונות (בינה מלאכותית חינמית). ההסבר אינו המלצה לקנייה או מכירה.")}</p>
+        <p className="text-xs text-muted-foreground">{t("Answers use the quarterly figures on this tab, revenue by business unit, the latest earnings call and release, and recent news (free AI). It explains; it doesn't give buy or sell advice.", "התשובות מבוססות על הנתונים הרבעוניים שבלשונית, ההכנסות לפי יחידה עסקית, שיחת הוועידה והודעת התוצאות האחרונות וחדשות אחרונות (בינה מלאכותית חינמית). ההסבר אינו המלצה לקנייה או מכירה.")}</p>
         {explain && <button type="button" onClick={() => { setOpen(false); onDeepAnalysis(explain); }}
           className="rounded-md border border-border px-2.5 py-1.5 text-start text-xs hover:border-primary/50">
           <b>{t("Deep analysis of the latest report", "ניתוח מעמיק של הדוח האחרון")}</b> · <bdi>{explain.reportDate}</bdi>
