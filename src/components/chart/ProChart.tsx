@@ -814,7 +814,7 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
                   return <article key={JSON.stringify([event.date,event.title])} className="space-y-1 border-b border-border/60 py-2 last:border-0">
                     <p className="flex items-center justify-between gap-2"><b style={{color:event.color}}>{catalystLabel(event)}</b><time className="text-muted-foreground">{event.date}</time></p>
                     <p className="break-words font-medium leading-snug">{event.title}</p>
-                    <CatalystPriceTarget event={event} />
+                    <CatalystPriceTarget event={event} price={daily.c[daily.c.length - 1]} />
                     {event.detail && event.detail !== event.title && <p className="line-clamp-2 text-muted-foreground">{event.detail}</p>}
                     <div className="flex items-center justify-between gap-2">
                       {event.url ? <a href={event.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">{event.source}<ExternalLink size={10} /></a> : <span className="text-muted-foreground">{event.source}</span>}
@@ -859,7 +859,7 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
             {markHover && mainEl.current && (hoveredAppearance?.length || (hoveredRatings?.length && !ratingsOpen)) ? (() => {
               const rect = mainEl.current!.getBoundingClientRect();
               const anchor = new DOMRect(rect.left + markHover.x - 150,rect.top + markHover.y - 4,0,8);
-              return <CatalystReportHover events={hoveredAppearance ?? hoveredRatings!} anchor={anchor}
+              return <CatalystReportHover events={hoveredAppearance ?? hoveredRatings!} anchor={anchor} price={daily.c[daily.c.length - 1]}
                 label={hoveredAppearance ? "Issuer webcast or presentation" : "Analyst rating on price chart"} showDetail={!!hoveredAppearance} />;
             })() : null}
             {markHover && !reportsOpen && (() => {
@@ -975,7 +975,7 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
               <span className="line-clamp-2 text-[11px] font-medium leading-[12px]">{timelineHeadline(events[0])}</span>
             </button>)}
             {highlightedNote != null && reportAnchor && activeEvent && activeX >= 0 && activeX < paneW && notesOpen == null &&
-              <CatalystReportHover events={[activeEvent]} anchor={reportAnchor} />}
+              <CatalystReportHover events={[activeEvent]} anchor={reportAnchor} price={daily.c[daily.c.length - 1]} />}
           </section>}
           {canShowRs && <ChartPaneResize label="Resize RS line vs SPY" axis="y" direction={-1}
             size={rsHeight} min={48} max={rsMax} onResize={setRsSize} onCommit={saveRsSize} />}
@@ -1005,7 +1005,7 @@ export function ProChart({ symbol, daily, spy, markers = [], catalysts, upcoming
               <article key={JSON.stringify([event.date,event.kind,event.title])} className="space-y-1 border-t border-border py-2">
                 <p className="text-[11px]"><b style={{ color:event.color }}>{catalystLabel(event)}</b> · {event.source.startsWith("SEC ") ? "Filed " : event.source === "Earnings data" ? "Reported " : "Published "}{event.date}{event.timing ? ` · ${event.timing}` : ""}</p>
                 <p className="break-words leading-snug">{event.title}</p>
-                <CatalystPriceTarget event={event} />
+                <CatalystPriceTarget event={event} price={daily.c[daily.c.length - 1]} />
                 {event.detail && event.detail !== event.title && <p className="text-muted-foreground">{event.detail}</p>}
                 {typeof index === "number" && interval === "D" && bars.d[index] !== event.date && <p className="text-muted-foreground">Shown on the next trading candle · {bars.d[index]}</p>}
                 {event.url ? <a href={event.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">{event.source}<ExternalLink size={10} /></a>

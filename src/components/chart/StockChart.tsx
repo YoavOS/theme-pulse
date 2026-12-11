@@ -307,7 +307,7 @@ export function StockChart({ bars, levels = [], markers = [], height = 360, rang
           return <article key={event.date + "|" + event.title} className="space-y-1 border-t border-border py-2">
             <p><b style={{color:event.color}}>{catalystLabel(event)}</b><span className="ml-2 text-muted-foreground">{event.date}</span></p>
             <p className="break-words font-medium">{event.title}</p>
-            <CatalystPriceTarget event={event} />
+            <CatalystPriceTarget event={event} price={bars.c[bars.c.length - 1]} />
             {event.detail && event.detail !== event.title && <p className="text-muted-foreground">{event.detail}</p>}
             <div className="flex flex-wrap gap-x-3">
               {event.url && <a href={event.url} target="_blank" rel="noreferrer" className="text-primary hover:underline">{event.source}</a>}
