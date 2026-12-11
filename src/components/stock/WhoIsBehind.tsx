@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useEquibles } from "@/lib/equibles";
 import { ArrowDownRight, ArrowUpRight, ChevronDown, Eye, Loader2, Minus } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { CHART } from "@/components/lens/QuarterlyChart";
@@ -284,12 +285,14 @@ function Details({ s, area }: { s: SmartStock; area: Finding["area"] }) {
       <div className="grid gap-x-4 text-[12px] sm:grid-cols-2">
         <div>
           <p className="mb-1 text-[11px] text-muted-foreground">Biggest buyers last quarter</p>
-          {o.buyers.slice(0, 6).map((m, i) => <p key={i} className="truncate"><span className="font-mono" style={{ color: CHART.positive }}>{m.deltaValue != null ? `+${money(Math.abs(m.deltaValue))}` : "+"}</span> {m.name}{m.isNew ? " (new)" : ""}</p>)}
+          {o.buyers.slice(0, 6).map((m, i) => <p key={i} className="truncate"><span className="font-mono" style={{ color: CHART.positive }}>{m.deltaShares != null ? `+${sh(Math.abs(m.deltaShares))} sh` : "+"}</span> {m.name}{m.isNew ? " (new)" : ""}</p>)}
         </div>
         <div>
           <p className="mb-1 text-[11px] text-muted-foreground">Biggest sellers</p>
-          {o.sellers.slice(0, 6).map((m, i) => <p key={i} className="truncate"><span className="font-mono" style={{ color: CHART.negative }}>{m.deltaValue != null ? `−${money(Math.abs(m.deltaValue))}` : "−"}</span> {m.name}{m.soldOut ? " (sold out)" : ""}</p>)}
+          {o.sellers.slice(0, 6).map((m, i) => <p key={i} className="truncate"><span className="font-mono" style={{ color: CHART.negative }}>{m.deltaShares != null ? `−${sh(Math.abs(m.deltaShares))} sh` : "−"}</span> {m.name}{m.soldOut ? " (sold out)" : ""}</p>)}
         </div>
+        <p className="col-span-full mt-1 text-[11px] text-muted-foreground">Change in shares held (sh). A fund's dollar value also moves with the price, so shares show what it actually did.</p>
+        <OwnershipSignals symbol={s.symbol} />
       </div>
     );
   }
@@ -371,4 +374,26 @@ function Details({ s, area }: { s: SmartStock; area: Finding["area"] }) {
     return <div className="text-[12px]">{p.events.data.slice(0, 8).map((e, k) => <p key={k} className="truncate"><span className="font-mono">{e.date}</span> {(e.detail ?? e.category).replace(/_/g, " ")}{e.url ? <> · <a href={e.url} target="_blank" rel="noreferrer" className="text-primary hover:underline">filing</a></> : null}</p>)}</div>;
   }
   return null;
+}
+
+/** Equibles ownership signals (loaded when the funds details open; cached a week): the funds' estimated average
+ *  cost, how crowded the stock is, how committed its holders are and how long they have held it. */
+function OwnershipSignals({ symbol }: { symbol: string }) {
+  const q = useEquibles(symbol, ["signals"]);
+  const c = q.data?.data.signals?.current, prev = q.data?.data.signals?.previous;
+  if (q.isLoading) return <p className="col-span-full mt-2 flex items-center gap-2 text-[11px] text-muted-foreground"><Loader2 size={11} className="animate-spin" />Reading fund cost and crowding…</p>;
+  if (!c) return null;
+  const pct = (v: number | null | undefined) => v == null ? "—" : `${(v * 100).toFixed(0)}%`;
+  const cost = c.estimatedCostPerShare, px = c.quarterEndPrice;
+  const lines: string[] = [];
+  if (cost != null && px != null && (c.estimatedCostCoverage ?? 0) >= 0.1)
+    lines.push(`Funds' estimated average cost ≈ $${cost.toFixed(2)} (from ${pct(c.estimatedCostCoverage)} of their shares, where the buy quarter is known); the stock was ${px >= cost ? `${((px / cost - 1) * 100).toFixed(0)}% above` : `${((1 - px / cost) * 100).toFixed(0)}% below`} it at the ${c.reportDate} quarter end. Far below cost, holders tend to sell rallies to break even; far above, they sit on gains.`);
+  if (c.crowdingPercentile != null) lines.push(`Crowding: more crowded than ${c.crowdingPercentile.toFixed(0)}% of stocks${prev?.crowdingPercentile != null ? ` (was ${prev.crowdingPercentile.toFixed(0)}%)` : ""}. Crowded stocks can fall hard when many funds sell at once.`);
+  if (c.convictionHolders != null) lines.push(`${c.convictionHolders.toLocaleString()} funds hold it as a big bet (a large share of their portfolio)${prev?.convictionHolders != null ? `, ${c.convictionHolders >= prev.convictionHolders ? "up" : "down"} from ${prev.convictionHolders.toLocaleString()}` : ""}.`);
+  if (c.tenureThreeYearsOrMore != null) lines.push(`${pct(c.tenureThreeYearsOrMore)} of fund shares have been held 3+ years, ${pct(c.tenureUnderOneYear)} for under a year.`);
+  if (c.topTenHolderShare != null) lines.push(`The 10 biggest funds hold ${pct(c.topTenHolderShare)} of all fund shares.`);
+  return <div className="col-span-full mt-2 space-y-1 border-t border-border/50 pt-2">
+    {lines.map((l, i) => <p key={i} className="text-[12px] leading-relaxed">{l}</p>)}
+    <p className="text-[11px] text-muted-foreground">Source: Equibles, from 13F filings for the quarter ending {c.reportDate}.</p>
+  </div>;
 }
