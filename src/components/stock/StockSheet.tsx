@@ -106,8 +106,8 @@ export function StockSheetHost({ req, onClose }: { req: StockSheetRequest; onClo
             <SheetHeader className="space-y-1 text-start">
               <p className="text-xs font-semibold uppercase tracking-widest text-primary">{[req?.source, ctx?.industry ?? ctx?.sector, ctx?.themes?.slice(0, 2).join(", ")].filter(Boolean).join(" · ") || "Stock"}</p>
               <SheetTitle className="flex flex-wrap items-baseline gap-x-3 text-2xl">
-                <span className="font-mono">{symbol}</span>
-                <span className="text-base font-normal text-muted-foreground">{ctx?.company ?? quote?.name ?? ""}</span>
+                <a href={`https://www.tradingview.com/chart/?symbol=${encodeURIComponent(symbol)}`} target="_blank" rel="noreferrer" title="Open the TradingView chart" className="font-mono hover:text-primary hover:underline underline-offset-4">{symbol}</a>
+                <a href={`https://www.tradingview.com/chart/?symbol=${encodeURIComponent(symbol)}`} target="_blank" rel="noreferrer" title="Open the TradingView chart" className="text-base font-normal text-muted-foreground hover:text-primary hover:underline underline-offset-4">{ctx?.company ?? quote?.name ?? ""}</a>
               </SheetTitle>
               <SheetDescription>
                 {price != null ? <>Last <span className="font-mono text-foreground">{px(price)}</span> <span style={{ color: tone(chg) }}>({pctS(chg, 2)})</span> · {priceSource(quote, bars)}</> : state === "none" ? "Price unavailable" : "Loading price…"}

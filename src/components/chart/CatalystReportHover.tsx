@@ -2,17 +2,27 @@ import { useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { catalystLabel, catalystPriceTarget, type ChartCatalyst } from "@/lib/chartCatalysts";
 
-export function CatalystPriceTarget({ event }: { event: ChartCatalyst }) {
+/** how far a price target sits from the current price, in % (null when either is unknown) */
+export function targetGap(target: string, price?: number | null) {
+  const value = Number(target.replace(/[^0-9.]/g, ""));
+  return price && price > 0 && value > 0 ? (value / price - 1) * 100 : null;
+}
+
+export function CatalystPriceTarget({ event, price }: { event: ChartCatalyst; price?: number | null }) {
   const target = catalystPriceTarget(event);
   if (!target) return null;
+  const gap = targetGap(target.current, price);
   return <p className="text-primary">
     Price target <strong className="font-mono tabular-nums">{target.current}</strong>
+    {gap != null && <span className="ml-1 font-mono tabular-nums" style={{color:gap >= 0 ? "hsl(var(--up))" : "hsl(var(--down))"}}
+      title={"From the current price " + price!.toFixed(2)}>
+      ({gap >= 0 ? "+" : "−"}{Math.abs(gap).toFixed(1)}% {gap >= 0 ? "upside" : "downside"})</span>}
     {target.previous && <span className="ml-1 text-muted-foreground">from {target.previous}</span>}
   </p>;
 }
 
-export function CatalystReportHover({ events, anchor, label = "Catalyst report", showDetail = true }: {
-  events: ChartCatalyst[]; anchor: DOMRect; label?: string; showDetail?: boolean;
+export function CatalystReportHover({ events, anchor, label = "Catalyst report", showDetail = true, price }: {
+  events: ChartCatalyst[]; anchor: DOMRect; label?: string; showDetail?: boolean; price?: number | null;
 }) {
   const box = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -36,7 +46,7 @@ export function CatalystReportHover({ events, anchor, label = "Catalyst report",
         <span className="text-muted-foreground">{event.date}{event.timing && " · " + event.timing}</span>
       </div>
       <p className="break-words text-[13px] font-semibold">{event.title}</p>
-      <CatalystPriceTarget event={event} />
+      <CatalystPriceTarget event={event} price={price} />
       {showDetail && event.detail && event.detail !== event.title && <p className="line-clamp-6 text-muted-foreground">{event.detail}</p>}
       <p className="text-[11px] text-muted-foreground">{event.source}</p>
     </section>)}
