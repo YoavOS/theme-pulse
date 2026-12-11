@@ -1,7 +1,8 @@
 import { appearanceHint } from "../_shared/issuerAppearances.ts";
 import { getChartTwoHour } from "../_shared/chartTwoHour.ts";
-import { equiblesCompany, type EquiblesPart } from "../_shared/equiblesCompany.ts";
+import { EQUIBLES_PARTS, equiblesCompany, equiblesMarket, type EquiblesPart } from "../_shared/equiblesCompany.ts";
 import { revenueSources } from "../_shared/revenueSources.ts";
+import { equiblesReleases, equiblesUpcoming } from "../_shared/equiblesEvents.ts";
 import { chartBulkNews, recentMassiveNews } from "../_shared/chartBulkNews.ts";
 import { scoreReportDates } from "../_shared/scoreReportDates.ts";
 import { cachedTradyticsCalendar, hasTradytics, tradyticsHistory, tradyticsCalendar, tradyticsData } from "../_shared/tradytics.ts";
@@ -356,6 +357,10 @@ async function chartNews(sb: SupabaseClient, symbol: string, company: string, da
       return date >= from && date <= to ? [{ headline:item.title,summary:null,source:item.source,url:item.url,time:Date.parse(item.time)/1000,related:symbol }] : [];
     }));
   });
+  // the company's own press releases and merger announcements (Equibles, cached; one request per stock per 12 hours)
+  const releases = await equiblesReleases(sb,symbol).catch(() => []);
+  results.push(...releases.filter(item => item.time * 1000 >= start && item.time * 1000 < end + 86400_000 &&
+    !!(newsCatalyst(item.headline) || appearanceHint.test(item.headline) || futureHint.test(`${item.headline} ${item.summary ?? ""}`))));
   const seen = new Set<string>();
   const items = results.sort((a,b) => (b.time ?? 0) - (a.time ?? 0)).filter(item => {
     if (!item.time || !Number.isFinite(new Date(item.time * 1000).getTime())) return false;
@@ -515,11 +520,17 @@ Deno.serve(async (req) => {
       const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
       return json(await chartBulkNews(db, body.action, typeof body.symbol === "string" ? body.symbol.toUpperCase() : undefined));
     }
+    if (body?.action === "equibles-market") {
+      const name = body.name === "upcoming" ? "upcoming" : "mergers";
+      const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+      return json({ data: await equiblesMarket(db, name) });
+    }
     if (body?.action === "equibles-company") {
       const symbol = typeof body.symbol === "string" ? body.symbol.toUpperCase() : "";
       if (!/^[A-Z][A-Z0-9.-]{0,14}$/.test(symbol)) return json({error:"Valid ticker required"},400);
-      const allowed: EquiblesPart[] = ["breakdown", "kpis", "briefs", "insights"];
-      const parts = (Array.isArray(body.parts) ? body.parts : allowed).filter((p: unknown): p is EquiblesPart => allowed.includes(p as EquiblesPart));
+      const allowed: readonly string[] = EQUIBLES_PARTS;
+      const parts = (Array.isArray(body.parts) ? body.parts : []).filter((p: unknown): p is EquiblesPart => typeof p === "string" && allowed.includes(p)).slice(0, 8);
+      if (!parts.length) return json({error:"parts required"},400);
       const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
       return json(await equiblesCompany(db, symbol, parts));
     }
@@ -552,7 +563,16 @@ Deno.serve(async (req) => {
       const symbol = typeof body.symbol === "string" ? body.symbol.toUpperCase() : "";
       if (!/^[A-Z][A-Z0-9./-]{0,14}$/.test(symbol)) return json({error:"Valid ticker required"},400);
       const client = createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
-      return json(await chartUpcoming(client,symbol,typeof body.company === "string" ? body.company.slice(0,120) : ""));
+      const [base, own] = await Promise.all([
+        chartUpcoming(client,symbol,typeof body.company === "string" ? body.company.slice(0,120) : ""),
+        equiblesUpcoming(client,symbol,nyNow().date).catch(() => [] as FutureEvent[]),
+      ]);
+      // Equibles dates (next earnings, scheduled events, deal closings) join the list; when both name the same kind of
+      // event within 10 days, keep the exact one (Equibles when both are exact)
+      const near = (a: FutureEvent, b: FutureEvent) => a.kind === b.kind && Math.abs(Date.parse(a.date) - Date.parse(b.date)) <= 10 * 86400_000;
+      const keepOwn = own.filter(e => !(base.events ?? []).some(b => near(e,b) && b.exact && !e.exact));
+      const events = [...keepOwn, ...(base.events ?? []).filter(b => !keepOwn.some(e => near(e,b)))].sort((a,b) => a.date.localeCompare(b.date));
+      return json({ ...base, events });
     }
     if (body?.action === "chart-earnings-report") {
       const symbol = String(body.symbol ?? "").trim().toUpperCase(), date = String(body.date ?? "");

@@ -7,6 +7,7 @@ import { StoryHero, name, useT } from "./TabHeroes";
 import { MarketValuation } from "./CompanyContext";
 import { GrowthAsk } from "./LensVisuals";
 import PriceStoryCard from "./PriceStoryCard";
+import { EquiblesValuation } from "./EquiblesValuation";
 
 /** The Valuation tab: hero, what the price expects (or price-to-book against return on equity for banks), and the multiples. */
 export default function ValuationView({ p, proven }: { p: LensPayload; proven: ProvenRow | null }) {
@@ -41,6 +42,7 @@ export default function ValuationView({ p, proven }: { p: LensPayload; proven: P
           subtitle={t("Market cap, share price and the multiples — the quick view of the price.", "שווי שוק, מחיר למניה ומכפילים — המבט המהיר על המחיר.")} />
         <MarketValuation p={p} bare />
       </section>
+      <EquiblesValuation symbol={p.symbol} />
     </div>
   );
 }
