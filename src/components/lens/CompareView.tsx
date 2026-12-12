@@ -95,9 +95,9 @@ export default function CompareView({ p }: { p: LensPayload }) {
     </Panel>
   );
 
-  if (!leader) return <div className="space-y-5">{picker}</div>;
-  if (L.error) return <div className="space-y-5">{picker}<Watch>{t(`Couldn't load ${leader}: ${L.error}`, `לא ניתן לטעון את ${leader}: ${L.error}`)}</Watch></div>;
-  if (!B) return <div className="space-y-5">{picker}<p className="flex items-center gap-2 py-10 text-sm text-muted-foreground"><Loader2 size={15} className="animate-spin" />{t(`Loading ${leader}'s fundamentals (the first time takes a little longer)…`, `טוענים את היסודות של ${leader} (בפעם הראשונה זה לוקח קצת יותר)…`)}</p></div>;
+  if (!leader) return <div className="space-y-4">{picker}</div>;
+  if (L.error) return <div className="space-y-4">{picker}<Watch>{t(`Couldn't load ${leader}: ${L.error}`, `לא ניתן לטעון את ${leader}: ${L.error}`)}</Watch></div>;
+  if (!B) return <div className="space-y-4">{picker}<p className="flex items-center gap-2 py-10 text-sm text-muted-foreground"><Loader2 size={15} className="animate-spin" />{t(`Loading ${leader}'s fundamentals (the first time takes a little longer)…`, `טוענים את היסודות של ${leader} (בפעם הראשונה זה לוקח קצת יותר)…`)}</p></div>;
 
   const a = p.symbol, b = B.p.symbol;
   const story = compareStory(A, B, groups, he);
@@ -111,7 +111,7 @@ export default function CompareView({ p }: { p: LensPayload }) {
   ];
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <Hero eyebrow={`${t("vs Leader", "מול המוביל")} · ${a} ${t("vs", "מול")} ${b}`} title={story.title}
         meta={`${p.company ?? a} · ${B.p.company ?? b}${peers.group ? ` · ${peers.group}` : ""}`}
         aside={{ title: t("Head to head", "ראש בראש"), subtitle: t("Counted only where both have the number", "נספר רק כשלשתיהן יש מספר"), items: kpis }}

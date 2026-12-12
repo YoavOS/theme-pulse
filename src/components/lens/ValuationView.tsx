@@ -15,7 +15,7 @@ export default function ValuationView({ p, proven }: { p: LensPayload; proven: P
   const story = valuationStory(p, he), f = valuationFacts(p);
   const hasModel = !p.financial && !!p.valuation && f.scenarios.length > 0;
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <StoryHero eyebrow={`${t("The price, explained", "המחיר, במילים פשוטות")} · ${p.symbol}`} story={story}
         meta={`${name(p)}${p.valuation ? ` · ${t("Cost of capital", "עלות הון")}: ${p.valuation.costOfCapital.toFixed(1)}% (${p.valuation.costOfCapitalSource})` : ""}`}
         asideTitle={t("What is being paid", "מה משלמים")} asideSubtitle={t("The latest market snapshot", "נתוני השוק האחרונים")}

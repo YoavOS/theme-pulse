@@ -201,7 +201,8 @@ export default function FinancialStatements({p,compact=false}:{p:LensPayload;com
    {hasExpenseDetail && !isExpenseSplit && <p className="mt-1 text-xs text-muted-foreground">
      {t("Dashed branches show reported expense lines whose full split could not be verified for this period.", "קווים מקווקוים מציגים סעיפי הוצאות מדווחים שאין פילוח מאומת מלא עבורם בתקופה זו.")}
    </p>}
-   <div className="mt-3 rounded-xl border border-primary/20 bg-primary/5 p-4" aria-live="polite">
+   <div className={`mt-3 grid items-start gap-3 ${compact ? "2xl:grid-cols-2" : "xl:grid-cols-2"}`}>
+   <div className="rounded-xl border border-primary/20 bg-primary/5 p-4" aria-live="polite">
     <h3 className="font-semibold"><AutoTerms text={flowLabels[step]}/> · <bdi>{fmt(flowValues[step])}</bdi></h3>
     {specific(step)&&<p className="mt-1 text-sm font-medium leading-relaxed"><AutoTerms text={specific(step)!}/></p>}<p className="mt-1 text-sm leading-relaxed text-muted-foreground"><AutoTerms text={step<4?explanations[step]:step<7?bridgeNotes[step-4]:expenseNotes[step-7]}/></p>
    </div>
@@ -217,6 +218,7 @@ export default function FinancialStatements({p,compact=false}:{p:LensPayload;com
      </aside>
    )}
    {hasPeriod&&<IncomeFlowTrend currency={currency} periods={flowPeriods} period={fr} step={flowSteps[step]} label={flowLabels[step]} onSelect={setPeriodId} />}
+   </div>
    {Object.values(row.fieldSources ?? {}).filter((source,index,sources)=>sources.findIndex(item=>item.url===source.url)===index).map(source=>
      <a key={source.url} href={source.url} target="_blank" rel="noreferrer" className="mt-2 block text-xs text-primary underline">
        {t("Supplemental filing via", "דוח משלים דרך")} {source.provider}

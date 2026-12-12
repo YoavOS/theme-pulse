@@ -28,8 +28,8 @@ export function EquiblesValuation({ symbol }: { symbol: string }) {
       <SectionHead id="val-history" title={t("Is it expensive compared with its own past?", "האם היא יקרה ביחס לעבר שלה?")}
         subtitle={t("Each quarter's multiple since about 2017. The dashed line is the stock's own 5-year median.", "המכפיל בכל רבעון מאז 2017 בערך. הקו המקווקו הוא החציון של המניה עצמה ב־5 השנים האחרונות.")} />
       {q.isLoading ? <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 size={14} className="animate-spin" />{t("Loading…", "טוען…")}</p>
-        : q.data?.data.multiples?.points?.length ? <MultipleHistory points={q.data.data.multiples.points} />
-        : <Panel><p className="text-sm text-muted-foreground">{equiblesGap(q.data?.status.multiples, he)}</p></Panel>}
+        : q.data?.data?.multiples?.points?.length ? <MultipleHistory points={q.data.data.multiples.points} />
+        : <Panel><p className="text-sm text-muted-foreground">{equiblesGap(q.data?.status?.multiples, he)}</p></Panel>}
     </section>
     <section className="space-y-3">
       <SectionHead id="val-buybacks" title={t("Buybacks: the company buying its own shares", "רכישה עצמית: החברה קונה את המניות שלה")}
@@ -81,10 +81,10 @@ function MultipleHistory({ points }: { points: MultiplePoint[] }) {
 
 function Buybacks({ q }: { q: ReturnType<typeof useEquibles>["data"] }) {
   const { he, t } = useT();
-  const b = q?.data.buybacks;
+  const b = q?.data?.buybacks;
   const years = (b?.annualHistory ?? []).filter((y) => y.dollarsRepurchased != null).slice(0, 6).reverse();
   const program = b?.programs?.[0];
-  if (!b || (!years.length && !program)) return <Panel><p className="text-sm text-muted-foreground">{b ? t("No buybacks reported.", "לא דווחו רכישות עצמיות.") : equiblesGap(q?.status.buybacks, he)}</p></Panel>;
+  if (!b || (!years.length && !program)) return <Panel><p className="text-sm text-muted-foreground">{b ? t("No buybacks reported.", "לא דווחו רכישות עצמיות.") : equiblesGap(q?.status?.buybacks, he)}</p></Panel>;
   const max = Math.max(1, ...years.map((y) => y.dollarsRepurchased ?? 0));
   return <Panel>
     {program && <p className="text-sm">

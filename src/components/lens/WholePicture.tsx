@@ -19,12 +19,12 @@ export default function WholePicture({ p, onExplore }: { p: LensPayload; onExplo
   const scale = Math.max(100, slices.reduce((a, s) => a + s.per100, 0));
   const goTo = { statements: t("See the statements →", "לדוחות ←"), evidence: t("See the evidence →", "לראיות ←"), valuation: t("See the valuation →", "להערכת השווי ←"), learn: t("Learn more →", "ללמוד עוד ←") };
   return <section className="overflow-hidden rounded-2xl border border-border bg-card/40" aria-labelledby="whole-picture">
-    <header className="border-b border-border/70 p-5">
+    <header className="border-b border-border/70 px-5 py-4">
       <p className="text-xs font-semibold uppercase tracking-widest text-primary">{t("The whole picture", "התמונה המלאה")}</p>
       <h2 id="whole-picture" className="mt-1 text-xl font-semibold">{t("Follow one dollar through the business", "עוקבים אחרי דולר אחד בתוך העסק")}</h2>
       {pic.summary && <p className="mt-2 text-[15px] font-medium leading-relaxed"><AutoTerms text={pic.summary} /></p>}
     </header>
-    {slices.length > 1 && <div className="border-b border-border/70 p-5">
+    {slices.length > 1 && <div className="border-b border-border/70 px-5 py-4">
       <p className="text-sm text-muted-foreground"><AutoTerms text={t("Where each $100 of revenue goes (last 12 months)", "לאן הולך כל $100 של הכנסות (12 החודשים האחרונים)")} /></p>
       <div className="mt-2 flex h-9 w-full overflow-hidden rounded-lg" dir="ltr" role="img"
         aria-label={slices.map((s) => `${s.label}: $${s.per100.toFixed(0)}`).join(", ")}>
@@ -37,12 +37,12 @@ export default function WholePicture({ p, onExplore }: { p: LensPayload; onExplo
       {pic.lossMaking && <p className="mt-2 text-xs text-muted-foreground"><AutoTerms text={t("Costs add up to more than $100: the striped part is the loss, paid for from savings or outside money.", "העלויות מסתכמות ביותר מ־$100: החלק המפוספס הוא ההפסד, שממומן מחסכונות או מכסף חיצוני.")} /></p>}
     </div>}
     <ol className="divide-y divide-border/70">
-      {pic.steps.map((s, i) => <li key={s.key} className="grid gap-3 p-5 sm:grid-cols-[2rem_minmax(0,1fr)_minmax(8rem,auto)]">
+      {pic.steps.map((s, i) => <li key={s.key} className="grid gap-x-3 gap-y-1 px-5 py-3 sm:grid-cols-[2rem_minmax(0,1fr)_minmax(8rem,auto)]">
         <span className="flex h-8 w-8 items-center justify-center rounded-full border border-primary/40 text-sm font-semibold text-primary">{i + 1}</span>
         <div>
           <h3 className="font-semibold"><AutoTerms text={s.title} /></h3>
-          <p className="mt-1 text-sm leading-relaxed text-muted-foreground"><AutoTerms text={s.text} /></p>
-          <button onClick={() => onExplore(s.tab)} className="mt-1 text-xs text-primary hover:underline">{goTo[s.tab]}</button>
+          <p className="mt-1 text-sm leading-relaxed text-muted-foreground"><AutoTerms text={s.text} />{" "}
+            <button onClick={() => onExplore(s.tab)} className="ms-1 whitespace-nowrap text-xs text-primary hover:underline">{goTo[s.tab]}</button></p>
         </div>
         <div className="sm:text-end">
           <p className={`font-mono text-xl font-semibold ${TONE[s.tone ?? "neutral"]}`} dir="ltr">{s.figure}</p>

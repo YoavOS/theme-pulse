@@ -380,7 +380,7 @@ function Details({ s, area }: { s: SmartStock; area: Finding["area"] }) {
  *  cost, how crowded the stock is, how committed its holders are and how long they have held it. */
 function OwnershipSignals({ symbol }: { symbol: string }) {
   const q = useEquibles(symbol, ["signals"]);
-  const c = q.data?.data.signals?.current, prev = q.data?.data.signals?.previous;
+  const c = q.data?.data?.signals?.current, prev = q.data?.data?.signals?.previous;
   if (q.isLoading) return <p className="col-span-full mt-2 flex items-center gap-2 text-[11px] text-muted-foreground"><Loader2 size={11} className="animate-spin" />Reading fund cost and crowding…</p>;
   if (!c) return null;
   const pct = (v: number | null | undefined) => v == null ? "—" : `${(v * 100).toFixed(0)}%`;
