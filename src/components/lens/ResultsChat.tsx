@@ -16,16 +16,38 @@ const g = (a: number | null | undefined, b: number | null | undefined) => {
 };
 const n = (v: number | null | undefined) => v == null ? "—" : Math.abs(v) >= 1000 ? String(Math.round(v)) : String(Math.round(v * 1000) / 1000);
 
-/** The numbers the AI may use: the last 9 quarters, with growth and estimates already worked out. */
+/** The numbers the AI may use: the last 9 quarters per metric, with growth and estimates already worked out. */
 export function resultsFacts(periods: StatementPeriod[], reports: QuarterReport[] = []): string {
   const q = periods.filter((p) => p.kind === "quarter").sort((a, b) => a.end.localeCompare(b.end));
   const hist = new Map(chartQuarters(periods, reports).map((h) => [h.id, h.report]));
-  const rows = q.slice(-9).map((p) => {
-    const i = q.indexOf(p), prev = q[i - 1], ly = q[i - 4], rep = hist.get(p.id);
-    const rs = quarterSurprise("revenue", rep), es = quarterSurprise("dilutedEPS", rep);
-    return [p.end, n(p.revenue), g(p.revenue, prev?.revenue), g(p.revenue, ly?.revenue), n(p.gross), n(p.operating), n(p.pretax), n(p.tax), n(p.net), g(p.net, prev?.net), n(p.ocf), n(p.capex), n(p.dilutedEPS), g(p.dilutedEPS, ly?.dilutedEPS),
-      n(rs?.estimate), n(rs?.actual), n(es?.estimate), n(es?.actual)].join(" | ");
-  });
+  // One line per metric (oldest → newest) with the latest changes worked out. A wide table made small models
+  // read the wrong column (e.g. net profit's growth reported as operating profit's).
+  const recent = q.slice(-9);
+  const money = (v: number | null | undefined) => v == null ? "—" : `${v < 0 ? "−" : ""}$${Math.abs(v) >= 1e9 ? (Math.abs(v) / 1e9).toFixed(2) + "B" : (Math.abs(v) / 1e6).toFixed(1) + "M"}`;
+  const eps = (v: number | null | undefined) => v == null ? "—" : `${v < 0 ? "−" : ""}$${Math.abs(v).toFixed(2)}`;
+  const metric = (name: string, get: (p: StatementPeriod) => number | null | undefined, fmt: (v: number | null | undefined) => string, next: string) => {
+    if (!recent.some((p) => get(p) != null)) return `${name}: not reported.`;
+    const last = recent[recent.length - 1], i = q.indexOf(last);
+    return `${name} (quarters oldest → newest): ${recent.map((p) => `${p.end.slice(0, 7)} ${fmt(get(p))}`).join(" · ")}. `
+      + `Latest ${last.end}: ${g(get(last), q[i - 1] ? get(q[i - 1]) : null)} vs previous quarter, ${g(get(last), q[i - 4] ? get(q[i - 4]) : null)} vs a year earlier. Next quarter: ${next}`;
+  };
+  const noForecast = "no analyst estimate exists; if the company gave guidance for it (or for the margin), it is in the EARNINGS CALL and TRANSCRIPT sections.";
+  const providerRows = recent.map((p) => ({ p, rs: quarterSurprise("revenue", hist.get(p.id)), es: quarterSurprise("dilutedEPS", hist.get(p.id)) }));
+  const rows = [
+    metric("Revenue", (p) => p.revenue, money, "see NEXT QUARTER above."),
+    metric("Gross profit", (p) => p.gross, money, noForecast),
+    metric("Operating profit", (p) => p.operating, money, noForecast),
+    metric("Pre-tax profit", (p) => p.pretax, money, noForecast),
+    metric("Income tax (negative = tax benefit)", (p) => p.tax, money, noForecast),
+    metric("Net profit", (p) => p.net, money, noForecast),
+    metric("Operating cash flow", (p) => p.ocf, money, noForecast),
+    metric("Capital spending", (p) => p.capex, money, noForecast),
+    metric("Diluted EPS as filed (GAAP)", (p) => p.dilutedEPS, eps, "analysts estimate the ADJUSTED EPS instead; see NEXT QUARTER above."),
+    providerRows.some((r) => r.es?.estimate != null || r.es?.actual != null)
+      ? `Adjusted EPS (data provider): ${providerRows.map(({ p, es }) => `${p.end.slice(0, 7)} estimate ${eps(es?.estimate)} / actual ${eps(es?.actual)}`).join(" · ")}.` : "",
+    providerRows.some((r) => r.rs?.estimate != null)
+      ? `Revenue vs analyst estimate: ${providerRows.map(({ p, rs }) => `${p.end.slice(0, 7)} estimate ${money(rs?.estimate)} / actual ${money(rs?.actual ?? p.revenue)}`).join(" · ")}.` : "",
+  ].filter(Boolean);
   const ttm = periods.find((p) => p.kind === "ttm");
   // The quarter that hasn't been reported yet: what analysts expect, compared with the right quarters
   const last = q[q.length - 1], yearAgo = q[q.length - 4];
@@ -46,12 +68,11 @@ export function resultsFacts(periods: StatementPeriod[], reports: QuarterReport[
     last ? `Latest REPORTED quarter: ${last.end}.` : "",
     ...(next.length ? next : ["NEXT QUARTER: no analyst estimate available."]),
     later.length ? "Later quarter analyst forecasts: " + later.join("; ") : "",
-    "No operating cash flow forecast is available from any source.",
+    "Analyst estimates exist only for revenue and adjusted EPS. Gross, operating and net profit and cash flow have no analyst estimate; the company's own guidance, if any, is in the EARNINGS CALL section. The app's \"filing baseline\" (median of the 4 previous quarters) is a yardstick for reported quarters only, never a forecast.",
     "",
-    "REPORTED QUARTERS:",
-    "quarter end | revenue | revenue QoQ | revenue YoY | gross profit | operating profit | pre-tax profit | tax (negative = tax benefit) | net profit | net QoQ | operating cash flow | capex | diluted EPS (filed) | EPS YoY | analyst revenue estimate | provider revenue actual | analyst EPS estimate | provider EPS actual (usually adjusted)",
+    "REPORTED QUARTERS, one line per metric:",
     ...rows,
-    ttm ? `last 12 months: revenue ${n(ttm.revenue)}, operating profit ${n(ttm.operating)}, pre-tax ${n(ttm.pretax)}, tax ${n(ttm.tax)}, net profit ${n(ttm.net)}, operating cash flow ${n(ttm.ocf)}` : "",
+    ttm ? `Last 12 months: revenue ${money(ttm.revenue)}, operating profit ${money(ttm.operating)}, pre-tax ${money(ttm.pretax)}, tax ${money(ttm.tax)}, net profit ${money(ttm.net)}, operating cash flow ${money(ttm.ocf)}` : "",
   ].join("\n");
 }
 

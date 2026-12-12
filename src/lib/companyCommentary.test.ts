@@ -31,3 +31,15 @@ describe("resultsFacts next quarter", () => {
     expect(facts).toMatch(/NEXT QUARTER .*−4\.0% \(DOWN\) vs the last reported quarter .*\+15\.9% \(UP\) vs the same quarter a year earlier \(2025-12-27/);
   });
 });
+
+describe("resultsFacts metric lines", () => {
+  it("gives each metric its own line with the right growth, and says operating profit has no forecast", () => {
+    const ends = ["2025-06-30", "2025-09-30", "2025-12-31", "2026-03-31", "2026-06-30", "2026-09-30"];
+    const op = [27.8e6, 31.7e6, 27.7e6, 23.9e6, 27.2e6, 39.8e6], net = [25e6, 26e6, 24e6, 22e6, 23.3e6, 42.8e6];
+    const periods = ends.map((end, i) => ({ id: "q" + i, end, kind: "quarter", revenue: 100e6 + i, operating: op[i], net: net[i] })) as never;
+    const facts = resultsFacts(periods, []);
+    expect(facts).toContain("Operating profit (quarters oldest → newest): 2025-06 $27.8M");
+    expect(facts).toMatch(/Operating profit .*Latest 2026-09-30: \+46\.3% \(UP\) vs previous quarter, \+25\.6% \(UP\) vs a year earlier\. Next quarter: no analyst estimate exists/);
+    expect(facts).toMatch(/Net profit .*\+83\.7% \(UP\) vs previous quarter/);
+  });
+});

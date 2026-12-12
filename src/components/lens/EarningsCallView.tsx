@@ -5,7 +5,7 @@
 import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import type { LensPayload } from "@/lib/lens/types";
-import { equiblesGap, useEquibles, type Brief, type GuidanceItem, type Kpi, type ThemeHistory } from "@/lib/equibles";
+import { equiblesGap, useEquibles, type Brief, type GuidanceItem, type Kpi, type Question, type ThemeHistory, type Transcript } from "@/lib/equibles";
 import { Panel, SectionHead } from "./LensUI";
 import { useT } from "./TabHeroes";
 import { AutoTerms } from "./Term";
@@ -24,7 +24,7 @@ const range = (g: { low?: number | null; high?: number | null; unit?: string }) 
 
 export default function EarningsCallView({ p }: { p: LensPayload }) {
   const { he, t } = useT();
-  const q = useEquibles(p.symbol, ["briefs", "insights", "themes", "questions", "kpis"]);
+  const q = useEquibles(p.symbol, ["briefs", "insights", "themes", "questions", "kpis", "transcript"]);
   if (q.isLoading) return <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 size={14} className="animate-spin" />{t("Reading the latest earnings call…", "קריאת שיחת הוועידה האחרונה…")}</p>;
   if (q.isError || !q.data?.data) return <Panel><p className="text-sm text-muted-foreground">{t("The earnings-call data couldn't be loaded right now.", "לא ניתן היה לטעון כעת את נתוני שיחת הוועידה.")}</p></Panel>;
   const { data } = q.data, status = q.data.status ?? {};
@@ -57,7 +57,7 @@ export default function EarningsCallView({ p }: { p: LensPayload }) {
       <section className="space-y-3">
         <SectionHead id="call-questions" title={t("What analysts asked", "מה האנליסטים שאלו")}
           subtitle={t("The questions on the call show what worries or excites the people who follow the company most closely.", "השאלות בשיחה מראות מה מדאיג או מלהיב את מי שעוקבים אחרי החברה הכי מקרוב.")} />
-        {questions.length ? <Panel><ol className="space-y-3">{questions.map((x) => <QuestionRow key={x.number} q={x} />)}</ol></Panel>
+        {questions.length ? <Panel><ol className="space-y-3">{questions.map((x) => <QuestionRow key={x.number} q={x} answer={answerOf(x, data.transcript)} />)}</ol></Panel>
           : <Panel><p className="text-sm text-muted-foreground">{status.questions === "no call" || !brief ? t("No call transcript on file.", "אין תמליל שיחה.") : equiblesGap(status.questions, he)}</p></Panel>}
       </section>
 
@@ -124,9 +124,20 @@ function Guidance({ brief }: { brief: Brief }) {
   </Panel>;
 }
 
-function QuestionRow({ q }: { q: { number: number; analyst?: { name?: string }; firm?: { name?: string }; question: string; answerers?: { name?: string; role?: string }[] } }) {
+/** Management's reply to one analyst question: the non-analyst turns inside that exchange of the transcript. */
+function answerOf(q: Question, transcript: Transcript | null | undefined): { who: string; text: string } | null {
+  const turns = transcript?.data ?? [];
+  if (q.startTurnIndex == null || !turns.length) return null;
+  const end = Math.min(turns.length - 1, q.endTurnIndex ?? q.startTurnIndex + 4);
+  const replies = turns.slice(q.startTurnIndex + 1, end + 1).filter((t) => t.text && !/analyst|operator/i.test(`${t.speakerRole ?? ""} ${t.speakerName ?? ""}`));
+  if (!replies.length) return null;
+  return { who: [...new Set(replies.map((t) => t.speakerRole || t.speakerName).filter(Boolean))].join(", "), text: replies.map((t) => t.text!.replace(/\s+/g, " ").trim()).join(" ") };
+}
+
+function QuestionRow({ q, answer }: { q: Question; answer: { who: string; text: string } | null }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
+  const [openA, setOpenA] = useState(false);
   const text = q.question.replace(/\s+/g, " ").trim();
   const long = text.length > 260;
   return <li className="text-sm">
@@ -134,6 +145,9 @@ function QuestionRow({ q }: { q: { number: number; analyst?: { name?: string }; 
       {q.answerers?.length ? ` → ${t("answered by", "התשובה:")} ${q.answerers.map((a) => a.role || a.name).filter(Boolean).join(", ")}` : ""}</p>
     <p className="mt-0.5 leading-relaxed" dir="ltr">{open || !long ? text : text.slice(0, 260) + "…"}
       {long && <button type="button" onClick={() => setOpen(!open)} className="ms-1 text-xs text-primary hover:underline">{open ? t("less", "פחות") : t("more", "עוד")}</button>}</p>
+    {answer && <p className="mt-1 border-s-2 border-primary/40 ps-2 text-[13px] leading-relaxed text-muted-foreground" dir="ltr">
+      <span className="font-medium text-foreground">{answer.who}: </span>{openA || answer.text.length <= 320 ? answer.text : answer.text.slice(0, 320) + "…"}
+      {answer.text.length > 320 && <button type="button" onClick={() => setOpenA(!openA)} className="ms-1 text-xs text-primary hover:underline">{openA ? t("less", "פחות") : t("full answer", "התשובה המלאה")}</button>}</p>}
   </li>;
 }
 

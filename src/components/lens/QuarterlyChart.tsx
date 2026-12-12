@@ -109,7 +109,10 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
     const filedValue = read(quarter.period), priorValue = read(prior);
     const surprise = estimateField ? quarterSurprise(estimateField, quarter.report) : null;
     const listed = estimateField && surprise?.estimate == null ? listedQuarterEstimate(estimateField, quarter) : null;
-    const baseline = estimateField && surprise?.estimate == null && !listed ? quarterBaseline(estimateField, quarter, all) : null;
+    // The filing baseline (median of the 4 quarters before) is a yardstick for a REPORTED quarter, not a forecast:
+    // a quarter not yet reported gets a dashed bar only from an analyst estimate or company guidance.
+    const reported = isNumber(read(quarter.period)) || quarter.report?.consensus?.revenue.actual != null || quarter.report?.consensus?.eps.actual != null;
+    const baseline = estimateField && surprise?.estimate == null && !listed && reported ? quarterBaseline(estimateField, quarter, all) : null;
     const forecast = surprise?.estimate ?? listed?.estimate ?? baseline?.estimate ?? null;
     const value = compact ? surprise?.actual ?? filedValue : filedValue ?? surprise?.actual ?? null;
     // Estimates (and beat/miss) are for the provider's figure. For EPS that is usually the company's ADJUSTED
@@ -154,7 +157,8 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
   const hasGuidance = rows.some(row => row.listed?.guidance);
   const hasBaseline = rows.some(row => row.baseline !== null);
   const hasForecast = hasConsensus || hasGuidance || hasBaseline;
-  const baselineLabel = t('Filing baseline', 'תחזית לפי דוחות');
+  const baselineLabel = t('Filing baseline', 'בסיס לפי דוחות');
+  const baselineHint = t('The median of the 4 quarters before this one: a yardstick to compare the result with, not a forecast.', 'החציון של 4 הרבעונים שלפני הרבעון הזה: קנה מידה להשוואת התוצאה, לא תחזית.');
   const guidanceLabel = t('Company guidance', 'תחזית החברה');
   const forecastLabel = (row: typeof rows[number]) => row.baseline ? baselineLabel
     : row.listed?.guidance ? guidanceLabel : t('Analyst estimate', 'צפי אנליסטים');
@@ -317,12 +321,15 @@ export function QuarterlyChart({ periods, field, label, currency = 'USD', report
           : <span className="text-muted-foreground">{detail.listed.source}</span>}
       </p>}
       {detail.baseline && <p className="mt-1 flex flex-wrap gap-x-2 text-xs">
-        <bdi className="font-semibold" style={{color:BASELINE_COLOR}}>{baselineLabel} {formatConsensus(detail.forecast)}</bdi>
+        <bdi className="font-semibold" style={{color:BASELINE_COLOR}} title={baselineHint}>{baselineLabel} {formatConsensus(detail.forecast)}</bdi>
+        <span className="text-muted-foreground">{t('median of the previous 4 quarters, not a forecast', 'חציון 4 הרבעונים הקודמים, לא תחזית')}</span>
         {baselineOutcome(detail) && <span className="text-muted-foreground">{baselineOutcome(detail)}</span>}
       </p>}
       {field === 'net' && (() => { const q = history.find(h => h.id === detail.id)?.period; const note = q ? profitBridgeText(q, he, { en: 'This quarter', he: 'ברבעון הזה' }) : null;
         return note && <p className="mt-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-xs leading-snug">{note}</p>; })()}
-      {showEstimates && detail.forecast == null && <p className="mt-1 text-xs text-muted-foreground">{t('Estimate unavailable', 'אין תחזית זמינה')}</p>}
+      {showEstimates && detail.forecast == null && <p className="mt-1 text-xs text-muted-foreground">{detail.value == null
+        ? t('No analyst estimate or company forecast for this figure yet', 'אין עדיין צפי אנליסטים או תחזית חברה לנתון הזה')
+        : t('Estimate unavailable', 'אין תחזית זמינה')}</p>}
       {!compact && <><p className="mt-1 text-xs text-muted-foreground">
         <Term id={lag === 1 ? 'qoq' : 'yoy'}>{baseLabel}</Term>{' · '}<bdi>{detail.priorEnd ?? '—'}</bdi>{' · '}<bdi>{formatAmount(detail.priorValue)}</bdi>
       </p>
