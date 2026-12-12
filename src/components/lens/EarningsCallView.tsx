@@ -26,14 +26,14 @@ export default function EarningsCallView({ p }: { p: LensPayload }) {
   const { he, t } = useT();
   const q = useEquibles(p.symbol, ["briefs", "insights", "themes", "questions", "kpis"]);
   if (q.isLoading) return <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 size={14} className="animate-spin" />{t("Reading the latest earnings call…", "קריאת שיחת הוועידה האחרונה…")}</p>;
-  if (q.isError || !q.data) return <Panel><p className="text-sm text-muted-foreground">{t("The earnings-call data couldn't be loaded right now.", "לא ניתן היה לטעון כעת את נתוני שיחת הוועידה.")}</p></Panel>;
-  const { data, status } = q.data;
+  if (q.isError || !q.data?.data) return <Panel><p className="text-sm text-muted-foreground">{t("The earnings-call data couldn't be loaded right now.", "לא ניתן היה לטעון כעת את נתוני שיחת הוועידה.")}</p></Panel>;
+  const { data } = q.data, status = q.data.status ?? {};
   const brief = data.briefs?.data?.[0];
   const insight = data.insights?.data?.[0];
   const questions = data.questions?.data ?? [];
   const kpis = (data.kpis?.data ?? []).filter((k) => (k.points ?? []).some((pt) => pt.value != null));
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <section className="space-y-3">
         <SectionHead id="call-brief" title={brief ? t(`What management said · Q${brief.fiscalQuarter} ${brief.fiscalYear} call`, `מה ההנהלה אמרה · שיחת רבעון ${brief.fiscalQuarter} ${brief.fiscalYear}`) : t("What management said", "מה ההנהלה אמרה")}
           subtitle={brief ? t(`Earnings call on ${brief.callDate.slice(0, 10)}, summarized by Equibles from the transcript.`, `שיחת הוועידה מ־${brief.callDate.slice(0, 10)}, בסיכום של Equibles מתוך התמליל.`) : undefined} />

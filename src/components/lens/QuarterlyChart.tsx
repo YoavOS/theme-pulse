@@ -534,7 +534,7 @@ export function QuarterlyTrends({periods, symbol, currency='USD', primary=false,
    {symbol && !compact && <div className="mb-2 flex justify-end">
      <ResultsChat symbol={symbol} periods={periods} reports={usedReports} he={he} explain={deep} onDeepAnalysis={ctx => setAnalysis({...ctx,symbol})} />
    </div>}
-   <div className={stacked ? "grid grid-cols-1 gap-2" : compact ? "grid items-start grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3" : "grid items-start gap-4 md:grid-cols-2 " + (primary ? "xl:grid-cols-4" : "xl:grid-cols-3")}>
+   <div className={stacked ? "grid grid-cols-1 gap-2" : compact ? "grid items-start grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3" : "grid items-start gap-4 md:grid-cols-2 " + (primary ? "xl:grid-cols-4" : "xl:grid-cols-3 2xl:grid-cols-4")}>
      {visible.map(([field,label])=><QuarterlyChart key={field} periods={periods} field={field} label={label}
        currency={currency} reports={currency === 'USD' ? suppliedReports ?? consensus.data : undefined} activeReport={currency === 'USD' ? report : undefined} compact={compact}
        onExplainable={symbol && !compact ? onExplainable : undefined}/>)}

@@ -82,7 +82,7 @@ export function IncomeFlowTrend({ periods, period, step, label, onSelect, curren
     return command + x(i) + " " + y(value);
   }).join(" ");
 
-  return <div className="mt-4 rounded-xl border border-border bg-background/35 p-3 sm:p-4">
+  return <div className="rounded-xl border border-border bg-background/35 p-3 sm:p-4">
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h3 className="text-sm font-semibold"><AutoTerms text={label}/> · {t("Quarterly trend", "מגמה רבעונית")}</h3>

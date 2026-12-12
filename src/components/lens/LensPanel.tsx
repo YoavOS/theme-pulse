@@ -616,7 +616,7 @@ export default function LensPanel({ symbol: symbolProp, onSymbolChange, onClose,
                  : <AutoTerms text={tx("Income charts use available quarterly releases. Cash flow and valuation require additional filing data.", "תרשימי ההכנסות מבוססים על פרסומים רבעוניים זמינים. תזרים מזומנים והערכת שווי דורשים נתונים נוספים.")}/>}</p>
              </section>
            )}
-           {section === 'statements' && <Suspense fallback={<p>{tx("Loading statements…","טעינת דוחות…")}</p>}><div className="space-y-5"><StatementsHero p={data} /><div id="st-flow" className="scroll-mt-4"><FinancialStatements key={data.symbol} p={data}/></div></div></Suspense>}
+           {section === 'statements' && <Suspense fallback={<p>{tx("Loading statements…","טעינת דוחות…")}</p>}><div className="space-y-4"><StatementsHero p={data} /><div id="st-flow" className="scroll-mt-4"><FinancialStatements key={data.symbol} p={data}/></div></div></Suspense>}
            {section === 'call' && <Suspense fallback={<p>{tx("Loading…","טוען…")}</p>}><EarningsCallView key={data.symbol} p={data} /></Suspense>}
            {section === 'glass' && <Suspense fallback={<p>{tx("Loading…","טוען…")}</p>}><GlassView key={data.symbol} p={data} /></Suspense>}
            {section === 'compare' && <Suspense fallback={<p>{tx("Loading comparison…","טעינת ההשוואה…")}</p>}><CompareView key={data.symbol} p={data} /></Suspense>}

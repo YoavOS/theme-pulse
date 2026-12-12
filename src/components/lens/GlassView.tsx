@@ -91,7 +91,7 @@ export default function GlassView({ p }: { p: LensPayload }) {
   if (!g.facts.length) return <p className="py-10 text-sm text-muted-foreground">{t("Not enough numbers in the filings to build both stories for this company.", "אין מספיק מספרים בדוחות כדי לבנות את שני הסיפורים לחברה הזו.")}</p>;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <section className="overflow-hidden rounded-2xl border border-border bg-card/40">
         <div className="grid items-center gap-6 p-5 md:grid-cols-[minmax(0,1fr)_auto]">
           <div className="space-y-3">
