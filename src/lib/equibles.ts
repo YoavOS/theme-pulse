@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 
 export type EquiblesPart = "breakdown" | "kpis" | "briefs" | "insights" | "themes" | "questions" | "irEvents" | "irNews" | "mergers"
-  | "activity" | "ownership" | "instHistory" | "buybacks" | "multiples" | "events" | "signals";
+  | "activity" | "ownership" | "instHistory" | "buybacks" | "multiples" | "events" | "signals" | "transcript";
 
 export type Brief = {
   fiscalYear: number; fiscalQuarter: number; callDate: string; tldr?: string; bullish?: string[]; bearish?: string[];
@@ -23,7 +23,8 @@ export type Insight = { fiscalYear: number; fiscalQuarter: number; toneScore?: n
   themes?: { name: string; tone?: string; mentionCount?: number; keywords?: string[] }[] };
 export type ThemeHistory = { calls: { fiscalYear: number; fiscalQuarter: number; callDate?: string }[];
   themes: { name: string; status: "new" | "recurring" | "dropped" | "unknown"; entries: { fiscalYear: number; fiscalQuarter: number; mentionCount: number | null; tone: string | null }[] }[] };
-export type Question = { number: number; analyst?: { name?: string; role?: string }; firm?: { name?: string }; question: string; answerers?: { name?: string; role?: string }[] };
+export type Question = { number: number; analyst?: { name?: string; role?: string }; firm?: { name?: string }; question: string; answerers?: { name?: string; role?: string }[]; startTurnIndex?: number; endTurnIndex?: number };
+export type Transcript = { totalTurnCount?: number; data?: { speakerName?: string; speakerRole?: string; text?: string }[] };
 export type Kpi = { name: string; unit?: string; isNonGaap?: boolean; latestValueFormatted?: string; latestPeriodText?: string; yoYPercent?: number | null;
   points?: { periodLabel: string; value: number | null; valueFormatted?: string; isAnnual?: boolean; sourceQuote?: string }[] };
 export type MultiplePoint = { label: string; asOf: string; close?: number | null; peRatio?: number | null; priceToSales?: number | null; priceToBook?: number | null; evToRevenue?: number | null };
@@ -40,7 +41,7 @@ export type OwnershipSnapshot = { reportDate: string; filers?: number; convictio
 export type EquiblesData = {
   briefs?: { data?: Brief[] } | null; insights?: { data?: Insight[] } | null; themes?: ThemeHistory | null;
   questions?: { eventTitle?: string; callDate?: string; questionCount?: number; data?: Question[] } | null;
-  kpis?: { data?: Kpi[]; note?: string | null } | null; multiples?: { points?: MultiplePoint[] } | null; buybacks?: Buybacks | null; signals?: Signals | null;
+  kpis?: { data?: Kpi[]; note?: string | null } | null; transcript?: Transcript | null; multiples?: { points?: MultiplePoint[] } | null; buybacks?: Buybacks | null; signals?: Signals | null;
 };
 
 export function useEquibles(symbol: string | undefined, parts: EquiblesPart[], enabled = true) {

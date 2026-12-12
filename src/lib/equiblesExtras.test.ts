@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { dealsFor, dealTerms } from "../../supabase/functions/_shared/equiblesText";
-import { companyExtrasText } from "../../supabase/functions/_shared/equiblesText";
+import { companyExtrasText, relevantTurns } from "../../supabase/functions/_shared/equiblesText";
 import { multipleContext } from "@/components/lens/EquiblesValuation";
 
 describe("deals", () => {
@@ -37,5 +37,19 @@ describe("companyExtrasText", () => {
     expect(text).toContain("- Cash from operations: Q2 2026 $7B; Q3 2026 $5.1B; +12.5% y/y");
     expect(text).toContain("- UBS: What about PC demand?");
     expect(text).toContain("- 2026-11-12 Intel and RadixArk collaborate");
+  });
+});
+
+describe("relevantTurns", () => {
+  it("picks management's passages about the asked topic", () => {
+    const transcript = { data: [
+      { speakerName: "Operator", speakerRole: "Operator", text: "Welcome to the call. Today we will discuss results and the outlook for the business going forward." },
+      { speakerName: "Jane", speakerRole: "CFO", text: "For the fourth quarter we expect operating expenses to rise as we invest in R&D, so operating margin will be lower than in the third quarter." },
+      { speakerName: "Sam", speakerRole: "CEO", text: "Our customers in Asia continue to adopt the new inspection platform and we are proud of the team and the culture we built." },
+    ] };
+    const text = relevantTurns(transcript, "why is the operating profit estimate expected to shrink?");
+    expect(text).toContain("Jane (CFO)");
+    expect(text.indexOf("Jane")).toBeGreaterThanOrEqual(0);
+    expect(text).not.toContain("Operator");
   });
 });

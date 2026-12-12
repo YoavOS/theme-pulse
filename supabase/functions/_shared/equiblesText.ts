@@ -82,3 +82,47 @@ export function companyExtrasText(kpis: unknown, questions: unknown, irNews: unk
   }
   return lines.join("\n");
 }
+
+const STOP = new Set("what when where which while with without would could should about above after again against because been being before below between both does doing down during each from further have having here into itself just more most other over same some such than that their them then there these they this those through under until very will your yours made make making the and for are but not you all can was were has had how why its our out".split(" "));
+// question words → words the company would use for the same thing on a call
+const RELATED: Record<string, string[]> = {
+  profit: ["profit", "margin", "earnings", "income", "operating", "profitability"], operating: ["operating", "opex", "expenses", "margin", "profit"],
+  margin: ["margin", "gross", "operating", "mix", "pricing", "cost"], revenue: ["revenue", "sales", "demand", "orders", "bookings", "growth"],
+  shrink: ["decline", "lower", "down", "decrease", "soft", "weaker", "headwind"], drop: ["decline", "lower", "down", "decrease", "soft", "weaker"],
+  estimate: ["guidance", "expect", "outlook", "forecast", "next quarter", "fourth quarter", "first quarter"], guidance: ["guidance", "expect", "outlook", "range"],
+  next: ["next quarter", "guidance", "expect", "outlook"], cash: ["cash", "free cash flow", "capex", "working capital"], growth: ["growth", "grew", "increase", "demand"],
+};
+
+type Turn = { speakerName?: string; speakerRole?: string; text?: string };
+/**
+ * The transcript passages that best answer a question: management's turns scored by the question's words (and
+ * words companies use for the same idea), best first, within a character budget. Pure.
+ */
+export function relevantTurns(transcript: unknown, question: string, budget = 3500): string {
+  const turns = ((transcript as { data?: Turn[] } | null)?.data ?? []).filter((t) => t.text && t.text.length > 80 && !/operator/i.test(`${t.speakerRole ?? ""} ${t.speakerName ?? ""}`));
+  if (!turns.length) return "";
+  const words = [...new Set(question.toLowerCase().match(/[a-z][a-z-]{3,}/g) ?? [])].filter((w) => !STOP.has(w));
+  const terms = [...new Set([...words, ...words.flatMap((w) => Object.entries(RELATED).filter(([k]) => w.startsWith(k.slice(0, 5))).flatMap(([, v]) => v))])];
+  // always useful for "why" and outlook questions
+  const base = ["guidance", "expect", "outlook", "because", "driven", "due to"];
+  const scored = turns.map((t, i) => {
+    const text = t.text!.toLowerCase();
+    const management = !/analyst/i.test(t.speakerRole ?? "");
+    let score = 0;
+    for (const w of terms) if (text.includes(w)) score += w.includes(" ") ? 3 : 2;
+    for (const w of base) if (text.includes(w)) score += 1;
+    return { t, i, score: management ? score : score * 0.4 };
+  }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score);
+  const picked: typeof scored = [];
+  let used = 0;
+  for (const x of scored) {
+    const len = Math.min(x.t.text!.length, 1100);
+    if (used + len > budget) continue;
+    picked.push(x); used += len;
+    if (picked.length >= 7) break;
+  }
+  return picked.sort((a, b) => a.i - b.i).map(({ t }) => {
+    const text = t.text!.replace(/\s+/g, " ").trim();
+    return `${t.speakerName ?? "Speaker"}${t.speakerRole ? ` (${t.speakerRole})` : ""}: "${text.length > 1100 ? text.slice(0, 1097) + "…" : text}"`;
+  }).join("\n");
+}

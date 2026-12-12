@@ -4,10 +4,10 @@
 import { takeApi } from "./apiBudget.ts";
 
 export const EQUIBLES_PARTS = ["breakdown", "kpis", "briefs", "insights", "themes", "questions", "irEvents", "irNews", "mergers",
-  "activity", "ownership", "instHistory", "buybacks", "multiples", "events", "signals"] as const;
+  "activity", "ownership", "instHistory", "buybacks", "multiples", "events", "signals", "transcript"] as const;
 export type EquiblesPart = typeof EQUIBLES_PARTS[number];
 type Spec = { path: string; params?: Record<string, string>; ttlDays: number };
-const SPEC: Record<Exclude<EquiblesPart, "questions">, Spec> = {
+const SPEC: Record<Exclude<EquiblesPart, "questions" | "transcript">, Spec> = {
   breakdown: { path: "revenue-breakdown", ttlDays: 5 },
   kpis: { path: "kpis", ttlDays: 5 },
   briefs: { path: "earnings-briefs", params: { limit: "4" }, ttlDays: 3 },
@@ -70,7 +70,8 @@ type Row = { kind: string; data: { value?: unknown; key?: string } | null; fetch
  */
 // deno-lint-ignore no-explicit-any
 export async function equiblesCompany(db: any, symbol: string, parts: EquiblesPart[], background = false) {
-  const want = [...new Set(parts.includes("questions") && !parts.includes("briefs") ? [...parts, "briefs" as const] : parts)];
+  const callBased = parts.includes("questions") || parts.includes("transcript");
+  const want = [...new Set(callBased && !parts.includes("briefs") ? [...parts, "briefs" as const] : parts)];
   const { data: rows } = await db.from("portfolio_cache").select("kind,data,fetched_at").eq("symbol", symbol).in("kind", want.map(KIND));
   const out: Partial<Record<EquiblesPart, unknown>> = {};
   const status: Partial<Record<EquiblesPart, string>> = {};
@@ -89,12 +90,14 @@ export async function equiblesCompany(db: any, symbol: string, parts: EquiblesPa
     out[part] = row?.data?.value ?? null;
     status[part] = got.status === 0 ? "no key or offline" : got.status === 429 ? "daily limit" : "error " + got.status;
   };
-  await Promise.all(want.filter((p) => p !== "questions").map((p) => { const s = SPEC[p as Exclude<EquiblesPart, "questions">]; return one(p, s.path, s.params ?? {}, s.ttlDays); }));
-  if (want.includes("questions")) {
-    const latest = ((out.briefs as { data?: { fiscalYear?: number; fiscalQuarter?: number }[] } | null)?.data ?? [])[0];
-    if (latest?.fiscalYear && latest.fiscalQuarter) {
-      await one("questions", `earnings-calls/${latest.fiscalYear}/${latest.fiscalQuarter}/questions`, {}, 30, `${latest.fiscalYear}Q${latest.fiscalQuarter}`);
-    } else { out.questions = null; status.questions = "no call"; }
+  await Promise.all(want.filter((p) => p !== "questions" && p !== "transcript").map((p) => { const s = SPEC[p as keyof typeof SPEC]; return one(p, s.path, s.params ?? {}, s.ttlDays); }));
+  // the latest call's questions and full transcript (all turns in spoken order), keyed by that call
+  const latest = ((out.briefs as { data?: { fiscalYear?: number; fiscalQuarter?: number }[] } | null)?.data ?? [])[0];
+  for (const part of ["questions", "transcript"] as const) {
+    if (!want.includes(part)) continue;
+    if (!latest?.fiscalYear || !latest.fiscalQuarter) { out[part] = null; status[part] = "no call"; continue; }
+    const base = `earnings-calls/${latest.fiscalYear}/${latest.fiscalQuarter}/`;
+    await one(part, base + (part === "questions" ? "questions" : "speakers"), part === "transcript" ? { limit: "200" } : {}, 30, `${latest.fiscalYear}Q${latest.fiscalQuarter}`);
   }
   return { data: out, status };
 }
