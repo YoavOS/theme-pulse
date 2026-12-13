@@ -529,8 +529,9 @@ Deno.serve(async (req) => {
       const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
       const from = new Date(Date.parse([...dates].sort()[0]) - 420 * 86400_000).toISOString().slice(0, 10);
       const rows: TechRow[] = [];
+      const spy = new Map((await loadBars(db, "SPY", from)).map((b) => [b.d, b.c] as const));
       for (let i = 0; i < symbols.length; i += 8) {
-        const batch = await Promise.all(symbols.slice(i, i + 8).map(async (sym) => techAt(sym, await loadBars(db, sym, from), dates)));
+        const batch = await Promise.all(symbols.slice(i, i + 8).map(async (sym) => techAt(sym, await loadBars(db, sym, from), dates, spy)));
         rows.push(...batch.flat());
       }
       return json({ rows });
