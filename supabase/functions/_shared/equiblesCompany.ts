@@ -61,6 +61,21 @@ export async function equiblesMarket(db: any, name: "mergers" | "upcoming", back
   return got.data;
 }
 
+// deno-lint-ignore no-explicit-any
+/** Market-wide 13F lists for one quarter (all stocks): who got the most new funds, the biggest buys, new positions, sell-outs.
+ *  A closed quarter never changes, so it is kept for good; the newest quarter is re-read after 2 days. */
+export async function equibles13f(db: any, list: "most-held" | "market-activity", params: Record<string, string>, background = false): Promise<{ value: unknown; status: string }> {
+  const key = list + "?" + new URLSearchParams(Object.entries(params).sort()).toString();
+  const kind = "equibles-13f-" + key;
+  const { data: row } = await db.from("portfolio_cache").select("data,fetched_at").eq("symbol", "*").eq("kind", kind).maybeSingle();
+  const closed = params.reportDate && Date.parse(params.reportDate) < Date.now() - 140 * 86400_000;
+  if (row && (closed || Date.now() - Date.parse(row.fetched_at) < 2 * 86400_000)) return { value: row.data?.value ?? null, status: "cached" };
+  const got = await equiblesGet(null, "13f/" + list, params, background);
+  if (!got.ok) return { value: row?.data?.value ?? null, status: "error " + got.status };
+  await db.from("portfolio_cache").upsert({ symbol: "*", kind, data: { value: got.data }, fetched_at: new Date().toISOString() }, { onConflict: "symbol,kind" });
+  return { value: got.data, status: "fresh" };
+}
+
 type Row = { kind: string; data: { value?: unknown; key?: string } | null; fetched_at: string };
 
 /**
