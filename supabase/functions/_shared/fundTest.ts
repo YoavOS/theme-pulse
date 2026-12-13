@@ -8,7 +8,7 @@ export type TechRow = {
   aboveEmas: boolean;           // close above the 21 and 50 EMAs
   uptrend: boolean;             // 50 EMA above the 200 EMA
   offHigh: number | null;       // % below the 52-week high
-  fwd21: number | null; fwd63: number | null; // % return over the next 21 / 63 sessions
+  fwd21: number | null; fwd63: number | null; fwd126: number | null; // % return over the next 21 / 63 / 126 sessions
   avgVol: number | null;        // average daily volume over the quarter before the date
   upDownVol: number | null;     // up-day volume ÷ down-day volume over the 50 sessions before the date
   accDist: number | null;       // accumulation days − distribution days in the last 25 sessions (up/down on above-average volume)
@@ -50,6 +50,7 @@ export function techAt(symbol: string, bars: Bar[], dates: string[], spy?: Map<s
       aboveEmas: c > e21[i] && c > e50[i], uptrend: e50[i] > e200[i], offHigh: high ? (1 - c / high) * 100 : null,
       fwd21: i + 21 < bars.length ? ret(c, closes[i + 21]) : null,
       fwd63: i + 63 < bars.length ? ret(c, closes[i + 63]) : null,
+      fwd126: i + 126 < bars.length ? ret(c, closes[i + 126]) : null,
       avgVol: (() => { const v = bars.slice(i - 63, i).map((b) => b.v).filter((x) => x > 0); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; })(),
       upDownVol: (() => { let up = 0, down = 0; for (let k = i - 49; k <= i; k++) { if (closes[k] > closes[k - 1]) up += bars[k].v || 0; else if (closes[k] < closes[k - 1]) down += bars[k].v || 0; } return down ? up / down : null; })(),
       accDist: (() => {
