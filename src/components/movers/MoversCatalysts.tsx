@@ -1,4 +1,5 @@
 import { useOpenChartList } from "@/components/rs/ChartListButton";
+import { BLUE, DOWN, TYPE_COLOR, TypeChip, UP } from "./catalystStyle";
 import { ReportTone } from "./ReportTone";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
@@ -25,11 +26,6 @@ import {
 type Tab = "all" | MoverSession;
 type Row = MoverRow & { session?: MoverSession; shown?: Shown };
 const TABS: [Tab, string][] = [["all", "All"], ["pre", "Pre"], ["regular", "Regular"], ["post", "Post"]];
-const UP = "hsl(142 62% 55%)", DOWN = "hsl(0 78% 63%)", BLUE = "hsl(222 82% 68%)";
-const TYPE_COLOR: Record<CatType, string> = {
-  EARNINGS: "hsl(43 96% 56%)", GUIDANCE: "hsl(43 96% 56%)", ANALYST: "hsl(172 66% 60%)", DEAL: "hsl(270 90% 80%)", INDEX: "hsl(222 90% 76%)",
-  FDA: "hsl(330 80% 72%)", OFFERING: "hsl(15 85% 65%)", PRODUCT: "hsl(190 80% 62%)", SECTOR: "hsl(270 60% 72%)", MACRO: "hsl(200 70% 66%)", "NO NEWS": "hsl(220 10% 62%)",
-};
 const CAPS: [number, string][] = [[3e8, "$300M+"], [1e9, "$1B+"], [2e9, "$2B+"], [1e10, "$10B+"]];
 const SESSION_TAG: Record<MoverSession, string> = { pre: "PRE", regular: "", post: "POST" };
 // compact: one line per stock (symbol · % · chart+volume · sentiment · catalyst); comfortable: the full rows
@@ -95,11 +91,6 @@ function PriceContext({ row }: { row: Row }) {
   </div>;
 }
 
-function TypeChip({ t }: { t?: CatType | null }) {
-  if (!t) return null;
-  const c = TYPE_COLOR[t];
-  return <span className="me-1.5 inline-block rounded px-1.5 py-px align-[1px] text-[10px] font-bold tracking-wide" style={{ color: c, background: `color-mix(in srgb, ${c} 14%, transparent)` }}>{t}</span>;
-}
 function Catalyst({ r, clamp }: { r: MoverRow; clamp?: boolean }) {
   const { writing } = useMovers();
   return (
