@@ -1,7 +1,8 @@
 import { appearanceHint } from "../_shared/issuerAppearances.ts";
 import { getChartTwoHour } from "../_shared/chartTwoHour.ts";
-import { EQUIBLES_PARTS, equiblesCompany, equiblesMarket, type EquiblesPart } from "../_shared/equiblesCompany.ts";
+import { EQUIBLES_PARTS, equibles13f, equiblesCompany, equiblesMarket, type EquiblesPart } from "../_shared/equiblesCompany.ts";
 import { revenueSources } from "../_shared/revenueSources.ts";
+import { loadBars, techAt, type TechRow } from "../_shared/fundTest.ts";
 import { equiblesReleases, equiblesUpcoming } from "../_shared/equiblesEvents.ts";
 import { chartBulkNews, recentMassiveNews } from "../_shared/chartBulkNews.ts";
 import { scoreReportDates } from "../_shared/scoreReportDates.ts";
@@ -519,6 +520,31 @@ Deno.serve(async (req) => {
       "chart-bulk-news-stock", "chart-bulk-news-stock-status"].includes(body?.action)) {
       const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
       return json(await chartBulkNews(db, body.action, typeof body.symbol === "string" ? body.symbol.toUpperCase() : undefined));
+    }
+    if (body?.action === "fund-test-tech") {
+      // backtest: technical state + forward returns for a batch of symbols on the given dates (read-only)
+      const symbols: string[] = (Array.isArray(body.symbols) ? body.symbols : []).filter((x: unknown): x is string => typeof x === "string" && /^[A-Z][A-Z0-9.-]{0,14}$/.test(x)).slice(0, 120);
+      const dates: string[] = (Array.isArray(body.dates) ? body.dates : []).filter((x: unknown): x is string => typeof x === "string" && /^\d{4}-\d{2}-\d{2}$/.test(x)).slice(0, 40);
+      if (!symbols.length || !dates.length) return json({error:"symbols and dates required"},400);
+      const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+      const from = new Date(Date.parse([...dates].sort()[0]) - 420 * 86400_000).toISOString().slice(0, 10);
+      const rows: TechRow[] = [];
+      for (let i = 0; i < symbols.length; i += 8) {
+        const batch = await Promise.all(symbols.slice(i, i + 8).map(async (sym) => techAt(sym, await loadBars(db, sym, from), dates)));
+        rows.push(...batch.flat());
+      }
+      return json({ rows });
+    }
+    if (body?.action === "equibles-13f") {
+      const list = body.list === "market-activity" ? "market-activity" : "most-held";
+      const params: Record<string, string> = {};
+      const reportDate = typeof body.reportDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.reportDate) ? body.reportDate : null;
+      if (reportDate) params.reportDate = reportDate;
+      params.limit = String(Math.min(500, Math.max(1, Number(body.limit) || 500)));
+      if (list === "most-held") params.sort = ["filers", "filersDelta", "value", "conviction", "crowding"].includes(body.sort) ? body.sort : "filersDelta";
+      else params.bucket = ["top-buys", "top-sells", "new-positions", "sold-out-positions"].includes(body.bucket) ? body.bucket : "top-buys";
+      const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+      return json(await equibles13f(db, list, params));
     }
     if (body?.action === "equibles-market") {
       const name = body.name === "upcoming" ? "upcoming" : "mergers";
